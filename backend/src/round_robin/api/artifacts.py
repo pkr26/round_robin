@@ -115,7 +115,7 @@ def read_calculation(run_id: str, calculation_id: str, report_id: str | None = N
         from round_robin.reports.read_adapters import read_runtime_report
         try:
             report = read_runtime_report(session, row)
-        except ValueError:
+        except (UnreadableReport, ValueError):
             fail("report_invalid", "The saved report failed its version or reference checks", 409, "read")
         for calculation in report.get("calculations", []):
             if calculation.get("id") == calculation_id:
@@ -227,7 +227,7 @@ def create_export(run_id: str, body: ExportRequest, request: Request, owner=Depe
         from round_robin.reports.read_adapters import read_runtime_report
         try:
             report_payload = read_runtime_report(session, report)
-        except ValueError:
+        except (UnreadableReport, ValueError):
             fail('report_invalid', 'The saved report failed its version or reference checks; no export was created', 409, 'read')
         pending = list(session.scalars(select(ExportRecord).where(ExportRecord.status == "pending")))
         if len(pending) >= 5 or any(item.owner_id == owner for item in pending):

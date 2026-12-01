@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from round_robin.database.models import Attempt, Event, EvidenceRecord, Step, utcnow
 from round_robin.database.services import append_event, canonical_hash
-from round_robin.reports.read_adapters import read_stored_evidence
+from round_robin.reports.read_adapters import UnreadableReport, read_stored_evidence
 from round_robin.schemas.discussion import DiscussionIssue, ScopedAssessment
 from .claims import ClaimRejected
 
@@ -184,7 +184,7 @@ def verify_discussion_provenance(session, run):
                     or actual["resolved"] > requested["resolved"]
                     or actual["withdrawn"] > requested["withdrawn"]):
                     raise ValueError
-    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+    except (ClaimRejected, UnreadableReport, AttributeError, KeyError, TypeError, ValueError, RecursionError):
         raise ClaimRejected("Invalid saved discussion provenance") from None
 
 

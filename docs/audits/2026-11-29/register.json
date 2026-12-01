@@ -37,7 +37,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 3,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/side/tests/slice-2/probe_dispatcher_loop_exceptions.py",
       "test": "backend/tests/test_audit_backlog_initial.py::test_complexity_metrics_1"
     },
@@ -47,7 +47,7 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 3,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/side/units/claims-discussion/probes/p11_integrity_fallback_crash.py",
       "test": "backend/tests/test_audit_backlog_initial.py::test_claims_discussion_6"
     },
@@ -286,7 +286,7 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 25,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/units/visual-image-worker/probe_dispatcher_import.py",
       "test": "backend/tests/test_audit_supervisor_behavior.py::test_visual_image_worker_9"
     },

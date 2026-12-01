@@ -153,8 +153,9 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
             verify_frozen_briefs(run)
             verify_saved_discussion(session, run)
         except BudgetDenied as failure:
-            from round_robin.orchestration.controller import finalize_run
-            finalize_run(session, run, reason=str(failure))
+            from round_robin.orchestration.controller import finalize_run, guard_run_progress
+            with guard_run_progress(session, run):
+                finalize_run(session, run, reason=str(failure))
             return False
         scope = scope_for_run(run)
         if scope.fingerprint != run.configuration.get("public_scope_hash"):
@@ -214,8 +215,9 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
             verify_saved_discussion(session, current)
         except BudgetDenied as failure:
             settle_unsent()
-            from round_robin.orchestration.controller import finalize_run
-            finalize_run(session, current, reason=str(failure))
+            from round_robin.orchestration.controller import finalize_run, guard_run_progress
+            with guard_run_progress(session, current):
+                finalize_run(session, current, reason=str(failure))
             return False
         return True
     adapter = search or BraveSearch()

@@ -18,7 +18,8 @@ def retryable_steps(session, run, *, steps=None):
     if (run.configuration.get("invalid_frozen_inputs") is True
             or run.configuration.get("discussion_integrity_failed") is True
             or run.configuration.get("ledger_integrity_failed") is True
-            or run.configuration.get("saved_state_unavailable") is True):
+            or run.configuration.get("saved_state_unavailable") is True
+            or run.configuration.get("report_publication_blocked") is True):
         return []
     from .configuration import verify_frozen_briefs, verify_saved_discussion
     try:

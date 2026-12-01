@@ -24,7 +24,7 @@ from round_robin.orchestration.admission import attempt_capacity_provider, attem
 from round_robin.providers.base import ProviderFailure
 from round_robin.providers.images import ImageAuthorization, ImageFundingLocked, configured_image_provider, verify_image_configuration
 from round_robin.schemas.common import money
-from round_robin.visual.assets import validate_canonical_raster
+from round_robin.visual.assets import UnsafeRaster, validate_canonical_raster
 from round_robin.visual.iterations import VisualLimit, VisualState
 from round_robin.visual.finish import valid_visual_finish_pool
 from round_robin.visual.jobs import request_hash
@@ -407,7 +407,7 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
                     design.state = asdict(state)
                     authorized_request_hash, authorized_provider = request_hash(packet), operation.provider
                     operation.payload = {**operation.payload, "status": "authorized", "dispatch_status": "done", "request_hash": authorized_request_hash, "lease_owner": token, "lease_expires_at": (utcnow() + timedelta(seconds=IMAGE_LEASE_SECONDS)).isoformat(), "receipt": packet.get("receipt"), "storage_reservation_id": storage_id, "authorized_at": utcnow().isoformat()}
-            except (VisualLimit, ImageFundingLocked, BudgetDenied, ValueError, KeyError) as error:
+            except (VisualLimit, UnsafeRaster, ImageFundingLocked, BudgetDenied, ValueError, KeyError) as error:
                 operation.payload = {**operation.payload, "status": "blocked", "dispatch_status": "done", "error_code": type(error).__name__}
                 return {"status": "blocked"}
     except SQLAlchemyError:
@@ -524,7 +524,7 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
                                 version.provenance = {**version.provenance, "review_pool_tag": operation.payload.get("review_pool_tag") or operation.payload["step_id"], "provider_request_id": request_id, "edit_intent": operation.payload.get("edit_intent", []), "finding_dispositions": operation.payload.get("finding_dispositions", {}), **({"edit_bundle": packet["edit_bundle"], "edit_bundle_hash": packet["edit_bundle_hash"]} if packet.get("edit_bundle") else {})}
                                 queue_version_reviews(session, design, version)
                         operation.payload = {**operation.payload, "status": "completed", "provider_request_id": request_id, "usage_status": "reported" if cost is not None else "unknown", "lease_owner": None, "lease_expires_at": None}
-                    except (VisualLimit, ValueError, KeyError, TypeError):
+                    except (VisualLimit, UnsafeRaster, ValueError, KeyError, TypeError):
                         remove_unreferenced_assets(session, design, artifact_directory)
                         failure = ProviderFailure("invalid_image_result")
                 if not eligible or failure:
@@ -539,7 +539,7 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
             if attempt == 2:
                 return {"status": "persistence_unconfirmed"}
             time.sleep(.25 * (attempt + 1))
-        except (VisualLimit, ValueError):
+        except (VisualLimit, UnsafeRaster, ValueError):
             return {"status": "invalid_result_not_published"}
     return {"status": "persistence_unconfirmed"}
 

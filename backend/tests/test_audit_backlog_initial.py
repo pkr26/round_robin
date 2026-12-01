@@ -24,6 +24,7 @@ from round_robin.orchestration import controller
 from round_robin.orchestration.admission import lock_work_run
 from round_robin.providers.images import HTTPImageProvider
 from round_robin.providers.simulated import SimulatedProvider
+from round_robin.reports.read_adapters import read_runtime_report
 from round_robin.reports.storage import ArtifactStore
 from round_robin.schemas.contributions import DiscussionObjection
 from round_robin.worker.tasks import execute_step
@@ -43,7 +44,7 @@ def _pending_audit(factory, run_id, registry=None):
     pytest.fail("A healthy simulated run did not reach the audit stage")
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="complexity-metrics-1")
+@pytest.mark.audit_case("complexity-metrics-1")
 def test_complexity_metrics_1(factory, monkeypatch):
     impaired = seed(factory, suffix="impaired")
     audit_id = _pending_audit(factory, impaired)
@@ -82,7 +83,7 @@ def test_complexity_metrics_1(factory, monkeypatch):
             raise AuditBehaviorFailure("complexity-metrics-1", "Report publication undid the completed audit receipt")
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="claims-discussion-6")
+@pytest.mark.audit_case("claims-discussion-6")
 def test_claims_discussion_6(factory):
     run_id = seed(factory)
     cited = []
@@ -126,6 +127,7 @@ def test_claims_discussion_6(factory):
         assert report is not None
         assert report.content["stop_reason"] == "evidence_integrity_failed"
         assert report.content["readiness"] != "ready_to_choose"
+        assert read_runtime_report(session, report)["stop_reason"] == "evidence_integrity_failed"
 
 
 @pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="concurrency-durability-1")

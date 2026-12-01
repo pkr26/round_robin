@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field
 
 from round_robin.schemas.common import Contract, Id, ShortText
 from round_robin.schemas.contributions import Claim, DiscussionObjection, ObjectionResponse
+from round_robin.errors import RoundRobinError
 
 
 PROVIDERS = ("openai", "anthropic", "google")
@@ -140,7 +141,7 @@ class ProviderResult:
     raw_text: str | None = None
 
 
-class ProviderFailure(RuntimeError):
+class ProviderFailure(RoundRobinError, RuntimeError):
     def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = ()):
         # Exception text is deliberately content/credential free.
         super().__init__(code)

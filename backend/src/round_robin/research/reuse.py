@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from round_robin.database.claim_models import ClaimVersion, ReuseRecord
 from round_robin.database.models import EvidenceRecord, Meeting, Run, utcnow
 from round_robin.database.services import canonical_hash, new_id
-from round_robin.reports.read_adapters import read_stored_evidence
+from round_robin.reports.read_adapters import UnreadableReport, read_stored_evidence
 from round_robin.schemas.common import Contract, Id, ShortText
 from round_robin.schemas.contributions import ClaimSupportBasis
 from .claims import ClaimRejected, assign_claim_ids, grounded_claim_aliases
@@ -90,7 +90,6 @@ def _claim_references(claims):
 
 
 def _reference_statuses(session, run, referenced_ids=None):
-    from round_robin.reports.read_adapters import UnreadableReport
     try:
         identities = {identity for identity in session.scalars(select(EvidenceRecord.id).where(EvidenceRecord.run_id == run.id))
             if referenced_ids is None or identity in referenced_ids}
@@ -128,7 +127,7 @@ def persist_claims(session, run, step, output: dict, allowed_reference_ids: set[
     try:
         prior_query = select(ClaimVersion).where(ClaimVersion.run_id == run.id, ClaimVersion.id.in_(selected_ids)).execution_options(populate_existing=True)
         prior_claims = [read_claim(row, run=run) for row in session.scalars(prior_query)]
-    except (ValueError, RecursionError):
+    except (ClaimRejected, ValueError, RecursionError):
         raise ClaimRejected("Stored claim failed immutable identity, hash or owner scope") from None
     references = _claim_references([*claims, *prior_claims])
     roots, statuses = _support_reference_data(session, run, allowed_reference_ids & references, as_of=as_of)
@@ -218,7 +217,7 @@ def _validated_import_parent(session, run, item):
         if type(item["version"]) is not int or item["version"] != version or item["sha256"] != row.sha256 or item["content_sha256"] != canonical_hash(content):
             raise ValueError
         return row, content
-    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+    except (ClaimRejected, UnreadableReport, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         raise ClaimRejected("Selected parent item changed before import") from None
 
 

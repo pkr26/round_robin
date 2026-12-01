@@ -545,7 +545,7 @@ def _unavailable_version_view(session: Session, version: DesignVersion) -> dict:
 def version_view(session: Session, version: DesignVersion) -> dict:
     try:
         return _verified_version_view(session, version)
-    except (VisualLimit, ValueError, TypeError, KeyError, AttributeError):
+    except (VisualLimit, UnsafeRaster, ValueError, TypeError, KeyError, AttributeError):
         return _unavailable_version_view(session, version)
 
 

@@ -10,13 +10,13 @@ import time
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from round_robin.database.models import Attempt, BudgetOperation, DeletionRecord, EvidenceRecord, Meeting, Run, Step, utcnow
+from round_robin.database.models import Attempt, BudgetOperation, DeletionRecord, EvidenceRecord, Meeting, Outbox, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue, new_id
 from round_robin.database.session import SessionLocal
 from round_robin.orchestration.saved_state import SavedStateUnreadable, read_saved_step, read_saved_steps
 from round_robin.orchestration.admission import capacity_delay_seconds, check_eligible, lock_work_run, provider_capacity_available
 from round_robin.orchestration.budget import BudgetDenied, active_elapsed, amount, authorize_operation, aware, reconcile_operation, remaining_active
-from round_robin.orchestration.controller import advance_run, finalize_run, intake_evidence_view, validated_evidence
+from round_robin.orchestration.controller import advance_run, finalize_run, guard_run_progress, intake_evidence_view, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
 from round_robin.orchestration.policies import plan_recovery
 from round_robin.providers.base import OUTPUT_TOKENS, ProviderFailure, ProviderRequest
@@ -39,9 +39,10 @@ def build_request(session, run, step):
     if step.stage == "intake" and not run.configuration.get("evidence_prepared"):
         brief, evidence = intake_evidence_view(session, run)
     from round_robin.research.reuse import claim_packet
+    from round_robin.research.claims import ClaimRejected
     try:
         claims = claim_packet(session, run, imported_only=step.stage == "proposal")
-    except ValueError:
+    except (ClaimRejected, ValueError):
         raise BudgetDenied("claim_integrity_failed") from None
     peers = []
     if step.stage in {"synthesis", "audit"}:
@@ -71,7 +72,54 @@ def build_request(session, run, step):
         open_objections=tuple(issues), assessments=tuple(current_assessments(run, {item["id"]: item for item in evidence}, now=dispatched_at)))
 
 
-def _settle_failure(session, run, step, failure):
+def _queue_progress(session, run, *, kind="advance", reason=None, progress=None):
+    payload = {"run_id": run.id}
+    execution_fence = recovery_generation = None
+    if kind == "finalize":
+        execution_fence, recovery_generation = run.execution_fence, run.recovery_generation
+        payload.update(execution_fence=execution_fence, recovery_generation=recovery_generation)
+    if reason is not None:
+        payload["reason"] = reason
+    enqueue(session, run, kind, payload=payload)
+    if progress is not None:
+        progress.append((run.id, kind, reason, execution_fence, recovery_generation))
+
+
+def _recover_progress(session, run, progress):
+    """Recover only intentions visible with a freshly confirmed receipt."""
+    work = session.scalars(select(Outbox).where(Outbox.run_id == run.id,
+        Outbox.kind.in_(["advance", "finalize"]), Outbox.status.in_(["pending", "published"]))
+        .order_by(Outbox.kind.desc(), Outbox.due_at, Outbox.id))
+    for item in work:
+        progress.append((run.id, item.kind, item.payload.get("reason"),
+            item.payload.get("execution_fence"), item.payload.get("recovery_generation")))
+
+
+def _finalization_matches(run, execution_fence, recovery_generation):
+    return (type(execution_fence) is int and type(recovery_generation) is int
+        and execution_fence == run.execution_fence and recovery_generation == run.recovery_generation)
+
+
+def _progress_committed_run(run_id, kind, reason, *, session_factory, execution_fence=None, recovery_generation=None):
+    """Eagerly consume a durable intention only after its transaction closed."""
+    try:
+        with session_factory() as session, session.begin():
+            run = lock_work_run(session, run_id)
+            if run:
+                if kind == "finalize" and not _finalization_matches(run, execution_fence, recovery_generation):
+                    return
+                with guard_run_progress(session, run):
+                    if kind == "finalize":
+                        finalize_run(session, run, reason=None if run.status in {"cancel_requested", "cancelled"} else reason)
+                    else:
+                        advance_run(session, run)
+    except (SQLAlchemyError, BudgetDenied):
+        # The committed outbox intention remains recoverable. Do not repeat a
+        # provider call or claim that this progress transaction was confirmed.
+        pass
+
+
+def _settle_failure(session, run, step, failure, *, progress=None):
     step.error_code = failure.code
     synthesizer = session.scalar(select(Step.provider).where(Step.run_id == run.id, Step.stage == "synthesis", Step.status == "succeeded").order_by(Step.stage_iteration.desc()).limit(1))
     logical_steps = read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.stage == step.stage, Step.round == step.round, Step.role_slot_id == step.role_slot_id))
@@ -100,9 +148,9 @@ def _settle_failure(session, run, step, failure):
             # time catches up before finalization. Retain only counted time.
             run.active_started_at = None
             run.configuration = {**run.configuration, "active_clock_invalid": True}
-            finalize_run(session, run, reason="clock_regression")
+            _queue_progress(session, run, kind="finalize", reason="clock_regression", progress=progress)
         else:
-            advance_run(session, run)
+            _queue_progress(session, run, progress=progress)
 
 
 class _StepIdentityChanged(Exception):
@@ -130,6 +178,19 @@ def _heartbeat(step_id, token, session_factory, stop):
 
 
 def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry=None, dispatch_generation=None):
+    progress = []
+    outcome = _execute_step(step_id, session_factory=session_factory, adapter_registry=adapter_registry,
+                            dispatch_generation=dispatch_generation, progress=progress)
+    # These outcomes returned through an acknowledged transaction commit. In
+    # particular, neither authorization nor receipt uncertainty may advance.
+    if outcome["status"] in {"provider_blocked", "cancelled", "policy_skipped", "policy_blocked", "persisted", "late_result_fenced", "already_persisted", "late_usage_reconciled"}:
+        for run_id, kind, reason, execution_fence, recovery_generation in dict.fromkeys(progress):
+            _progress_committed_run(run_id, kind, reason, session_factory=session_factory,
+                execution_fence=execution_fence, recovery_generation=recovery_generation)
+    return outcome
+
+
+def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_generation, progress):
     token, attempt_id = new_id("lease"), new_id("attempt")
     provider = request = None
     try:
@@ -200,12 +261,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 authorization_identity = (run.id, run.owner_id, step.id, step.provider, str(bound), run.execution_fence, run.deployment_epoch, run.recovery_generation, token)
                 append_event(session, run, "attempt.authorized", {"attempt_id": attempt_id, "step_id": step.id, "provider": step.provider, "reserved_usd": str(bound), "calls_used": step.calls})
             except ProviderFailure as failure:
-                _settle_failure(session, run, step, failure)
+                _settle_failure(session, run, step, failure, progress=progress)
                 return {"status": "provider_blocked", "code": failure.code}
             except BudgetDenied as exc:
                 if run.status == "cancel_requested":
-                    from round_robin.orchestration.controller import finalize_cancelled_safely
-                    finalize_cancelled_safely(session, run)
+                    _queue_progress(session, run, kind="finalize", progress=progress)
                     return {"status": "cancelled"}
                 if str(exc) == "dispatch_paused":
                     return {"status": "dispatch_paused"}
@@ -213,11 +273,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                     step.status, step.error_code = "skipped", str(exc)
                     step.lease_owner, step.lease_expires_at = None, None
                     append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": str(exc)})
-                    advance_run(session, run)
+                    _queue_progress(session, run, progress=progress)
                     return {"status": "policy_skipped", "code": str(exc)}
                 step.status, step.error_code = "failed", str(exc)
                 step.lease_owner, step.lease_expires_at = None, None
-                finalize_run(session, run, reason=str(exc))
+                _queue_progress(session, run, kind="finalize", reason=str(exc), progress=progress)
                 return {"status": "policy_blocked", "code": str(exc)}
         # COMMIT has acknowledged immutable authorization before this boundary.
     except SavedStateUnreadable:
@@ -248,6 +308,9 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
             heartbeat.join(timeout=1)
     started = time.monotonic()
     for persistence_try in range(3):
+        # A failed transaction must not leak a rolled-back intention into a
+        # later successful attempt that follows a different receipt path.
+        progress.clear()
         try:
             with session_factory() as session, session.begin():
                 snapshot = session.get(Attempt, attempt_id)
@@ -280,6 +343,7 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 cost = result.cost_usd if result else failure.cost_usd
                 certainty = "reported" if cost is not None else "proven_not_sent" if failure and not failure.may_have_sent else "unknown"
                 if attempt.completed_at:
+                    _recover_progress(session, run, progress)
                     if attempt.usage_certainty == "unknown" and certainty != "unknown":
                         reconcile_operation(session, attempt_id, cost, certainty)
                         attempt.settled_usd, attempt.usage_certainty = str(cost) if cost is not None else "0", certainty
@@ -302,6 +366,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         step = read_saved_step(session, select(Step).where(Step.id == saved_step_id, Step.run_id == run_id).with_for_update().execution_options(populate_existing=True))
                         if step is None:
                             raise _StepIdentityChanged()
+                        # A contribution must not extend an unreadable journal.
+                        # Usage is already reconciled outside this SAVEPOINT;
+                        # the existing unreadable-state handler retains only
+                        # the receipt and fences execution if any row is bad.
+                        read_saved_steps(session, select(Step).where(Step.run_id == run_id))
                         policy_eligible = True
                         invalid_saved_state = False
                         denial_reason = None
@@ -337,13 +406,13 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                             step.lease_owner, step.lease_expires_at = None, None
                             attempt.response_json = {"error_code": failure.code} if failure else {"content_discarded": True, "usage": result.usage}
                             append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": step.error_code})
-                            finalize_run(session, run, reason=None if run.status == "cancel_requested" else "clock_regression")
+                            _queue_progress(session, run, kind="finalize", reason=None if run.status == "cancel_requested" else "clock_regression", progress=progress)
                             return {"status": "persisted", "attempt_id": attempt_id}
                         if not eligible:
                             # Late content is not retained on a deleted or fenced run.
                             attempt.response_json = {"content_discarded": True, "usage": result.usage if result and meeting and not meeting.deleted_at else {}}
                             if invalid_saved_state and run and run.status in {"running", "cancel_requested"}:
-                                finalize_run(session, run, reason=None if run.status == "cancel_requested" else denial_reason)
+                                _queue_progress(session, run, kind="finalize", reason=None if run.status == "cancel_requested" else denial_reason, progress=progress)
                             return {"status": "late_result_fenced"}
                         if result:
                             from round_robin.research.reuse import persist_claims
@@ -367,11 +436,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                             step.lease_owner, step.lease_expires_at = None, None
                             qualifying = bool(not result.simulated and step.stage in {"proposal", "synthesis"} and any(constraint.basis_refs and constraint.reason for constraint in result.output.constraints))
                             append_event(session, run, "content.committed", {"step_id": step.id, "stage": step.stage, "provider": result.actual_provider, "simulated": result.simulated, "active_seconds": content_active, "qualifying_content": qualifying})
-                            advance_run(session, run)
+                            _queue_progress(session, run, progress=progress)
                         else:
                             record_outcome(session, run, step.provider, failure)
                             attempt.response_json = {"error_code": failure.code}
-                            _settle_failure(session, run, step, failure)
+                            _settle_failure(session, run, step, failure, progress=progress)
                 except SavedStateUnreadable:
                     from round_robin.orchestration.controller import fence_unreadable_saved_state
                     fence_unreadable_saved_state(session, run)
@@ -402,34 +471,36 @@ def advance_task(run_id):
         with SessionLocal() as session, session.begin():
             run = lock_work_run(session, run_id)
             if run:
-                try:
-                    with session.begin_nested():
-                        advance_run(session, run)
-                except SavedStateUnreadable:
-                    from round_robin.orchestration.controller import fence_unreadable_saved_state
-                    fence_unreadable_saved_state(session, run)
+                with guard_run_progress(session, run):
+                    advance_run(session, run)
         return {"status": "advanced"}
     except SQLAlchemyError:
         # Celery must not log SQL parameter bodies containing private briefs.
         return {"status": "database_outcome_unconfirmed"}
+    except BudgetDenied:
+        return {"status": "policy_outcome_unconfirmed"}
 
 
 @celery_app.task(name="round_robin.finalize", acks_late=True)
 def finalize_task(run_id):
+    reason = None
+    payload = run_id if isinstance(run_id, dict) else None
+    if payload is not None:
+        reason = payload.get("reason")
+        run_id = payload.get("run_id")
+        if not isinstance(run_id, str):
+            return {"status": "stale_finalization"}
     try:
         with SessionLocal() as session, session.begin():
             run = lock_work_run(session, run_id)
             if run:
-                if run.status == "cancel_requested":
-                    from round_robin.orchestration.controller import finalize_cancelled_safely
-                    finalize_cancelled_safely(session, run)
-                else:
-                    try:
-                        with session.begin_nested():
-                            finalize_run(session, run)
-                    except SavedStateUnreadable:
-                        from round_robin.orchestration.controller import fence_unreadable_saved_state
-                        fence_unreadable_saved_state(session, run)
+                if payload is not None and not _finalization_matches(run,
+                        payload.get("execution_fence"), payload.get("recovery_generation")):
+                    return {"status": "stale_finalization"}
+                with guard_run_progress(session, run):
+                    finalize_run(session, run, reason=None if run.status in {"cancel_requested", "cancelled"} else reason)
         return {"status": "finalized"}
     except SQLAlchemyError:
         return {"status": "database_outcome_unconfirmed"}
+    except BudgetDenied:
+        return {"status": "policy_outcome_unconfirmed"}

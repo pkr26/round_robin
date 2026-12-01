@@ -6,9 +6,10 @@ import re
 import stat
 import uuid
 from pathlib import Path
+from round_robin.errors import RoundRobinError
 
 
-class StorageFailure(ValueError):
+class StorageFailure(RoundRobinError):
     pass
 
 

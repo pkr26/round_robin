@@ -94,15 +94,11 @@ def test_open_material_objection_triggers_correction_even_when_audit_passes(fact
         assert run.configuration["stage_iteration"] == 1
 
 
-def test_invalid_saved_input_error_does_not_expose_validation_details(factory, monkeypatch):
+def test_invalid_saved_input_error_does_not_expose_validation_details(factory):
     run_id = seed(factory)
-
-    def reject_invalid_input(session, run):
-        raise ValueError("PRIVATE_INPUT_DIAGNOSTIC_SENTINEL")
-
-    monkeypatch.setattr("round_robin.orchestration.controller._ensure_steps", reject_invalid_input)
     with factory.begin() as session:
         run = lock_work_run(session, run_id)
+        run.input_snapshot = {**run.input_snapshot, "horizon_months": "PRIVATE_INPUT_DIAGNOSTIC_SENTINEL"}
         advance_run(session, run)
         assert run.status == "failed"
         assert run.stop_reason == "invalid_frozen_inputs"

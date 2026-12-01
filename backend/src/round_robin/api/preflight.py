@@ -10,6 +10,7 @@ from round_robin.schemas.application import PreflightRequest, StartRun
 from round_robin.schemas.provider_configuration import ProviderConfiguration
 from round_robin.schemas.views import PreflightView, RunView
 from round_robin.research.reuse import ClaimRejected, import_parent_items, selected_parent_manifest
+from round_robin.reports.read_adapters import UnreadableReport
 from .auth import get_db, require_owner
 from .commands import aware, command_begin, command_commit, fail, owned_meeting
 from .lineage import capture_parent_replacement, replace_active_parent
@@ -129,7 +130,7 @@ def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=D
         manifest = selected_manifest(session, meeting_id, owner, draft.payload)
         try:
             reuse = selected_parent_manifest(session, draft, owner, [item.model_dump(mode="json") for item in body.selected_parent_items])
-        except ValueError:
+        except (ClaimRejected, UnreadableReport, ValueError):
             fail("reuse_scope_invalid", "Select exact immutable items from this draft's parent in the same meeting")
         parent_replacement = capture_parent_replacement(session, draft, owner)
         configuration = run_configuration(request.app.state.settings, body.mode)
@@ -186,7 +187,7 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
             selections = [{key: item[key] for key in ("id", "kind", "version", "sha256")} for item in accepted_reuse]
             if row.payload.get("parent_run_id") != draft.parent_run_id or accepted_reuse != selected_parent_manifest(session, draft, owner, selections):
                 raise ClaimRejected("Parent selection changed after preflight")
-        except ValueError:
+        except (ClaimRejected, UnreadableReport, ValueError):
             fail("reuse_scope_invalid", "Selected parent content changed after preflight; review it again")
         packet_error = input_packet_error(session, meeting_id, owner, draft.payload, row.payload["input_manifest"], accepted_reuse)
         if packet_error:

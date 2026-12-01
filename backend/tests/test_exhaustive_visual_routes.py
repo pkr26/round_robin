@@ -188,3 +188,28 @@ def test_native_download_rejects_oversized_owned_source(visual_app,monkeypatch,k
         version.provenance={**version.provenance,'svg_path':str(source),'svg_hash':hashlib.sha256(data).hexdigest(),'source_path':str(source),'source_hash':hashlib.sha256(data).hexdigest()}
     assert client.get(f"/api/design-versions/{version_id}/source.{'svg' if kind=='diagram' else 'html'}").status_code==503
     if kind=='diagram':assert client.get(f'/api/design-versions/{version_id}/source.json').status_code==503
+
+
+@pytest.mark.parametrize("suffix", ["svg", "json", "html"])
+@pytest.mark.parametrize("damage", ["checksum", "namespace"])
+def test_native_source_integrity_errors_keep_private_unavailable_response(visual_app, tmp_path, suffix, damage):
+    app, client, _, design = visual_app
+    saved = upload_original(client, design)
+    version_id = saved["versions"][0]["id"]
+    with app.state.session_factory.begin() as session:
+        version = session.get(DesignVersion, version_id)
+        source_root = Path(version.asset_path).parent if damage == "checksum" else tmp_path
+        source = source_root / f"private-native-source.{suffix}"
+        original = b"<svg/>" if suffix == "svg" else b"{}" if suffix == "json" else b"<p>Saved</p>"
+        source.write_bytes(original)
+        version.source_kind = "native_interface" if suffix == "html" else "native_diagram"
+        version.provenance = {**version.provenance, "svg_path": str(source),
+                              "svg_hash": hashlib.sha256(original).hexdigest(),
+                              "source_path": str(source), "source_hash": hashlib.sha256(original).hexdigest()}
+    if damage == "checksum":
+        source.write_bytes(b"private-corrupt-source-bytes")
+    response = client.get(f"/api/design-versions/{version_id}/source.{suffix}")
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "native_source_unavailable"
+    assert "private-native-source" not in response.text and "private-corrupt-source-bytes" not in response.text
+    assert source.exists()

@@ -1,6 +1,7 @@
 """Publish identifiers with at-least-once delivery; recover from database state."""
 
 from datetime import timedelta
+import logging
 import os
 import signal
 import threading
@@ -12,10 +13,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from round_robin.database.models import Attempt, BudgetOperation, Meeting, Outbox, PolicyBucket, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue
 from round_robin.database.session import SessionLocal
-from round_robin.orchestration.saved_state import SavedStateUnreadable, read_saved_steps
+from round_robin.orchestration.saved_state import read_saved_steps
 from round_robin.orchestration.admission import TERMINAL, attempt_occupies_capacity, lock_work_run
 from round_robin.orchestration.budget import BudgetDenied, aware, ledger_amount, reconcile_operation, release_unused_finish, remaining_active
-from round_robin.orchestration.controller import advance_run, fence_unreadable_saved_state, finalize_cancelled_safely, finalize_run
+from round_robin.orchestration.controller import advance_run, guard_run_progress, finalize_cancelled_safely, finalize_run
 from round_robin.worker.app import celery_app
 
 
@@ -60,6 +61,9 @@ def dispatch_once(*, session_factory=SessionLocal, sender=None, limit=50):
                 argument = item.run_id
                 if item.kind == "execute":
                     argument = {"step_id": item.step_id, "dispatch_generation": item.payload.get("dispatch_generation", 0)}
+                elif item.kind == "finalize" and any(key in item.payload for key in ("reason", "execution_fence", "recovery_generation")):
+                    argument = {"run_id": item.run_id, **{key: item.payload[key] for key in
+                        ("reason", "execution_fence", "recovery_generation") if key in item.payload}}
                 sender(item.kind, argument)
             except Exception:
                 # Redis failure leaves the original committed intention pending.
@@ -134,7 +138,7 @@ def reconcile_once(*, session_factory=SessionLocal):
                     continue
                 from round_robin.orchestration.policies import retryable_steps
                 hold = session.get(BudgetOperation, f"finish_{run_id}")
-                if hold and hold.status == "held" and not run.configuration.get("saved_state_unavailable") and not retryable_steps(session, run):
+                if hold and hold.status == "held" and not run.configuration.get("saved_state_unavailable") and not run.configuration.get("report_publication_blocked") and not retryable_steps(session, run):
                     # This is unused authorization, not an unresolved attempt.
                     # Unknown sent exposure remains in its separate ledger row.
                     if release_unused_finish(session, run):
@@ -142,6 +146,8 @@ def reconcile_once(*, session_factory=SessionLocal):
                         changed += 1
         except (SQLAlchemyError, BudgetDenied):
             continue
+        except Exception:
+            logging.getLogger(__name__).warning("A meeting's retained reserve could not be reconciled.")
     # A run may be cancelled or finalized while its worker is lost. Those runs
     # no longer enter the ordinary step reconciler, but their authorizations
     # still need an honest unknown outcome after the bounded executor lease.
@@ -164,6 +170,8 @@ def reconcile_once(*, session_factory=SessionLocal):
                 changed += 1
         except (SQLAlchemyError, BudgetDenied):
             continue
+        except Exception:
+            logging.getLogger(__name__).warning("A meeting's outstanding attempt could not be reconciled.")
     for run_id in run_ids:
         try:
             with session_factory() as session, session.begin():
@@ -171,44 +179,45 @@ def reconcile_once(*, session_factory=SessionLocal):
                 if not run or run.status in TERMINAL:
                     continue
                 previous_changed = changed
-                try:
-                    with session.begin_nested():
-                        now = utcnow()
-                        if run.status == "cancel_requested":
-                            finalize_cancelled_safely(session, run)
+                previous_fence = run.execution_fence
+                with guard_run_progress(session, run):
+                    now = utcnow()
+                    if run.status == "cancel_requested":
+                        finalize_cancelled_safely(session, run)
+                        changed += 1
+                        continue
+                    if run.status == "awaiting_input":
+                        if run.input_expires_at and aware(run.input_expires_at) <= now:
+                            finalize_run(session, run, reason="input_expired")
                             changed += 1
-                            continue
-                        if run.status == "awaiting_input":
-                            if run.input_expires_at and aware(run.input_expires_at) <= now:
-                                finalize_run(session, run, reason="input_expired")
-                                changed += 1
-                            continue
-                        for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(["claimed", "authorized"]))):
-                            if step.lease_expires_at is None or aware(step.lease_expires_at) <= now:
-                                _expire_step(session, run, step)
-                                changed += 1
-                        try:
-                            expired = bool(run.first_admitted_at and remaining_active(run) <= 0)
-                        except BudgetDenied as failure:
-                            if str(failure) != "clock_regression":
-                                raise
-                            finalize_run(session, run, reason="clock_regression")
+                        continue
+                    for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(["claimed", "authorized"]))):
+                        if step.lease_expires_at is None or aware(step.lease_expires_at) <= now:
+                            _expire_step(session, run, step)
                             changed += 1
-                            continue
-                        if expired:
-                            finalize_run(session, run, reason="active_deadline_exceeded")
-                            changed += 1
-                        else:
-                            from round_robin.research.service import reconcile_public_research
-                            reconcile_public_research(session, run)
-                            advance_run(session, run)
-                except SavedStateUnreadable:
+                    try:
+                        expired = bool(run.first_admitted_at and remaining_active(run) <= 0)
+                    except BudgetDenied as failure:
+                        if str(failure) != "clock_regression":
+                            raise
+                        finalize_run(session, run, reason="clock_regression")
+                        changed += 1
+                        continue
+                    if expired:
+                        finalize_run(session, run, reason="active_deadline_exceeded")
+                        changed += 1
+                    else:
+                        from round_robin.research.service import reconcile_public_research
+                        reconcile_public_research(session, run)
+                        advance_run(session, run)
+                if run.execution_fence != previous_fence:
                     changed = previous_changed
-                    fence_unreadable_saved_state(session, run)
                     changed += 1
         except (SQLAlchemyError, BudgetDenied):
             # An unrelated run must not be blocked by unconfirmed work.
             continue
+        except Exception:
+            logging.getLogger(__name__).warning("A meeting's progress could not be reconciled.")
     with session_factory() as session, session.begin():
         seen_advances = set()
         for item in session.scalars(select(Outbox).where(Outbox.kind == "advance", Outbox.status.in_(["pending", "published"]))
@@ -239,7 +248,7 @@ def reconcile_once(*, session_factory=SessionLocal):
                 if not step or step.status in {"authorized", "succeeded", "failed", "skipped"} or item.payload.get("dispatch_generation", 0) != current_generation:
                     item.status = "done"
                     continue
-            elif run.status != "queued":
+            elif run.status != "queued" and item.kind != "finalize":
                 item.status = "done"
                 continue
             if item.published_at and aware(item.published_at) + timedelta(seconds=15) <= utcnow():
@@ -248,27 +257,33 @@ def reconcile_once(*, session_factory=SessionLocal):
     return changed
 
 
+def _reconcile_images():
+    from round_robin.worker.image_tasks import reconcile_image_operations
+    reconcile_image_operations()
+
+
+def _dispatch_images():
+    from round_robin.worker.image_tasks import dispatch_pending_image_operations
+    dispatch_pending_image_operations()
+
+
 def main():
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     signal.signal(signal.SIGINT, lambda *_: stopped.set())
     last_maintenance = 0.0
     while not stopped.is_set():
-        try:
-            reconcile_once()
-            dispatch_once()
-            from round_robin.worker.image_tasks import dispatch_pending_image_operations, reconcile_image_operations
-            reconcile_image_operations()
-            dispatch_pending_image_operations()
-        except SQLAlchemyError:
-            pass
+        for phase in (reconcile_once, dispatch_once, _reconcile_images, _dispatch_images):
+            try:
+                phase()
+            except Exception:
+                logging.getLogger(__name__).warning("A dispatcher phase is unavailable; continuing independent work.")
         if time.monotonic() - last_maintenance >= 60:
             try:
                 from round_robin.operations.maintenance import maintenance
                 from round_robin.configuration import Settings
                 maintenance(SessionLocal, Settings().artifact_directory)
             except Exception:
-                import logging
                 logging.getLogger(__name__).warning('Artifact cleanup unavailable; inspect the protected operator purge state.')
             last_maintenance = time.monotonic()
         stopped.wait(float(os.getenv("ROUND_ROBIN_DISPATCH_INTERVAL_SECONDS", "1")))

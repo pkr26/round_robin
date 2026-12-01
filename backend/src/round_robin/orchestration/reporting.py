@@ -78,7 +78,7 @@ def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
     return comparisons, calculations
 
 
-def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, version, usage, evidence, parent_report=None, parent_report_id=None, parent_report_unavailable=False, parent_brief_unavailable=False, invalid_brief=True, invalid_discussion=False, published_at=None):
+def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, version, usage, evidence, parent_report=None, parent_report_id=None, parent_report_unavailable=False, parent_brief_unavailable=False, invalid_brief=True, invalid_discussion=False, invalid_evidence=False, published_at=None):
     """Publish a partial record without interpreting corrupt saved inputs or obligations."""
     simulated = usage["simulated"]
     # Use UTC for a partial report whose underlying brief cannot be interpreted.
@@ -96,6 +96,8 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         reason = "The saved decision inputs and discussion ledger cannot be validated, so no comparison or readiness assessment is available."
     elif invalid_discussion:
         reason = "The saved discussion ledger cannot be validated, so no comparison or readiness assessment is available. Unreviewed obligations are treated as unresolved."
+    elif invalid_evidence:
+        reason = "The saved evidence or claims cannot be validated, so no comparison or readiness assessment is available."
     else:
         reason = "The saved decision inputs cannot be validated, so no comparison or readiness assessment is available."
     main_reasons = [reason, "Saved contribution and issue details were not assessed for this partial report."]

@@ -14,9 +14,10 @@ from sqlalchemy.orm import Session
 
 from round_robin.database.models import BudgetOperation, Meeting, Run, Step, utcnow
 from round_robin.database.services import lock_policies, locked_run
+from round_robin.errors import RoundRobinError
 
 
-class BudgetDenied(RuntimeError):
+class BudgetDenied(RoundRobinError, RuntimeError):
     pass
 
 

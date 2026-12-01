@@ -61,7 +61,7 @@ def test_worker_dispatch_1(monkeypatch):
     assert len(launches) == 5
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="visual-image-worker-9")
+@pytest.mark.audit_case("visual-image-worker-9")
 def test_visual_image_worker_9(monkeypatch):
     """Text dispatch should stay online when the disabled visual worker is misconfigured."""
     ticks = []

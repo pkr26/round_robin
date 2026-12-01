@@ -19,13 +19,14 @@ from xml.sax.handler import ContentHandler
 
 from defusedxml.common import DefusedXmlException
 from defusedxml.expatreader import DefusedExpatParser
+from round_robin.errors import RoundRobinError
 
 
-class FetchRejected(ValueError):
+class FetchRejected(RoundRobinError):
     pass
 
 
-class FetchUnavailable(RuntimeError):
+class FetchUnavailable(RoundRobinError, RuntimeError):
     pass
 
 

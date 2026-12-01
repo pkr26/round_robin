@@ -23,9 +23,10 @@ from round_robin.database.claim_models import ClaimVersion, ReuseRecord
 from round_robin.database.services import lock_policies, new_id
 from round_robin.reports.storage import ArtifactStore
 from .artifact_lifecycle import artifact_lifecycle, hold_artifact_lifecycle
+from round_robin.errors import RoundRobinError
 
 
-class OperationError(ValueError):
+class OperationError(RoundRobinError):
     pass
 
 

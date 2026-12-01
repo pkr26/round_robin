@@ -465,7 +465,7 @@ def native_diagram(session_id: str, body: NativeDiagramCommand, request: Request
         command_commit(session, request, owner, body.command_id, "render_native_diagram", {**design_view(session, design), "render_status": "pending"}, resource_id=design.id, meeting_id=design.meeting_id, status_code=201)
     try:
         rendered = render_diagram(body.diagram)
-    except (ValueError, OSError):
+    except (UnsafeRaster, ValueError, OSError):
         with session.begin():
             reservation = session.get(DesignOperation, reservation_id)
             reservation.payload = {**reservation.payload, "status": "released"}
@@ -513,7 +513,7 @@ def native_source(version_id: str, request: Request, owner=Depends(require_owner
         if path.stat().st_size > 1024 * 1024:
             raise ValueError()
         data = owned_asset_bytes(version, design, request.app.state.settings.artifact_directory, native_source=True)
-    except (OSError, ValueError):
+    except (VisualLimit, UnsafeRaster, OSError, ValueError):
         fail("native_source_unavailable", "Native source is unavailable or failed its hash check", 503)
     return Response(data, media_type="image/svg+xml", headers={"Content-Disposition": f'attachment; filename="diagram-v{version.version}.svg"', "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; font-src data:", "X-Content-Type-Options": "nosniff"})
 
@@ -539,7 +539,7 @@ def native_diagram_json(version_id: str, request: Request, owner=Depends(require
                 raise ValueError("source_shape")
         else:
             Diagram.model_validate_json(data)
-    except (ValueError, OSError):
+    except (VisualLimit, UnsafeRaster, ValueError, OSError):
         fail("native_source_unavailable", "Native source is unavailable or failed its hash/schema check", 503)
     return Response(data, media_type="application/json", headers={"Content-Disposition": f'attachment; filename="diagram-v{version.version}.json"', "Content-Security-Policy": "sandbox; default-src 'none'", "X-Content-Type-Options": "nosniff"})
 
@@ -620,6 +620,6 @@ def native_interface_source(version_id: str, request: Request, owner=Depends(req
         data = owned_asset_bytes(version, design, request.app.state.settings.artifact_directory, native_source="source")
         if len(data) > 128 * 1024:
             raise ValueError()
-    except (ValueError, OSError):
+    except (VisualLimit, UnsafeRaster, ValueError, OSError):
         fail("native_source_unavailable", "Native source is unavailable or failed its hash check", 503)
     return Response(data, media_type="text/plain", headers={"Content-Disposition": f'attachment; filename="interface-v{version.version}.html"', "Content-Security-Policy": "sandbox; default-src 'none'", "X-Content-Type-Options": "nosniff"})

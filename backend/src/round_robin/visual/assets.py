@@ -8,6 +8,7 @@ import stat
 import warnings
 
 from PIL import Image, ImageOps, UnidentifiedImageError
+from round_robin.errors import RoundRobinError
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_PIXELS = 16_000_000
@@ -15,7 +16,7 @@ MAX_DIMENSION = 8192
 MAX_CANONICAL_BYTES = 64 * 1024 * 1024
 
 
-class UnsafeRaster(ValueError):
+class UnsafeRaster(RoundRobinError):
     pass
 
 

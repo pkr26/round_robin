@@ -6,7 +6,7 @@ from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from round_robin.schemas.common import Contract, Hash, Id, Money, ShortText
 from round_robin.schemas.runtime import RuntimeCost
-from .iterations import VisualState
+from .iterations import VisualLimit, VisualState
 from .schemas import Critique, VisualBrief, VisualProvider
 from .assets import MAX_PIXELS
 
@@ -113,7 +113,12 @@ class VisualStateView(Contract):
 
     @model_validator(mode="after")
     def conserved_counters(self) -> Self:
-        VisualState(**self.model_dump(mode="python"))
+        try:
+            VisualState(**self.model_dump(mode="python"))
+        except VisualLimit as error:
+            # This is a schema boundary; expose invalid fields as validation,
+            # while the reducer's domain failure remains distinct elsewhere.
+            raise ValueError(str(error)) from None
         return self
 
 
