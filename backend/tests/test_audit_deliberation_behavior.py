@@ -37,7 +37,10 @@ def disagreeing_panel(tmp_path, monkeypatch):
             stage = packet["stage"]
             pick = "option_b" if stage in {"proposal", "audit"} else "option_a"
             content = output()
+            # This panel isolates disagreement over the pick, with no scoped
+            # requirement assessments or claims in its synthetic response.
             content.update(summary=f"I prefer {pick} based on the accompanying synthetic offer.", reference_ids=[],
+                           constraints=[],
                            recommendation_option_id=pick if stage != "intake" else None,
                            audit_passed=True if stage == "audit" else None)
             calls.append((vendor, guidance, packet))

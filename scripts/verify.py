@@ -91,6 +91,8 @@ def main():
             raise RuntimeError('Stop the dev supervisor before isolated verification; ports 8000 and 3000 must be free')
         # Credential/network guards run before any service or worker launch.
         check(['uv', 'run', 'pytest', '-q'], show_summary=True)
+        check(['uv', 'run', '--frozen', 'python', '-m', 'backend.tests.tier0', '--check', '--samples', '100',
+               '--output', str(args.output.with_name(args.output.stem + '-tier0.json'))])
         for command in [
             ['uv', 'run', 'python', '-m', 'round_robin.export_contracts', '--check'],
             ['node', 'scripts/check_client.mjs'],

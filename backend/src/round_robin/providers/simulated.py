@@ -7,7 +7,7 @@ import time
 from round_robin.reports.insights import comparable_cost_leaders
 from round_robin.schemas.briefs import DraftBrief
 
-from .base import ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, validate_output
+from .base import OutputConstraint, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, validate_output
 
 
 class SimulatedProvider:
@@ -52,13 +52,27 @@ class SimulatedProvider:
             summary = "Multiple options share the lowest comparable cost. The supplied costs establish no single preferred option."
         else:
             summary = "The supplied costs and hard-requirement results do not establish a preferred option."
+        constraints = []
+        if request.stage == "proposal":
+            # Simulation exposes the complete assessment matrix without
+            # claiming an independent review of the entered quote facts.
+            evidence_ids = {item["id"] for item in request.evidence} & request.allowed_reference_ids
+            for option in brief.options:
+                basis = next((component.source_ref for component in option.cost_components
+                              if component.source_ref in evidence_ids), None)
+                constraints.extend(
+                    OutputConstraint(option_id=option.id, requirement_id=requirement.id, result="unknown",
+                                     reason="Unverified.", basis_refs=[basis] if basis else [])
+                    for requirement in brief.hard_requirements
+                )
         # The independent simulated audit checks references/format, not truth.
         output = ProviderOutput(
             summary=f"Simulated {request.stage} for ‘{brief.title}’. {summary}",
             recommendation_option_id=selected if request.stage != "intake" else None,
-            reference_ids=sorted(request.allowed_reference_ids)[:40], questions=questions[:3],
+            reference_ids=sorted({ref for cell in constraints for ref in cell.basis_refs})
+                          if constraints else sorted(request.allowed_reference_ids)[:40], questions=questions[:3],
             assumptions=["Deterministic simulation; no provider independently reviewed the facts or recommendation."],
-            constraints=[], audit_passed=True if request.stage == "audit" else None,
+            constraints=constraints, audit_passed=True if request.stage == "audit" else None,
             critical_defects=[], dissent=["Lowest known cost alone does not establish practical suitability."] if selected else [],
         )
         validate_output(output, request)

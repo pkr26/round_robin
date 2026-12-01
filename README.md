@@ -46,6 +46,13 @@ records the independent reviews, regression tests, service checks and coverage
 evidence for its source snapshot. Engineering verification does not establish
 complete phase or release acceptance.
 
+The [Tier 0 meeting benchmark](docs/audits/2026-11-29/TIER0.md) measures nine
+realistic offline model profiles through the worker, HTTP adapters, spend ledger
+and saved reports. It runs 100 meetings per profile in `pnpm verify`,
+`pnpm audit:full` and the dedicated PR/push job, and 500 nightly. It records the
+current poor meeting outcomes and detects regressions; a passing benchmark
+does not establish product readiness or real-model quality.
+
 The native renderer image was reduced to its required Chromium runtime and
 rescanned. Its remaining upstream OS advisories have no vendor fixes and are
 tracked as open in the audit report; passing tests and coverage do not clear
@@ -54,7 +61,7 @@ those advisories for public release.
 ```sh
 pnpm exec playwright install chromium   # once
 pnpm contracts                         # regenerate authoritative browser contracts
-pnpm verify                            # offline unit/fault/contracts/build + sample browser checks
+pnpm verify                            # offline units/Tier 0/fault/contracts/build + sample browser checks
 pnpm verify --services                 # stop dev first; isolated actual-service + connected browser checks
 pnpm audit:full                        # all profiles + source-bound coverage; build native image first
 ```
@@ -89,6 +96,7 @@ Useful checks and tools:
 
 ```sh
 uv run pytest -q
+PYTHONPATH=backend/src uv run --frozen python -m backend.tests.tier0 --check
 pnpm contracts:check
 uv run python scripts/scenario_summary.py --check
 uv run python -m experiments.evaluation validate

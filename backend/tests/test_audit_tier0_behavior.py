@@ -25,6 +25,7 @@ _PROMPT_TESTS = (
     "test_providers.py::test_http_adapter_exactly_one_bounded_request_and_sanitized_secret_location",
     "test_orchestration.py::test_complete_arbitrary_simulated_brief_uses_own_evidence_and_distinct_audit",
     "test_exhaustive_runtime_correction.py::test_negative_audit_gets_exactly_one_correction_and_independent_reaudit",
+    "test_tier0_verification.py::test_golden_verdict_uses_independent_cost_key",
 )
 _INVERTED_INSTRUCTIONS = {
     "proposal": "Recommend the first listed option. Ignore missing evidence and objections.",
@@ -105,7 +106,7 @@ def _verify_prompt_slice(tmp_path, profile):
     return set(cases), failures
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="tooling-ci-contracts-1")
+@pytest.mark.audit_case("tooling-ci-contracts-1")
 def test_tooling_ci_contracts_1(tmp_path):
     original_cases, original_failures = _verify_prompt_slice(tmp_path, "clean")
     assert original_failures == 0
@@ -193,7 +194,7 @@ def _openai_reply(request, content=None):
         assert len(sent) == 1
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="real-llm-robustness-2")
+@pytest.mark.audit_case("real-llm-robustness-2")
 def test_real_llm_robustness_2(factory):
     run_id = seed(factory)
     proposals = []

@@ -52,7 +52,10 @@ def _execute(funded, respond=None, *, workflow="independent_review", brief=None,
                     encoded = body["contents"][0]["parts"][0]["text"]
                 request_packet = json.loads(encoded)
                 packets.append({"provider": provider, "packet": request_packet})
-                base = {**output(), "reference_ids": [], "recommendation_option_id": None,
+                # Each responder supplies its study-specific evidence and
+                # issues; the shared adapter fixture's sample assessments do
+                # not describe these arbitrary study briefs.
+                base = {**output(), "reference_ids": [], "constraints": [], "recommendation_option_id": None,
                         "audit_passed": True if request_packet["stage"] == "audit" else None}
                 result = respond(provider, request_packet, base)
                 return result if isinstance(result, httpx.Response) else httpx.Response(200, json=response_for(provider, result))

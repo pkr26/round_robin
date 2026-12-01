@@ -1,6 +1,5 @@
 from contextlib import nullcontext
 import json
-import re
 import signal
 import subprocess
 import sys
@@ -9,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.tests.audit_register import AuditBehaviorFailure, ROOT
+from backend.tests.workflow_events import ORDINARY_EVENTS, job_commands, load_workflow, ordinary_command_events
 from scripts import dev, verify
 
 
@@ -41,16 +41,12 @@ def test_tooling_ci_contracts_4(monkeypatch, tmp_path):
 @pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="tooling-ci-contracts-5")
 def test_tooling_ci_contracts_5():
     workflow_file = ROOT / ".github/workflows/verification.yml"
-    workflow = workflow_file.read_text(encoding="utf-8")
-    jobs = workflow.partition("jobs:\n")[2]
-    service = re.split(r"^  services:\s*$", jobs, flags=re.MULTILINE)
-    assert len(service) == 2 and "pnpm verify" in service[0]
-    service_job = service[1].split("\n  ", 1)[0] if "\n  " in service[1] and not service[1].startswith("\n    ") else service[1]
-    default_events = re.search(r"^on:\s*\[([^\]]+)\]", workflow, flags=re.MULTILINE)
-    if default_events and set(item.strip() for item in default_events.group(1).split(",")) == {"push", "pull_request"}:
-        if "pnpm audit:full" in service_job and not re.search(r"^    if:", service_job, flags=re.MULTILINE):
-            raise AuditBehaviorFailure("tooling-ci-contracts-5", "The heaviest service/native verification launches on every ordinary push and pull request")
-    assert "pnpm audit:full" not in service_job or re.search(r"^    if:", service_job, flags=re.MULTILINE) or "schedule:" in workflow
+    workflow = load_workflow(workflow_file.read_text(encoding="utf-8"), ROOT)
+    assert any("pnpm verify" in command for command in job_commands(workflow, "offline"))
+    events = ordinary_command_events(workflow, "services", "pnpm audit:full")
+    if events == ORDINARY_EVENTS:
+        raise AuditBehaviorFailure("tooling-ci-contracts-5", "The heaviest service/native verification launches on every ordinary push and pull request")
+    assert events != ORDINARY_EVENTS
 
 
 @pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="tooling-ci-contracts-6")

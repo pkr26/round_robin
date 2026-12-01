@@ -17,7 +17,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 2,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/tooling-ci-contracts-1/probes/apply_prompt_sabotage.py",
       "test": "backend/tests/test_audit_tier0_behavior.py::test_tooling_ci_contracts_1"
     },
@@ -27,7 +27,7 @@
       "severity": "medium",
       "class": "a-process",
       "fix_order": 2,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/real-llm-robustness-2/probe_v1.py",
       "test": "backend/tests/test_audit_tier0_behavior.py::test_real_llm_robustness_2"
     },

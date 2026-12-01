@@ -175,7 +175,8 @@ def test_fractional_token_prices_preserve_exact_ledger_cost_and_report_precision
     for provider in ("openai", "anthropic", "google"):
         def send(request, provider=provider):
             content = output()
-            content.update(reference_ids=[], audit_passed=True)
+            # The token-accounting fixture supplies no evidence or assessments.
+            content.update(reference_ids=[], constraints=[], audit_passed=True)
             raw = response_for(provider, content)
             raw["usageMetadata" if provider == "google" else "usage"] = {"promptTokenCount": 1, "totalTokenCount": 2} if provider == "google" else {"input_tokens": 1, "output_tokens": 1}
             return httpx.Response(200, json=raw)
