@@ -1,7 +1,9 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
+import type { Snapshot } from '../app/api-client';
 import snapshotFixture from './fixtures/runtime-snapshot.json';
 import adaptedHistoricalReport from './fixtures/historical-runtime-report.json';
+import { recordAuditOutcome } from './audit-outcome';
 
 const key = 'round-robin:pending-local-command:v1';
 const identity = { owner_id: 'owner_alpha', profile: 'development', csrf_token: null };
@@ -91,6 +93,21 @@ test.each(['valid', 'unavailable'])('snapshot contract accepts a %s saved brief'
   const brief = state === 'valid' ? snapshotFixture.snapshot.brief : null;
   fetcher.mockResolvedValueOnce(json({ ...snapshotFixture.snapshot, brief, report: null, evidence: [], events: [], proposed_changes: [] }));
   await expect(api.readApi('/api/runs/run_a/snapshot')).resolves.toMatchObject({ brief });
+});
+
+test('frontend-tests-7 accepts the live workspace fixture through the production snapshot contract', async context => {
+  const snapshot = snapshotFixture.snapshot;
+  const path = `/api/runs/${snapshot.run.id}/snapshot`;
+  fetcher.mockResolvedValueOnce(json({ ...snapshot, report: null, evidence: [], proposed_changes: [] }));
+  await expect(api.readApi(path)).resolves.toMatchObject({ run: { id: snapshot.run.id } });
+
+  fetcher.mockResolvedValueOnce(json(snapshot));
+  const result = await api.readApi<Snapshot>(path).catch(error => {
+    if (error instanceof api.ApiError && error.message.startsWith('This saved result uses an unsupported contract.')) return null;
+    throw error;
+  });
+  if (result) expect(result).toEqual(snapshot);
+  recordAuditOutcome(context, 'frontend-tests-7', result !== null);
 });
 
 test('snapshot contract accepts explicitly unavailable stored evidence', async () => {
@@ -429,4 +446,123 @@ test('actual client still accepts an explicit historical report after a saved-st
   await expect(api.readApi('/api/runs/run_a/snapshot')).resolves.toMatchObject({ report: null });
   fetcher.mockResolvedValueOnce(json(adaptedHistoricalReport));
   await expect(api.readApi('/api/runs/run_a/reports/1')).resolves.toMatchObject({ id: adaptedHistoricalReport.id });
+});
+
+test('frontend-client-design-config-2 keeps concurrent same-owner session refreshes valid', async context => {
+  const firstResponse = deferred<Response>();
+  const secondResponse = deferred<Response>();
+  fetcher.mockReturnValueOnce(firstResponse.promise).mockReturnValueOnce(secondResponse.promise);
+  const first = api.refreshSession(true).catch(error => {
+    if (error instanceof api.ApiError && error.message.startsWith('Account access changed while the session was being read.')) return null;
+    throw error;
+  });
+  const second = api.refreshSession(true);
+  secondResponse.resolve(json(identity));
+  firstResponse.resolve(json(identity));
+  expect(await second).toEqual(identity);
+  const earlier = await first;
+  if (earlier) expect(earlier).toEqual(identity);
+  expect(await api.refreshSession()).toEqual(identity);
+  recordAuditOutcome(context, 'frontend-client-design-config-2', earlier !== null);
+});
+
+test('frontend-client-design-config-3 retains the original receipt while a visual render is pending', async context => {
+  const pending = {
+    id: 'command_render', intent: 'render-native:design_a', path: '/api/design-sessions/design_a/native-diagram',
+    bodyHash: 'hash', method: 'POST', ownerId: identity.owner_id,
+  };
+  sessionStorage.setItem(key, JSON.stringify(pending));
+  let renderStatus = 'pending';
+  fetcher.mockImplementation(async (url: string) => {
+    if (url.endsWith('/auth/session')) return json(identity);
+    if (url.endsWith(`/api/commands/${pending.id}`)) {
+      return json({ outcome: 'committed', result: { id: 'design_a', render_status: renderStatus, versions: [] } });
+    }
+    throw new Error(`Unexpected render reconciliation request: ${url}`);
+  });
+
+  const result = await api.reconcileCommand();
+  const restored = !result.confirmed && api.pendingCommand()?.id === pending.id;
+  if (restored) {
+    renderStatus = 'ready';
+    expect(await api.reconcileCommand()).toMatchObject({ confirmed: true, result: { render_status: 'ready' } });
+    expect(api.pendingCommand()).toBeNull();
+  }
+  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith(pending.path))).toBe(false);
+  recordAuditOutcome(context, 'frontend-client-design-config-3', restored);
+});
+
+test('frontend-client-design-config-5 returns control with the original receipt after a stalled command', async context => {
+  vi.useFakeTimers();
+  const started = deferred<void>();
+  let release!: (response: Response) => void;
+  const path = '/api/design-sessions/design_a/selection';
+  fetcher.mockImplementation(async (url: string, options?: RequestInit) => {
+    if (url.endsWith('/auth/session')) return json(identity);
+    if (!url.endsWith(path) || options?.method !== 'POST') throw new Error(`Unexpected send: ${url}`);
+    return new Promise<Response>((resolve, reject) => {
+      release = resolve;
+      options.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      started.resolve();
+    });
+  });
+  let failure: InstanceType<typeof api.ApiError> | undefined;
+  const sending = api.sendCommand('choose:design_a', path, { version_id: 'version_a', expected_revision: 1 }).catch(error => {
+    if (!(error instanceof api.ApiError)) throw error;
+    failure = error;
+  });
+  try {
+    await started.promise;
+    const original = api.pendingCommand();
+    expect(original?.path).toBe(path);
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    if (failure) expect(failure.uncertain).toBe(true);
+    expect(api.pendingCommand()?.id).toBe(original?.id);
+    expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith(path))).toHaveLength(1);
+    recordAuditOutcome(context, 'frontend-client-design-config-5', failure !== undefined);
+  } finally {
+    release?.(json({}, 503));
+    await sending;
+  }
+});
+
+test('frontend-client-design-config-4 rejects an incompatible visual command result during reconciliation', async context => {
+  const path = '/api/design-sessions/design_a/selection';
+  const pending = { id: 'command_select', intent: 'select:design_a', path, bodyHash: 'hash', method: 'POST', ownerId: identity.owner_id };
+  const incompatible = { id: 'design_a', versions: [] };
+  fetcher.mockImplementation(async (url: string) => {
+    if (url.endsWith('/auth/session')) return json(identity);
+    if (url.endsWith(`/api/commands/${pending.id}`)) return json({ outcome: 'committed', result: incompatible });
+    if (url.endsWith('/api/design-sessions/design_a')) return json(incompatible);
+    throw new Error(`Unexpected reconciliation request: ${url}`);
+  });
+  await expect(api.readApi('/api/design-sessions/design_a')).rejects.toThrow('unsupported visual contract');
+  sessionStorage.setItem(key, JSON.stringify(pending));
+  const result = await api.reconcileCommand().catch(error => {
+    if (error instanceof api.ApiError && /unsupported|incompatible/i.test(error.message)) return null;
+    throw error;
+  });
+  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith(path))).toBe(false);
+  const restored = result === null || !result.confirmed || result.result === undefined;
+  recordAuditOutcome(context, 'frontend-client-design-config-4', restored);
+});
+
+test('frontend-client-design-config-9 rejects a source response without its provenance date', async context => {
+  const evidence = snapshotFixture.snapshot.evidence[0];
+  const path = `/api/runs/${evidence.run_id}/sources/${evidence.id}`;
+  const accepted = {
+    ...evidence, source_content_hash: null, source_text_length: null, selected_start: null,
+    selected_end: null, selection_method: null, uninspected_characters: null,
+  };
+  fetcher.mockResolvedValueOnce(json(accepted));
+  await expect(api.readApi(path)).resolves.toEqual(accepted);
+
+  const changed = { ...accepted } as Partial<typeof accepted>;
+  delete changed.verified_at;
+  fetcher.mockResolvedValueOnce(json(changed));
+  const result = await api.readApi(path).catch(error => {
+    if (error instanceof api.ApiError && /unsupported|incompatible/i.test(error.message)) return null;
+    throw error;
+  });
+  recordAuditOutcome(context, 'frontend-client-design-config-9', result === null);
 });

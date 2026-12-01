@@ -20,22 +20,40 @@ PYTHON_ROOTS = ("backend/src/round_robin", "backend/migrations", "experiments", 
 FRONTEND_ROOT = "frontend/app"
 INPUT_DIRECTORIES = ("backend/tests", "tests", "frontend/tests", "contracts", "packages/api-client/src", "experiments/fixtures", ".github/workflows", "frontend/public")
 INPUT_NAMES = (".coveragerc", "pyproject.toml", "uv.lock", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "playwright.config.ts", "compose.yaml", "alembic.ini", ".python-version", ".dockerignore", "backend/migrations/script.py.mako")
+REGISTER_TEST_DIRECTORIES = ("docs/evidence", "docs/audits")
+REGISTER_TEST_INPUTS = (
+    "README.md", "STATUS.md",
+    "docs/APPLICATION_REMEDIATION.md", "docs/IMPLEMENTATION_BLUEPRINT.md",
+    "docs/ACCEPTANCE_BLOCKERS.md", "docs/PROJECT_PLAN.md", "docs/OWNER_BRIEF.md",
+    "docs/FAILURE_HANDLING.md", "docs/audits/2026-11-29/REPORT.md",
+    "docs/audits/2026-11-29/IMPROVEMENT_PLAN.md", "docs/audits/2026-11-29/REGISTER.md",
+    "docs/evidence/offline-checks.json", "docs/evidence/2026-11-27-verification.json",
+    "docs/audits/2026-11-29/register.json",
+    "docs/evidence/session-audit-2026-11-17/findings.json",
+    "docs/evidence/algorithm-audit-2026-11-17/findings.json",
+    "docs/evidence/algorithm-fixes-2026-11-17/finalize.py",
+)
 
 
 def input_files(root: Path) -> dict[str, str]:
     """Bind test/configuration inputs without treating them as executable targets.
 
-    Documentation, result directories, caches and generated build intermediates
-    are deliberately outside this inventory. Generated public contracts are in.
+    General documentation, result directories, caches and generated build
+    intermediates are outside this inventory. Public contracts and the specific
+    documentation fixtures used by tests are included. The archive is also an
+    input to the retained-evidence inventory check.
     """
-    paths = {root / name for name in INPUT_NAMES}
-    paths.update(path for directory in INPUT_DIRECTORIES for path in (root / directory).rglob("*"))
+    paths = {root / name for name in INPUT_NAMES + REGISTER_TEST_INPUTS}
+    paths.update(path for directory in INPUT_DIRECTORIES + REGISTER_TEST_DIRECTORIES for path in (root / directory).rglob("*"))
     paths.update(path for path in (root / "scripts").rglob("*") if path.suffix in {".js", ".mjs", ".cjs", ".Dockerfile"})
     paths.update(path for path in (root / "frontend").glob("*") if path.suffix in {".json", ".ts", ".mts", ".mjs", ".cjs"} and path.name != "next-env.d.ts")
     paths.update((root / FRONTEND_ROOT).rglob("*.css"))
     return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(paths) if path.is_file() and path.suffix not in {".pyc", ".pyo", ".tsbuildinfo"}
-            and not {"__pycache__", ".pytest_cache", "test-results", "playwright-report"}.intersection(path.relative_to(root).parts)}
+            for path in sorted(paths) if path.is_file() and (
+                path.relative_to(root).parts[:2] == ("docs", "audits")
+                or (path.suffix not in {".pyc", ".pyo", ".tsbuildinfo"}
+                    and not {"__pycache__", ".pytest_cache", "test-results", "playwright-report"}.intersection(path.relative_to(root).parts))
+            )}
 
 
 def source_files(root: Path) -> dict[str, str]:

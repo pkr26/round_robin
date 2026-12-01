@@ -39,12 +39,12 @@ Open **http://127.0.0.1:3000/live**. The supervisor starts PostgreSQL and Redis,
 
 ## Verify
 
-The [fresh exhaustive audit](docs/evidence/exhaustive-audit/REPORT.md) starts from
-the implementation itself and does not reuse prior audit conclusions. It records
-independent domain reviews and cross-reviews, adversarial regressions, actual
-service/browser/native checks, dependency scans and strict coverage evidence.
-Earlier audits remain historical records. Engineering verification does not
-establish complete phase or release acceptance.
+The [findings register](docs/audits/2026-11-29/register.json) carries findings
+forward by stable ID. The [remediation workflow](docs/audits/2026-11-29/REGISTER.md)
+explains how to reproduce and close a finding. The [exhaustive audit](docs/evidence/exhaustive-audit/REPORT.md)
+records the independent reviews, regression tests, service checks and coverage
+evidence for its source snapshot. Engineering verification does not establish
+complete phase or release acceptance.
 
 The native renderer image was reduced to its required Chromium runtime and
 rescanned. Its remaining upstream OS advisories have no vendor fixes and are

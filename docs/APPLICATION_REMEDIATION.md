@@ -1,6 +1,6 @@
 # Application audit remediation
 
-The sequence below follows the [November 27 audit](APPLICATION_AUDIT_2026-11-27.md). A completed row requires an independent code review and an independently executed functional test on the accepted revision. The evidence column records test results and any limits.
+This is the remediation record for the [November 27 audit](APPLICATION_AUDIT_2026-11-27.md). The [findings register](audits/2026-11-29/REGISTER.md) contains the current work queue. The evidence below records the independent review and functional test results for the revisions accepted in November 27 remediation.
 
 | # | Finding | Status | Review and test evidence |
 | --- | --- | --- | --- |
