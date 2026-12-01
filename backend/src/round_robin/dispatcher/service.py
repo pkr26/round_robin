@@ -88,6 +88,60 @@ def _validate_attempt_ledger(session, run, step, attempt):
         raise BudgetDenied("attempt_identity_unavailable")
     if ledger.status == "settled":
         ledger_amount(ledger.settled_usd)
+    return ledger
+
+
+def _settle_completed_step(session, run, step):
+    """Recover an old discarded receipt without authorizing another send."""
+    if not step.lease_owner or not _execute_scope_valid(session, run, step):
+        raise BudgetDenied("attempt_identity_unavailable")
+    receipts = list(session.scalars(select(Attempt).where(
+        Attempt.step_id == step.id, Attempt.lease_owner == step.lease_owner
+    ).order_by(Attempt.id).with_for_update().execution_options(populate_existing=True)))
+    if len(receipts) != 1:
+        raise BudgetDenied("attempt_identity_unavailable")
+    receipt = receipts[0]
+    configuration, request = receipt.configuration, receipt.request_json
+    if (run.status != "running" or step.status != "authorized"
+            or not receipt.completed_at or receipt.status not in {"succeeded", "failed", "unknown"}
+            or not isinstance(receipt.response_json, dict) or receipt.response_json.get("content_discarded") is not True
+            or receipt.authorization_epoch != run.deployment_epoch
+            or receipt.recovery_generation != step.generation or step.generation != run.recovery_generation
+            or step.stage_iteration != run.configuration.get("stage_iteration", 0)
+            or step.stage != ("proposal" if run.stage == "proposals" else run.stage)
+            or not isinstance(configuration, dict) or type(configuration.get("execution_fence")) is not int
+            or configuration["execution_fence"] != run.execution_fence
+            or configuration.get("mode") != run.configuration.get("mode", "simulated")
+            or not isinstance(configuration.get("model"), str) or not configuration["model"]
+            or configuration["model"] != run.configuration.get("models", {}).get(step.provider)
+            or configuration.get("pricing_version") != run.configuration.get("pricing", {}).get(step.provider, {}).get("version")
+            or not isinstance(request, dict) or request.get("stage") != step.stage or request.get("role") != step.role_slot_id):
+        raise BudgetDenied("attempt_identity_unavailable")
+    if "round" not in configuration and "stage_iteration" not in configuration:
+        # Historical packets do not bind either value. Only the initial
+        # protocol tuple is recoverable without guessing a later authorization.
+        if step.round != 0 or step.stage_iteration != 0:
+            raise BudgetDenied("attempt_identity_unavailable")
+    elif (type(configuration.get("round")) is not int or type(configuration.get("stage_iteration")) is not int
+            or configuration["round"] != step.round or configuration["stage_iteration"] != step.stage_iteration):
+        raise BudgetDenied("attempt_identity_unavailable")
+    ledger = _validate_attempt_ledger(session, run, step, receipt)
+    if receipt.usage_certainty == "unknown":
+        if ledger.status != "unknown" or receipt.settled_usd is not None or ledger.settled_usd is not None:
+            raise BudgetDenied("attempt_identity_unavailable")
+    elif receipt.usage_certainty in {"reported", "proven_not_sent"}:
+        if (ledger.status != "settled" or receipt.settled_usd is None or ledger.settled_usd is None
+                or ledger_amount(receipt.settled_usd) != ledger_amount(ledger.settled_usd)
+                or receipt.usage_certainty == "proven_not_sent" and ledger_amount(receipt.settled_usd) != 0):
+            raise BudgetDenied("attempt_identity_unavailable")
+    else:
+        raise BudgetDenied("attempt_identity_unavailable")
+    # The original receipt already settled its liability. Only its orphaned
+    # current step changes; neither content nor the paid attempt is replayed.
+    step.status, step.error_code = "failed", "late_result_fenced"
+    step.lease_owner, step.lease_expires_at = None, None
+    append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage,
+        "provider": step.provider, "error_code": step.error_code})
 
 
 def _expire_step(session, run, step):
@@ -104,7 +158,8 @@ def _expire_step(session, run, step):
     for attempt in attempts:
         _validate_attempt_ledger(session, run, step, attempt)
     if not attempts and step.status == "authorized":
-        raise BudgetDenied("attempt_identity_unavailable")
+        _settle_completed_step(session, run, step)
+        return
     if attempts:
         # A replacement cannot know whether a prior executor sent. Never blindly
         # send that attempt again. Explicit eligible final-stage retries retain
@@ -191,10 +246,6 @@ def reconcile_once(*, session_factory=SessionLocal):
                             finalize_run(session, run, reason="input_expired")
                             changed += 1
                         continue
-                    for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(["claimed", "authorized"]))):
-                        if step.lease_expires_at is None or aware(step.lease_expires_at) <= now:
-                            _expire_step(session, run, step)
-                            changed += 1
                     try:
                         expired = bool(run.first_admitted_at and remaining_active(run) <= 0)
                     except BudgetDenied as failure:
@@ -207,6 +258,12 @@ def reconcile_once(*, session_factory=SessionLocal):
                         finalize_run(session, run, reason="active_deadline_exceeded")
                         changed += 1
                     else:
+                        # A refused or ambiguous lease recovery cannot suspend
+                        # the run's bounded active deadline indefinitely.
+                        for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(["claimed", "authorized"]))):
+                            if step.lease_expires_at is None or aware(step.lease_expires_at) <= now:
+                                _expire_step(session, run, step)
+                                changed += 1
                         from round_robin.research.service import reconcile_public_research
                         reconcile_public_research(session, run)
                         advance_run(session, run)

@@ -253,12 +253,12 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                 authorized_request_digest = _saved_packet_digest(authorized_request)
                 if authorized_request_digest is None:
                     raise BudgetDenied("invalid_saved_request")
-                authorized_configuration = {"execution_fence": run.execution_fence, "model": provider.model, "mode": run.configuration.get("mode", "simulated"), "pricing_version": run.configuration.get("pricing", {}).get(step.provider, {}).get("version")}
+                authorized_configuration = {"execution_fence": run.execution_fence, "model": provider.model, "mode": run.configuration.get("mode", "simulated"), "pricing_version": run.configuration.get("pricing", {}).get(step.provider, {}).get("version"), "round": step.round, "stage_iteration": step.stage_iteration}
                 authorized_configuration_digest = _saved_packet_digest(authorized_configuration)
                 if authorized_configuration_digest is None:
                     raise BudgetDenied("invalid_saved_request")
                 session.add(Attempt(id=attempt_id, run_id=run.id, step_id=step.id, provider=step.provider, status="authorized", authorization_epoch=run.deployment_epoch, recovery_generation=run.recovery_generation, lease_owner=token, reserved_usd=str(bound), usage_certainty="reserved", request_json=authorized_request, configuration=authorized_configuration))
-                authorization_identity = (run.id, run.owner_id, step.id, step.provider, str(bound), run.execution_fence, run.deployment_epoch, run.recovery_generation, token)
+                authorization_identity = (run.id, run.owner_id, step.id, step.provider, str(bound), run.execution_fence, run.deployment_epoch, run.recovery_generation, token, step.stage_iteration, step.round)
                 append_event(session, run, "attempt.authorized", {"attempt_id": attempt_id, "step_id": step.id, "provider": step.provider, "reserved_usd": str(bound), "calls_used": step.calls})
             except ProviderFailure as failure:
                 _settle_failure(session, run, step, failure, progress=progress)
@@ -320,7 +320,7 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                 step_identity = session.execute(select(Step.id, Step.run_id).where(Step.id == step_id, Step.run_id == authorization_identity[0]).with_for_update()).one_or_none()
                 attempt = session.scalar(select(Attempt).where(Attempt.id == attempt_id).with_for_update().execution_options(populate_existing=True))
                 ledger = session.scalar(select(BudgetOperation).where(BudgetOperation.id == attempt_id).with_for_update().execution_options(populate_existing=True))
-                run_id, owner_id, saved_step_id, saved_provider, saved_bound, fence, epoch, generation, lease = authorization_identity
+                run_id, owner_id, saved_step_id, saved_provider, saved_bound, fence, epoch, generation, lease, iteration, saved_round = authorization_identity
                 meeting = session.get(Meeting, run.meeting_id) if run else None
                 deletion = session.get(DeletionRecord, run.meeting_id) if run else None
                 deleted_redacted = bool(
@@ -411,6 +411,26 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                         if not eligible:
                             # Late content is not retained on a deleted or fenced run.
                             attempt.response_json = {"content_discarded": True, "usage": result.usage if result and meeting and not meeting.deleted_at else {}}
+                            # A receipt may finish while new dispatch is paused or
+                            # briefly unverifiable. Settle only the original live
+                            # authorization; a denied receipt never schedules a retry.
+                            current_authorization = bool(
+                                run and meeting and meeting.owner_id == owner_id and not meeting.deleted_at
+                                and run.status == "running" and isinstance(run.configuration, dict)
+                                and step.status == "authorized" and step.lease_owner == lease
+                                and step.provider == saved_provider and step.stage == request.stage
+                                and step.role_slot_id == request.role_slot and step.round == saved_round
+                                and step.stage == ("proposal" if run.stage == "proposals" else run.stage)
+                                and step.stage_iteration == iteration == run.configuration.get("stage_iteration", 0)
+                                and step.generation == run.recovery_generation == generation
+                                and run.deployment_epoch == epoch and run.execution_fence == fence
+                            )
+                            if current_authorization:
+                                step.status, step.error_code = "failed", denial_reason or "late_result_fenced"
+                                step.lease_owner, step.lease_expires_at = None, None
+                                append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": step.error_code})
+                                if not invalid_saved_state:
+                                    _queue_progress(session, run, progress=progress)
                             if invalid_saved_state and run and run.status in {"running", "cancel_requested"}:
                                 _queue_progress(session, run, kind="finalize", reason=None if run.status == "cancel_requested" else denial_reason, progress=progress)
                             return {"status": "late_result_fenced"}

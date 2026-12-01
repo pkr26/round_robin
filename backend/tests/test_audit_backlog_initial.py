@@ -130,7 +130,7 @@ def test_claims_discussion_6(factory):
         assert read_runtime_report(session, report)["stop_reason"] == "evidence_integrity_failed"
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="concurrency-durability-1")
+@pytest.mark.audit_case("concurrency-durability-1")
 def test_concurrency_durability_1(factory):
     run_id = seed(factory)
     with factory.begin() as session:

@@ -57,7 +57,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 4,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/concurrency-durability-1/v1_real_pause_paths.py",
       "test": "backend/tests/test_audit_backlog_initial.py::test_concurrency_durability_1"
     },

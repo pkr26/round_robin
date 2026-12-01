@@ -122,6 +122,8 @@ The service constructs allowlisted templates from approved term IDs, allows at m
 
 While a receipt remains nonfinal, exposure retains the greater of its reserved bound and the highest observed amount. A later lower unknown receipt cannot release that exposure. Only a valid final settlement or definitive proof that the request was not sent can lower it. An expired lease can free a concurrency slot while its uncertain monetary liability stays counted.
 
+If a dispatch pause or a temporary configuration/storage denial arrives during a text request, its verified receipt still records usage. Ineligible content is discarded and the current authorized step is failed with its lease cleared; it is not automatically sent again. Reconciliation can also settle an older stranded step when its completed discarded receipt matches the current authorization. Receipts without saved round and iteration identity can be recovered immediately only for the initial round and iteration; other uncertain authorizations remain protected until their existing deadline. Missing or inconsistent receipt identity never authorizes a replacement send. Active deadlines are enforced before lease recovery, so an ambiguous step cannot hold the deployment's admission slot indefinitely; unresolved charges remain counted.
+
 Set `RR_OPERATION_ID` from the protected usage inspector and `RR_CONSERVATIVE_USD` from a documented conservative bound:
 
 ```sh
