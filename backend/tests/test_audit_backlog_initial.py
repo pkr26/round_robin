@@ -172,7 +172,7 @@ def test_concurrency_durability_1(factory):
         assert len(list(session.scalars(select(Attempt).where(Attempt.step_id == step_id)))) == 1
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="budget-admission-2")
+@pytest.mark.audit_case("budget-admission-2")
 def test_budget_admission_2(visual_app, monkeypatch, tmp_path):
     app, client, meeting, _ = visual_app
     configuration = configure(app, monkeypatch, tmp_path)

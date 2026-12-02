@@ -89,7 +89,7 @@ def test_persistence_schema_4(application, monkeypatch):
     assert observed == [True]
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="concurrency-durability-8")
+@pytest.mark.audit_case("concurrency-durability-8")
 def test_concurrency_durability_8(factory, image_configuration):
     design_id, example_id = seed_image(factory, image_configuration)
     run_id = seed(factory)

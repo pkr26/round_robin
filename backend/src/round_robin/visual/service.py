@@ -620,7 +620,18 @@ def purge_designs(session: Session, meeting_id: str, artifact_directory: Path) -
         design.frozen_brief, design.preflight, design.selected_version_id = {}, None, None
         release_unused_visual_finish(session, design, "meeting_deleted")
         for operation in session.scalars(select(DesignOperation).where(DesignOperation.session_id == design.id)):
-            operation.payload = {key: value for key, value in operation.payload.items() if key in {"operation_id", "provider_job_id", "request_hash", "status", "bound_usd", "actual_usd", "fence", "epoch", "unknown_outcome"}}
+            payload = operation.payload if isinstance(operation.payload, dict) else {}
+            if isinstance(payload.get("status"), str) and payload["status"] in {"authorized", "unknown"}:
+                from .capacity import tombstone_capacity_expiry
+                try:
+                    expiry = tombstone_capacity_expiry(session, operation, design)
+                except VisualLimit:
+                    # Erasure must not invent authority from damaged accounting.
+                    # Image dispatch will keep the unprovable tombstone closed.
+                    pass
+                else:
+                    payload = {**payload, "capacity_expires_at": expiry.isoformat()}
+            operation.payload = {key: value for key, value in payload.items() if key in {"operation_id", "provider_job_id", "request_hash", "status", "bound_usd", "actual_usd", "fence", "epoch", "unknown_outcome", "capacity_expires_at"}}
 
 
 def quarantine_restored_designs(session: Session, deployment_epoch: int) -> None:

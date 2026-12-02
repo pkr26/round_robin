@@ -67,7 +67,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 5,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/lenses/prior-audit-recheck-b/probe_new_tombstone_realpurge_test.py",
       "test": "backend/tests/test_audit_backlog_initial.py::test_budget_admission_2"
     },
@@ -698,7 +698,7 @@
       "severity": "high",
       "class": "c (visual)",
       "fix_order": null,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/side/units/visual-core/probes/test_p1_tombstone.py",
       "test": "backend/tests/test_audit_visual_review_behavior.py::test_visual_core_4"
     },
@@ -1021,7 +1021,7 @@
       "severity": "medium",
       "class": "a",
       "fix_order": null,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/side/units/visual-core/probes/test_p4_history_scans.py",
       "test": "backend/tests/test_audit_operating_scale_behavior.py::test_concurrency_durability_8"
     },
@@ -3802,7 +3802,7 @@
       "severity": "medium",
       "class": "c-visual",
       "fix_order": null,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "docs/evidence/session-audit-2026-11-17/runtime/probes.py",
       "test": "backend/tests/test_audit_session_runtime.py::test_session_runtime_01"
     },

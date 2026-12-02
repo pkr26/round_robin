@@ -31,7 +31,7 @@ def _make_operation(client, design, action, *, target=None, dispositions=None):
     return result.json()["accepted_operation_ids"][0]
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="visual-core-4")
+@pytest.mark.audit_case("visual-core-4")
 def test_visual_core_4(funded_visual_routes):
     app, client, design, requests, hooks = funded_visual_routes
     factory = app.state.session_factory
@@ -42,34 +42,38 @@ def test_visual_core_4(funded_visual_routes):
             run = lock_work_run(session, run_id)
             advance_run(session, run)
 
-    advance()
-    with factory() as session:
-        intake = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "intake"))
-    assert execute_step(intake, session_factory=factory)["status"] == "persisted"
-    with factory() as session:
-        proposals = list(session.scalars(select(Step.id).where(Step.run_id == run_id, Step.stage == "proposal").order_by(Step.id)))
-    assert len(proposals) == 3
-    assert execute_step(proposals[0], session_factory=factory)["status"] == "persisted"
     operation = _make_operation(client, design, "generate")
-    observed = []
+    observed, proposals, progress = [], [], {}
 
     def while_visual_in_flight():
         with factory() as session:
-            assert session.get(DesignOperation, operation).payload["status"] == "authorized"
-            assert session.get(Run, run_id).owner_id != "owner_local"
+            progress["image_status"] = session.get(DesignOperation, operation).payload["status"]
+            progress["different_owner"] = session.get(Run, run_id).owner_id != "owner_local"
+        advance()
+        with factory() as session:
+            intake = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "intake"))
+        progress["intake"] = execute_step(intake, session_factory=factory)["status"]
+        with factory() as session:
+            proposals.extend(session.scalars(select(Step.id).where(
+                Step.run_id == run_id, Step.stage == "proposal").order_by(Step.id)))
+            pending = session.get(Step, proposals[0]).status == "pending" if proposals else False
+        if pending:
+            progress["proposal"] = execute_step(proposals[0], session_factory=factory)["status"]
         advance()
         observed.append(operation)
 
     hooks["generation"] = while_visual_in_flight
     execute(app, operation)
-    assert observed == [operation] and requests[0]["kind"] == "generation"
+    assert observed == [operation] and sum(request["kind"] == "generation" for request in requests) == 1
+    assert progress["image_status"] == "authorized" and progress["different_owner"]
+    assert progress["intake"] == "persisted" and len(proposals) == 3
     drain(factory)
     with factory() as session:
         run = session.get(Run, run_id)
         proposal_rows = [session.get(Step, identity) for identity in proposals]
-        if run.stop_reason == "insufficient_independent_proposals" and sum(row.status == "skipped" for row in proposal_rows) == 2:
-            raise AuditBehaviorFailure("visual-core-4", "Another owner's in-flight visual request stopped two healthy text proposals")
-        assert run.status == "completed" and all(row.status == "succeeded" for row in proposal_rows)
+        if run.stop_reason == "insufficient_independent_proposals" and sum(row.status == "skipped" for row in proposal_rows) >= 2:
+            raise AuditBehaviorFailure("visual-core-4", "Another owner's in-flight visual request stopped healthy text proposals")
+        assert run.status == "completed" and all(row.status == "succeeded" and row.calls == 1 for row in proposal_rows)
 
 
 @pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="visual-core-5")

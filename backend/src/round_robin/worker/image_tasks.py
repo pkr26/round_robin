@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from round_robin.configuration import settings
-from round_robin.database.models import Attempt, BudgetOperation, Meeting, PolicyBucket, utcnow
+from round_robin.database.models import Attempt, BudgetOperation, Meeting, PolicyBucket, Run, utcnow
 from round_robin.database.services import lock_policies, new_id
 from round_robin.database.session import SessionLocal
 from round_robin.database.visual_models import DesignOperation, DesignReview, DesignSession, DesignVersion
@@ -25,6 +25,7 @@ from round_robin.providers.base import ProviderFailure
 from round_robin.providers.images import ImageAuthorization, ImageFundingLocked, configured_image_provider, verify_image_configuration
 from round_robin.schemas.common import money
 from round_robin.visual.assets import UnsafeRaster, validate_canonical_raster
+from round_robin.visual.capacity import IMAGE_LEASE_SECONDS, image_capacity_expiry
 from round_robin.visual.iterations import VisualLimit, VisualState
 from round_robin.visual.finish import valid_visual_finish_pool
 from round_robin.visual.jobs import request_hash
@@ -49,7 +50,6 @@ image_app.conf.update(task_acks_late=True, task_reject_on_worker_lost=True, work
                       task_soft_time_limit=630, task_time_limit=660, worker_concurrency=1,
                       broker_transport_options={"visibility_timeout": 900}, result_backend_transport_options={"visibility_timeout": 900},
                       visibility_timeout=900, task_default_queue=os.environ.get("ROUND_ROBIN_IMAGE_TASK_QUEUE", "round_robin_images"))
-IMAGE_LEASE_SECONDS = 720
 IMAGE_HEARTBEAT_SECONDS = 10
 
 
@@ -112,28 +112,19 @@ def _proxy(design):
 
 
 def _capacity(session, design, operation):
+    # Personal admission reserves priority for the whole text active interval,
+    # including the gap between admission and its first worker authorization.
+    if session.scalar(select(Run.id).where(Run.status == "running").limit(1)):
+        return False
     active_text = [attempt for attempt in session.scalars(select(Attempt).where(Attempt.status == "authorized", Attempt.completed_at.is_(None))) if attempt_occupies_capacity(session, attempt)]
     if any(attempt_capacity_provider(session, attempt) is None for attempt in active_text):
         return False
     active_images = []
     for current, owner in session.execute(select(DesignOperation, DesignSession).outerjoin(DesignSession, DesignSession.id == DesignOperation.session_id)):
-        data = current.payload
-        if owner is None:
-            raise VisualLimit("Saved visual operation scope is unavailable")
-        if not _readable_operation_payload(data):
-            # Purge strips the kind, but a fenced queued/terminal tombstone cannot
-            # dispatch. Authorized or unknown tombstones remain ambiguous.
-            if owner.status == "deleted" and isinstance(data, dict) and isinstance(data.get("status"), str):
-                if data.get("status") in {"queued", "blocked", "completed", "failed", "fenced", "reserved", "released", "settled"}:
-                    continue
-                if data.get("status") in {"authorized", "unknown"}:
-                    # Purge removes the lease and kind, so it cannot establish
-                    # that an already authorized request has stopped running.
-                    active_images.append(current)
-                    continue
-            raise VisualLimit("Saved visual operation metadata is unavailable")
-        expiry = data.get("lease_expires_at")
-        if current.id != operation.id and data.get("status") == "authorized" and expiry and aware(datetime.fromisoformat(expiry)) > utcnow():
+        if current.id == operation.id:
+            continue
+        expiry = image_capacity_expiry(session, current, owner)
+        if expiry is not None and expiry > aware(utcnow()):
             active_images.append(current)
     if len(active_text) + len(active_images) >= 3 or sum(item.provider == operation.provider for item in active_text + active_images) >= 2:
         return False
@@ -181,7 +172,7 @@ def _reserve_operation(session, design, operation, state, *, request_seconds=0):
     if transfer:
         pool.reserved_usd = str(remaining_hold)
         pool.metadata_json = {**pool.metadata_json, "roles_remaining": next_roles}
-    ledger = BudgetOperation(id=operation.id, run_id=design.id, owner_id=design.owner_id, kind=f"visual_{kind}", status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=utcnow(), metadata_json={"model_call": True, "step_id": payload["step_id"], "provider": provider, "session_id": design.id, "epoch": design.deployment_epoch, "fence": design.execution_fence})
+    ledger = BudgetOperation(id=operation.id, run_id=design.id, owner_id=design.owner_id, kind=f"visual_{kind}", status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=utcnow(), metadata_json={"model_call": True, "step_id": payload["step_id"], "provider": provider, "session_id": design.id, "epoch": design.deployment_epoch, "fence": design.execution_fence, "executor_capacity": {"completed": False}})
     session.add(ledger)
     return ImageAuthorization(operation.id, design.owner_id, design.id, str(bound), design.execution_fence, design.deployment_epoch, payload["step_id"])
 
@@ -488,6 +479,7 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
                                          "usage_status": "reported" if cost is not None else "unknown", "lease_owner": None, "lease_expires_at": None}
                     return {"status": "ledger_integrity_unavailable"}
                 if operation.payload.get("status") != "authorized":
+                    ledger.metadata_json = {**ledger.metadata_json, "executor_capacity": {"completed": True}}
                     if ledger and ledger.status in {"reserved", "unknown"} and cost is not None:
                         reconcile_operation(session, operation_id, cost, "reported")
                         state = VisualState(**design.state)
@@ -499,7 +491,7 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
                     return {"status": "late_or_already_settled"}
                 ledger = reconcile_operation(session, operation_id, cost, "reported" if cost is not None else "unknown")
                 request_id = result.get("provider_request_id") if result else failure.provider_request_id
-                ledger.metadata_json = {**ledger.metadata_json, "provider_request_id": request_id}
+                ledger.metadata_json = {**ledger.metadata_json, "provider_request_id": request_id, "executor_capacity": {"completed": True}}
                 state = VisualState(**design.state)
                 state.settle(operation_id, str(cost) if cost is not None else None)
                 eligible = operation.payload.get("lease_owner") == token

@@ -36,7 +36,7 @@ def _start_intake(factory, run_id):
         ).scalar_one()
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="SESSION-RUNTIME-01")
+@pytest.mark.audit_case("SESSION-RUNTIME-01")
 def test_session_runtime_01(factory, image_configuration, tmp_path):
     run_id = seed(factory)
     intake_id = _start_intake(factory, run_id)
