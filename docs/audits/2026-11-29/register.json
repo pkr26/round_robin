@@ -87,7 +87,8 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 7,
-      "verification": "needs-port",
+      "verification": "passing",
+      "test": "backend/tests/test_reasoning_truncation_retry.py::test_prompt_context_engineering_1",
       "source_probe": "probes/audit/lenses/prompt-context-engineering/probe_reasoning_budget.py"
     },
     {

@@ -8,8 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AUDIT_REGISTER = ROOT / "docs/audits/2026-11-29/register.json"
 SESSION_FINDINGS = ROOT / "docs/evidence/session-audit-2026-11-17/findings.json"
 BASELINE_IDS = Path(__file__).with_name("audit_finding_ids.txt")
-AWAITING_EVIDENCE = {"needs-port", "needs-reproduction", "requires-live-conformance"}
-OWNER_SKIPPED = {"prompt-context-engineering-1"}
+AWAITING_EVIDENCE = {"needs-reproduction", "requires-live-conformance"}
 ALIASES = {
     "SESSION-E02": "claims-discussion-3",
     "SESSION-EVAL-01": "visual-api-views-3",
@@ -50,9 +49,7 @@ def test_audit_history_trajectory_4():
             assert path.is_relative_to(ROOT) and path.is_file(), f"Missing test for {case['id']}"
         else:
             assert "test" not in case, f"Unevidenced test claim for {case['id']}"
-            if state == "needs-port":
-                assert case["id"] in OWNER_SKIPPED, f"Confirmed finding lacks an executable port: {case['id']}"
-            elif state == "needs-reproduction":
+            if state == "needs-reproduction":
                 assert case["severity"] == "low", f"Confirmed finding lacks reproduction evidence: {case['id']}"
 
     for archived in json.loads(SESSION_FINDINGS.read_text(encoding="utf-8")):

@@ -36,7 +36,14 @@ def run_configuration(settings, mode: str) -> dict:
         configuration["limits"]["owner_daily_usd"] = str(min(Decimal(configuration["limits"]["owner_daily_usd"]), Decimal(configuration["aggregate_funding"]["owner_daily_usd"])))
         configuration["limits"]["owner_monthly_usd"] = str(min(Decimal(configuration["limits"]["owner_monthly_usd"]), Decimal(configuration["aggregate_funding"]["owner_monthly_usd"])))
     from round_robin.providers.http import request_contract_hash
-    configuration["request_contract_hash"] = request_contract_hash()
+    from round_robin.providers.inference import INFERENCE_POLICY, inference_enabled, minimum_finish_seconds, supports_inference
+    if configuration["mode"] == "live" and configuration["funded"] and supports_inference(configuration):
+        configuration["inference_policy"] = INFERENCE_POLICY
+        finish = configuration["finish_policy"]
+        configuration["finish_policy"] = {**finish, "reserved_active_seconds": max(
+            finish["reserved_active_seconds"], minimum_finish_seconds(configuration),
+        )}
+    configuration["request_contract_hash"] = request_contract_hash(inference=inference_enabled(configuration))
     from round_robin.orchestration.protocol import policy_descriptor
     configuration["discussion_policy"] = policy_descriptor()
     return configuration
@@ -140,6 +147,11 @@ def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=D
             blockers.append(packet_error[1])
         if body.mode == "live" and not configuration.get("funded"):
             blockers.append("Live provider access requires frozen validated pricing, capabilities and an explicitly funded operator policy; this configuration is not funded.")
+        from round_robin.providers.inference import PERSISTENCE_MARGIN_SECONDS, inference_enabled
+        if inference_enabled(configuration) and configuration["limits"]["active_seconds"] <= (
+            configuration["finish_policy"]["reserved_active_seconds"] + PERSISTENCE_MARGIN_SECONDS
+        ):
+            blockers.append("The configured active time must leave room for intake and the protected reasoning and audit reserve.")
         if policies and any(policy.spending_locked for policy in policies):
             blockers.append("Operator or owner spending policy is locked; configure funding and explicitly unlock before Start.")
         candidates = [option for option in draft.payload["options"] if option["role"] == "candidate"]

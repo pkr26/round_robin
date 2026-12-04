@@ -71,6 +71,13 @@ def next_stage(current, successful_providers=(), *, profile="independent_review"
     raise ValueError("Unsupported discussion stage")
 
 
+def finish_reserve_seconds(configuration):
+    from round_robin.providers.inference import minimum_finish_seconds
+
+    disclosed = configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
+    return max(float(disclosed), minimum_finish_seconds(configuration))
+
+
 def mandatory_tail_seconds(stage, reserved_seconds=190):
     # The configured tail may be larger, never smaller than two bounded calls
     # plus five seconds of per-stage persistence. Retry/fallback is contingent
@@ -79,12 +86,18 @@ def mandatory_tail_seconds(stage, reserved_seconds=190):
     return 0.0 if stage == "audit" else tail / 2 if stage == "synthesis" else tail
 
 
+def request_window_seconds(*, stage, remaining_seconds, reserved_finish_seconds=190,
+                           wait_seconds=0, capacity_delay_seconds=0):
+    protected = (mandatory_tail_seconds(stage, reserved_finish_seconds) + POLICY["persistence_margin_seconds"]
+                 + max(0.0, wait_seconds) + max(0.0, capacity_delay_seconds))
+    return remaining_seconds - protected
+
+
 def recovery_fits(*, stage, remaining_seconds, wait_seconds, request_seconds=90,
                   reserved_finish_seconds=190, capacity_delay_seconds=0):
-    required = (max(0.0, wait_seconds) + max(0.0, request_seconds)
-                + mandatory_tail_seconds(stage, reserved_finish_seconds)
-                + max(0.0, capacity_delay_seconds) + POLICY["persistence_margin_seconds"])
-    return remaining_seconds > required
+    return request_window_seconds(stage=stage, remaining_seconds=remaining_seconds,
+        reserved_finish_seconds=reserved_finish_seconds, wait_seconds=wait_seconds,
+        capacity_delay_seconds=capacity_delay_seconds) > max(0.0, request_seconds)
 
 
 def optional_cutoff_reached(*, remaining_seconds, reserved_finish_seconds=190, capacity_delay_seconds=0):

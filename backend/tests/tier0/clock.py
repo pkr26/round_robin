@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 import sys
 import threading
+import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from round_robin.database import models
@@ -147,6 +149,9 @@ def _runtime_modules():
 @contextmanager
 def simulated_runtime():
     """Advance virtual time and allow the isolated synthetic funded policy."""
+    from round_robin.providers import http
+    from round_robin.worker import tasks
+
     verify = configuration.verify_frozen_configuration
     active = True
 
@@ -159,11 +164,17 @@ def simulated_runtime():
             return
         return verify(run, **kwargs)
 
+    clock = SimpleNamespace(monotonic=lambda: CLOCK.offset if active else time.monotonic(),
+                            sleep=lambda seconds: CLOCK.advance(seconds) if active else time.sleep(seconds))
+
     try:
         with ExitStack() as stack:
             for module in _runtime_modules():
                 if getattr(module, "utcnow", None) is REAL_UTCNOW:
                     stack.enter_context(patch.object(module, "utcnow", virtual_now))
+            timed_modules = (tasks, http, sys.modules.get("round_robin.providers.streaming"))
+            for module in filter(None, timed_modules):
+                stack.enter_context(patch.object(module, "time", clock))
             stack.enter_context(patch.object(configuration, "verify_frozen_configuration", verify_configuration))
             yield
     finally:

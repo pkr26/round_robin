@@ -5,6 +5,7 @@ from sqlalchemy import Text, func, select
 
 from round_robin.database.models import Attempt, BudgetOperation, Meeting, Run, Step, utcnow
 from round_robin.database.services import append_event, lock_policies, locked_run
+from round_robin.providers.inference import FINAL_LEASE_SECONDS, ORDINARY_LEASE_SECONDS
 from .budget import BudgetDenied, active_elapsed, aware, checked_finish_hold, validate_run_ledger, remaining_active, reserve_finish
 
 
@@ -215,11 +216,27 @@ def _attempt_step_scoped(attempt, step):
 def _attempt_capacity_expiry(session, attempt):
     """Never use an unbound step to shorten an attempt's capacity lease."""
     try:
-        fallback = aware(attempt.authorized_at) + timedelta(seconds=150)
+        authorized_at = aware(attempt.authorized_at)
         step = session.get(Step, attempt.step_id, populate_existing=True)
         if _attempt_step_scoped(attempt, step) and step.lease_expires_at:
             return aware(step.lease_expires_at)
-        return fallback
+        # The ledger survives deletion redaction and binds the original lease
+        # even if the step's live lease has been cleared.
+        attempt_id = getattr(attempt, "id", None)
+        ledger = session.get(BudgetOperation, attempt_id, populate_existing=True) if attempt_id is not None else None
+        lease_seconds = ORDINARY_LEASE_SECONDS
+        if (ledger is not None and ledger.run_id == attempt.run_id and ledger.kind == "model"
+                and ledger.reserved_usd == attempt.reserved_usd and isinstance(ledger.metadata_json, dict)):
+            metadata = ledger.metadata_json
+            duration = metadata.get("execution_lease_seconds")
+            if (metadata.get("model_call") is True and metadata.get("step_id") == attempt.step_id
+                    and type(metadata.get("epoch")) is int and metadata["epoch"] == attempt.authorization_epoch
+                    and metadata.get("finish_role") in ("synthesis", "audit")
+                    and type(duration) is int and duration == FINAL_LEASE_SECONDS):
+                run = session.get(Run, attempt.run_id)
+                if run is not None and ledger.owner_id == run.owner_id:
+                    lease_seconds = duration
+        return authorized_at + timedelta(seconds=lease_seconds)
     except (AttributeError, TypeError, ValueError, OverflowError):
         raise BudgetDenied("capacity_state_invalid") from None
 
@@ -228,7 +245,7 @@ def attempt_occupies_capacity(session, attempt, *, now=None):
     """Separate a bounded executor lease from unresolved monetary exposure.
 
     Finalization clears step leases to fence content, so a recently cancelled
-    upstream call retains its original maximum 150-second lease. A lost worker
+    upstream call retains its original authorization lease. A lost worker
     cannot occupy execution capacity indefinitely after that lease expires.
     """
     return _attempt_capacity_expiry(session, attempt) > aware(now or utcnow())

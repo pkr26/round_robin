@@ -263,7 +263,7 @@ def reserve_finish(session: Session, run: Run) -> BudgetOperation:
 
 
 @_exact_money
-def authorize_operation(session: Session, run: Run, operation_id: str, kind: str, bound_usd, *, step: Step | None = None, finish_role: str | None = None, model_call: bool = True) -> BudgetOperation:
+def authorize_operation(session: Session, run: Run, operation_id: str, kind: str, bound_usd, *, step: Step | None = None, finish_role: str | None = None, model_call: bool = True, execution_lease_seconds: int | None = None) -> BudgetOperation:
     # Lock hierarchy is also used by cancellation and policy changes.
     lock_policies(session, run.owner_id)
     current = locked_run(session, run.id)
@@ -282,6 +282,14 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
         step = session.scalar(select(Step).where(Step.id == step.id).with_for_update().execution_options(populate_existing=True))
         if step is None or step.run_id != current.id:
             raise BudgetDenied("foreign_step")
+    if execution_lease_seconds is not None:
+        from round_robin.providers.inference import FINAL_LEASE_SECONDS, inference_settings
+
+        if (type(execution_lease_seconds) is not int or execution_lease_seconds != FINAL_LEASE_SECONDS
+                or not model_call or kind != "model"
+                or step is None or step.stage != finish_role
+                or not inference_settings(current.configuration, step.provider, step.stage).stream):
+            raise BudgetDenied("invalid_execution_lease")
     operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == current.id).execution_options(populate_existing=True)))
     model_calls = model_call_count(operations)
     hold = reserve_finish(session, current)
@@ -297,10 +305,12 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
         protected = len(roles) - int(transfer)
         if model_calls + 1 + protected > min(24, int(limits.get("max_requests", 24))):
             raise BudgetDenied("finish_call_reserve")
+    from round_robin.providers.inference import minimum_finish_seconds
     from .protocol import mandatory_tail_seconds
     configured_seconds = current.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
-    finish_seconds = (mandatory_tail_seconds("proposal", configured_seconds)
-                      if current.configuration.get("discussion_policy") else float(configured_seconds))
+    finish_seconds = float(configured_seconds)
+    if current.configuration.get("discussion_policy"):
+        finish_seconds = mandatory_tail_seconds("proposal", max(finish_seconds, minimum_finish_seconds(current.configuration)))
     protected_seconds = finish_seconds * (len(roles) - int(transfer)) / 2
     if remaining_active(current) <= protected_seconds + 25:
         raise BudgetDenied("finish_time_reserve")
@@ -317,7 +327,10 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
         hold.metadata_json = {**hold.metadata_json, "roles_remaining": [role for role in roles if role != finish_role]}
     if step is not None and model_call:
         step.calls += 1
-    operation = BudgetOperation(id=operation_id, run_id=current.id, owner_id=current.owner_id, kind=kind, status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=utcnow(), metadata_json={"model_call": model_call, "step_id": step.id if step else None, "finish_role": finish_role, "epoch": current.deployment_epoch})
+    metadata = {"model_call": model_call, "step_id": step.id if step else None, "finish_role": finish_role, "epoch": current.deployment_epoch}
+    if execution_lease_seconds is not None:
+        metadata["execution_lease_seconds"] = execution_lease_seconds
+    operation = BudgetOperation(id=operation_id, run_id=current.id, owner_id=current.owner_id, kind=kind, status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=utcnow(), metadata_json=metadata)
     session.add(operation)
     session.flush()
     return operation

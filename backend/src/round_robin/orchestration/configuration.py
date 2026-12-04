@@ -98,7 +98,12 @@ def verify_frozen_configuration(
         if configured.deployment_epoch != run.deployment_epoch:
             raise BudgetDenied("execution_epoch_changed")
         from round_robin.providers.http import request_contract_hash
-        if run.configuration.get("request_contract_hash") != request_contract_hash():
+        from round_robin.providers.inference import INFERENCE_POLICY, inference_enabled, supports_inference
+        inference = run.configuration.get("inference_policy")
+        if (inference is not None and (inference != INFERENCE_POLICY or not inference_enabled(run.configuration)
+                                       or not supports_inference(run.configuration))):
+            raise BudgetDenied("frozen_request_contract_changed")
+        if run.configuration.get("request_contract_hash") != request_contract_hash(inference=inference is not None):
             raise BudgetDenied("frozen_request_contract_changed")
         return expiry
     except BudgetDenied:

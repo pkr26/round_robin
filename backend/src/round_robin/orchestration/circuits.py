@@ -6,6 +6,7 @@ import hashlib
 from round_robin.database.models import utcnow
 from round_robin.database.services import lock_policies
 from round_robin.providers.base import ProviderFailure
+from round_robin.providers.inference import ORDINARY_LEASE_SECONDS
 from .budget import aware
 
 
@@ -18,7 +19,7 @@ def _scope(run, provider):
     return hashlib.sha256(f"{provider}:{model}:{credential}".encode()).hexdigest()
 
 
-def before_attempt(session, run, provider):
+def before_attempt(session, run, provider, *, execution_lease_seconds=ORDINARY_LEASE_SECONDS):
     bucket, _ = lock_policies(session, run.owner_id)
     circuits = dict(bucket.metadata_json.get("circuits", {}))
     scope = _scope(run, provider)
@@ -29,7 +30,7 @@ def before_attempt(session, run, provider):
         if aware(until) > utcnow() or circuit.get("probe_in_flight") and aware(probe_until) > utcnow():
             raise ProviderFailure("circuit_open", may_have_sent=False, cost_usd=None)
         circuit["probe_in_flight"] = True
-        circuit["probe_expires_at"] = (utcnow() + timedelta(seconds=150)).isoformat()
+        circuit["probe_expires_at"] = (utcnow() + timedelta(seconds=execution_lease_seconds)).isoformat()
         circuits[scope] = circuit
         bucket.metadata_json = {**bucket.metadata_json, "circuits": circuits}
 

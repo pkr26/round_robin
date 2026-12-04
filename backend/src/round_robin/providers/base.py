@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from decimal import Decimal
 import json
+import math
 from typing import Literal
 
 from pydantic import ConfigDict, Field
@@ -10,10 +12,10 @@ from pydantic import ConfigDict, Field
 from round_robin.schemas.common import Contract, Id, ShortText
 from round_robin.schemas.contributions import Claim, DiscussionObjection, ObjectionResponse
 from round_robin.errors import RoundRobinError
+from .inference import FINAL_REQUEST_SECONDS, FINAL_STAGES, ORDINARY_REQUEST_SECONDS, OUTPUT_TOKENS, request_output_ceiling
 
 
 PROVIDERS = ("openai", "anthropic", "google")
-OUTPUT_TOKENS = {"intake": 2048, "proposal": 3072, "critique": 1536, "evidence_review": 2048, "revision": 2048, "synthesis": 4096, "audit": 2048}
 MAX_PACKET_BYTES = 128_000
 MAX_INITIAL_PACKET_BYTES = 48_000
 MAX_CONTRIBUTION_FOOTPRINT = 8_000
@@ -83,6 +85,11 @@ class ProviderRequest:
     repair_diagnostics: tuple[dict, ...] = ()
     open_objections: tuple[dict, ...] = ()
     assessments: tuple[dict, ...] = ()
+    reasoning_effort: Literal["low", "medium"] | None = None
+    stream: bool = False
+    truncation_retry: bool = False
+    deadline_monotonic: float | None = field(default=None, repr=False, compare=False)
+    send_window_open: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
 
     def packet(self) -> dict:
         if self.stage == "proposal" and self.peer_outputs:
@@ -124,7 +131,20 @@ class ProviderRequest:
             raise ProviderFailure("context_limit", retryable=False, may_have_sent=False)
         if self.stage in {"intake", "proposal"} and len(raw.encode()) > MAX_INITIAL_PACKET_BYTES:
             raise ProviderFailure("context_limit", retryable=False, may_have_sent=False)
-        if not 1 <= self.max_output_tokens <= OUTPUT_TOKENS.get(self.stage, 4096) or not 0 < self.timeout_seconds <= 90:
+        if self.reasoning_effort not in (None, "low", "medium") or (
+            self.stream and (self.stage not in FINAL_STAGES or self.reasoning_effort is None)
+        ):
+            raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False)
+        ceiling = request_output_ceiling(self.stage, reasoning_effort=self.reasoning_effort,
+                                         truncation_retry=self.truncation_retry)
+        timeout = FINAL_REQUEST_SECONDS if self.stream else ORDINARY_REQUEST_SECONDS
+        if not 1 <= self.max_output_tokens <= ceiling or not 0 < self.timeout_seconds <= timeout:
+            raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False)
+        if self.deadline_monotonic is not None and (
+            type(self.deadline_monotonic) not in (int, float) or not -math.inf < self.deadline_monotonic < math.inf
+        ):
+            raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False)
+        if self.send_window_open is not None and not callable(self.send_window_open):
             raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False)
         return result
 
@@ -142,7 +162,11 @@ class ProviderResult:
 
 
 class ProviderFailure(RoundRobinError, RuntimeError):
-    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = ()):
+    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True,
+                 retry_after: float | None = None, cost_usd: Decimal | None = None,
+                 provider_request_id: str | None = None, raw_text: str | None = None,
+                 diagnostics: tuple[dict, ...] = (), usage: dict | None = None,
+                 token_limit: bool = False, incomplete_reason: str | None = None):
         # Exception text is deliberately content/credential free.
         super().__init__(code)
         self.code = code
@@ -153,6 +177,9 @@ class ProviderFailure(RoundRobinError, RuntimeError):
         self.provider_request_id = provider_request_id
         self.raw_text = raw_text
         self.diagnostics = diagnostics
+        self.usage = usage or {}
+        self.token_limit = token_limit
+        self.incomplete_reason = incomplete_reason
 
 
 def validate_output(output: ProviderOutput, request: ProviderRequest) -> ProviderOutput:

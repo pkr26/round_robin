@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from copy import deepcopy
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 import hashlib
 import json
@@ -21,8 +22,20 @@ from round_robin.orchestration.budget import PAUSE_REASONS, BudgetDenied, active
 from round_robin.orchestration.controller import advance_run, finalize_run, guard_run_progress, intake_evidence_view, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
 from round_robin.orchestration.policies import plan_recovery
-from round_robin.providers.base import OUTPUT_TOKENS, ProviderFailure, ProviderRequest
+from round_robin.orchestration.protocol import finish_reserve_seconds, request_window_seconds
+from round_robin.providers.base import ProviderFailure, ProviderRequest
 from round_robin.providers.http import configured_provider
+from round_robin.providers.inference import (
+    FINAL_LEASE_SECONDS,
+    ORDINARY_LEASE_SECONDS,
+    ORDINARY_REQUEST_SECONDS,
+    PERSISTENCE_MARGIN_SECONDS,
+    TASK_HARD_LIMIT_SECONDS,
+    TASK_SOFT_LIMIT_SECONDS,
+    inference_enabled,
+    inference_settings,
+    next_inference_retry,
+)
 from .app import celery_app
 
 
@@ -63,15 +76,40 @@ def build_request(session, run, step):
     from round_robin.research.discussion import current_assessments, current_packet_sources, open_objection_packet
     evidence, claims = current_packet_sources(brief, evidence, calculations, claims, cost_as_of)
     references = {record["id"] for record in evidence} | {calculation["id"] for calculation in calculations} | {peer["id"] for peer in peers} | {claim["id"] for claim in claims}
-    from round_robin.orchestration.protocol import mandatory_tail_seconds
-    finish_time = mandatory_tail_seconds(step.stage, run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190))
-    timeout = min(90.0, remaining_active(run) - finish_time - 25)
-    if timeout <= 0:
-        raise BudgetDenied("finish_time_reserve")
+    control = run.configuration.get("step_dispatch", {}).get(step.id, {})
+    profiled = inference_enabled(run.configuration)
+    truncation_retry = (profiled and step.calls > 0 and step.error_code == "truncated"
+                        and "inference_retry" in control)
+    retry = control["inference_retry"] if truncation_retry else None
+    if truncation_retry and retry is None:
+        raise ProviderFailure("truncated", may_have_sent=False)
+    settings = inference_settings(run.configuration, step.provider if profiled else None, step.stage, retry=retry)
     issues = [] if step.stage in {"proposal", "intake"} else open_objection_packet(session, run)
-    return ProviderRequest(run.id, step.id, step.stage, step.role_slot_id, brief, evidence, peers, frozenset(references), OUTPUT_TOKENS.get(step.stage, 2048), timeout, step.calls > 0 and step.error_code in {"schema_invalid", "malformed_response", "invalid_reference"}, tuple(calculations), tuple(claims), cost_as_of=cost_as_of.isoformat(),
-        repair_diagnostics=tuple(run.configuration.get("step_dispatch", {}).get(step.id, {}).get("repair_diagnostics", [])),
-        open_objections=tuple(issues), assessments=tuple(current_assessments(run, {item["id"]: item for item in evidence}, now=dispatched_at)))
+    assessments = current_assessments(run, {item["id"]: item for item in evidence}, now=dispatched_at)
+    available = request_window_seconds(stage=step.stage, remaining_seconds=remaining_active(run),
+                                       reserved_finish_seconds=finish_reserve_seconds(run.configuration))
+    # A queued retry can lose active time after it was scheduled. Check the
+    # whole request window again before transferring any finish allowance.
+    required = settings.timeout_seconds if profiled and step.calls > 0 else 0
+    if not available > required:
+        raise BudgetDenied("finish_time_reserve")
+    timeout = min(settings.timeout_seconds, available)
+    return ProviderRequest(run.id, step.id, step.stage, step.role_slot_id, brief, evidence, peers, frozenset(references),
+        settings.max_output_tokens, timeout, step.calls > 0 and step.error_code in {"schema_invalid", "malformed_response", "invalid_reference"},
+        tuple(calculations), tuple(claims), cost_as_of=cost_as_of.isoformat(),
+        repair_diagnostics=tuple(control.get("repair_diagnostics", [])), open_objections=tuple(issues),
+        assessments=tuple(assessments), reasoning_effort=settings.reasoning_effort, stream=settings.stream,
+        truncation_retry=truncation_retry)
+
+
+def _execution_lease_seconds(configuration, provider, stage):
+    if inference_settings(configuration, provider, stage).timeout_seconds > ORDINARY_REQUEST_SECONDS:
+        return FINAL_LEASE_SECONDS
+    return ORDINARY_LEASE_SECONDS
+
+
+def _send_window_open(deadline, lease_cutoff):
+    return time.monotonic() < deadline and utcnow() < lease_cutoff
 
 
 def _queue_progress(session, run, *, kind="advance", reason=None, progress=None):
@@ -121,11 +159,25 @@ def _progress_committed_run(run_id, kind, reason, *, session_factory, execution_
         pass
 
 
-def _settle_failure(session, run, step, failure, *, progress=None):
+def _settle_failure(session, run, step, failure, *, request=None, progress=None):
     step.error_code = failure.code
+    controls = dict(run.configuration.get("step_dispatch", {}))
+    old = controls.get(step.id, {})
+    recovery_failure = failure
+    token_limit = (request is not None and failure.code == "truncated"
+                   and failure.token_limit and inference_enabled(run.configuration))
+    if token_limit:
+        candidate = None
+        if not request.truncation_retry:
+            candidate = next_inference_retry(run.configuration, step.provider, step.stage, request, failure.usage)
+        old = {**old, "inference_retry": candidate}
+        controls[step.id] = old
+        run.configuration = {**run.configuration, "step_dispatch": controls}
+        if candidate is None:
+            recovery_failure = ProviderFailure(failure.code)
     synthesizer = session.scalar(select(Step.provider).where(Step.run_id == run.id, Step.stage == "synthesis", Step.status == "succeeded").order_by(Step.stage_iteration.desc()).limit(1))
     logical_steps = read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.stage == step.stage, Step.round == step.round, Step.role_slot_id == step.role_slot_id))
-    recovery = plan_recovery(run, step, failure, synthesizer=synthesizer,
+    recovery = plan_recovery(run, step, recovery_failure, synthesizer=synthesizer,
         logical_calls=sum(prior.calls for prior in logical_steps),
         logical_claims=sum(prior.infrastructure_claims for prior in logical_steps),
         capacity_delay_seconds=capacity_delay_seconds(session))
@@ -133,11 +185,12 @@ def _settle_failure(session, run, step, failure, *, progress=None):
     if recovery.retry:
         step.status = "pending"
         due = utcnow() + timedelta(seconds=recovery.delay_seconds)
-        controls = dict(run.configuration.get("step_dispatch", {}))
-        old = controls.get(step.id, {})
         diagnostics = getattr(failure, "diagnostics", ())
-        controls[step.id] = {"generation": old.get("generation", 0) + 1, "not_before": due.isoformat(),
-                             "repair_diagnostics": list(diagnostics)[:12] or [{"code": failure.code, "path": "$"}]}
+        dispatch = {"generation": old.get("generation", 0) + 1, "not_before": due.isoformat(),
+                    "repair_diagnostics": list(diagnostics)[:12] or [{"code": failure.code, "path": "$"}]}
+        if token_limit:
+            dispatch["inference_retry"] = old["inference_retry"]
+        controls[step.id] = dispatch
         run.configuration = {**run.configuration, "step_dispatch": controls}
         if recovery.fallback_provider:
             original = step.provider
@@ -162,7 +215,11 @@ class _StepIdentityChanged(Exception):
     """A post-send step no longer has the authorization-bound identity."""
 
 
-def _heartbeat(step_id, token, session_factory, stop):
+class _AuthorizationWindowExpired(Exception):
+    """Roll back the outer transaction after its authorization savepoint released."""
+
+
+def _heartbeat(step_id, token, session_factory, stop, lease_seconds=None):
     while not stop.wait(10):
         try:
             with session_factory() as session, ExitStack() as commit_guard, session.begin():
@@ -177,7 +234,8 @@ def _heartbeat(step_id, token, session_factory, stop):
                     return
                 check_eligible(session, run)
                 commit_guard.enter_context(guard_authorization_commit(session))
-                step.lease_expires_at = utcnow() + timedelta(seconds=150)
+                duration = lease_seconds or _execution_lease_seconds(run.configuration, step.provider, step.stage)
+                step.lease_expires_at = utcnow() + timedelta(seconds=duration)
         except (SQLAlchemyError, BudgetDenied, SavedStateUnreadable):
             # Failure to prove authority must not extend a lease.
             return
@@ -215,6 +273,7 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
 
 
 def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_generation, progress):
+    task_started = time.monotonic()
     token, attempt_id = new_id("lease"), new_id("attempt")
     provider = request = None
     work_run_id = None
@@ -265,21 +324,44 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                         raise BudgetDenied("independent_auditor_unavailable")
                 step.infrastructure_claims += 1
                 step.status, step.lease_owner = "claimed", token
-                step.lease_expires_at = utcnow() + timedelta(seconds=150)
+                lease_seconds = _execution_lease_seconds(run.configuration, step.provider, step.stage)
+                claimed_at = time.monotonic()
+                step.lease_expires_at = utcnow() + timedelta(seconds=lease_seconds)
+                lease_cutoff = step.lease_expires_at - timedelta(seconds=PERSISTENCE_MARGIN_SECONDS)
                 request = build_request(session, run, step)
+                observed = time.monotonic()
+                request_deadline = min(observed + request.timeout_seconds,
+                                       task_started + TASK_SOFT_LIMIT_SECONDS - PERSISTENCE_MARGIN_SECONDS,
+                                       claimed_at + lease_seconds - PERSISTENCE_MARGIN_SECONDS)
+                if request_deadline <= observed or utcnow() >= lease_cutoff:
+                    raise BudgetDenied("finish_time_reserve")
+                if lease_seconds == FINAL_LEASE_SECONDS:
+                    request = replace(request, timeout_seconds=min(request.timeout_seconds, request_deadline - observed))
                 provider = adapter_registry[step.provider] if adapter_registry is not None else configured_provider(step.provider, run.configuration)
                 bound = provider.conservative_bound(request)
                 # A denied authorization must not commit a phantom half-open
                 # probe or any partial ledger changes made while checking it.
                 with session.begin_nested():
-                    before_attempt(session, run, step.provider)
-                    authorize_operation(session, run, attempt_id, "model", bound, step=step, finish_role=step.stage if step.stage in {"synthesis", "audit"} else None)
+                    if not _send_window_open(request_deadline, lease_cutoff):
+                        raise BudgetDenied("finish_time_reserve")
+                    before_attempt(session, run, step.provider, execution_lease_seconds=lease_seconds)
+                    if not _send_window_open(request_deadline, lease_cutoff):
+                        raise BudgetDenied("finish_time_reserve")
+                    operation = authorize_operation(session, run, attempt_id, "model", bound, step=step,
+                        finish_role=step.stage if step.stage in {"synthesis", "audit"} else None,
+                        execution_lease_seconds=lease_seconds if lease_seconds == FINAL_LEASE_SECONDS else None)
+                    if not _send_window_open(request_deadline, lease_cutoff):
+                        raise BudgetDenied("finish_time_reserve")
                 step.status = "authorized"
                 authorized_request = deepcopy(request.packet())
                 authorized_request_digest = _saved_packet_digest(authorized_request)
                 if authorized_request_digest is None:
                     raise BudgetDenied("invalid_saved_request")
                 authorized_configuration = {"execution_fence": run.execution_fence, "model": provider.model, "mode": run.configuration.get("mode", "simulated"), "pricing_version": run.configuration.get("pricing", {}).get(step.provider, {}).get("version"), "round": step.round, "stage_iteration": step.stage_iteration}
+                if inference_enabled(run.configuration):
+                    authorized_configuration.update(max_output_tokens=request.max_output_tokens,
+                        timeout_seconds=request.timeout_seconds, reasoning_effort=request.reasoning_effort,
+                        stream=request.stream, truncation_retry=request.truncation_retry)
                 if configuration_expiry is not None:
                     authorized_configuration.update(
                         operator_configuration_hash=run.configuration["operator_configuration_hash"],
@@ -288,10 +370,17 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                 authorized_configuration_digest = _saved_packet_digest(authorized_configuration)
                 if authorized_configuration_digest is None:
                     raise BudgetDenied("invalid_saved_request")
-                session.add(Attempt(id=attempt_id, run_id=run.id, step_id=step.id, provider=step.provider, status="authorized", authorization_epoch=run.deployment_epoch, recovery_generation=run.recovery_generation, lease_owner=token, reserved_usd=str(bound), usage_certainty="reserved", request_json=authorized_request, configuration=authorized_configuration))
+                attempt = Attempt(id=attempt_id, run_id=run.id, step_id=step.id, provider=step.provider, status="authorized", authorization_epoch=run.deployment_epoch, recovery_generation=run.recovery_generation, lease_owner=token, reserved_usd=str(bound), usage_certainty="reserved", request_json=authorized_request, configuration=authorized_configuration)
+                if lease_seconds == FINAL_LEASE_SECONDS:
+                    attempt.authorized_at = operation.authorized_at
+                    step.lease_expires_at = aware(operation.authorized_at) + timedelta(seconds=lease_seconds)
+                session.add(attempt)
                 authorization_identity = (run.id, run.owner_id, step.id, step.provider, str(bound), run.execution_fence, run.deployment_epoch, run.recovery_generation, token, step.stage_iteration, step.round)
                 append_event(session, run, "attempt.authorized", {"attempt_id": attempt_id, "step_id": step.id, "provider": step.provider, "reserved_usd": str(bound), "calls_used": step.calls})
                 commit_guard.enter_context(guard_authorization_commit(session))
+                session.flush()
+                if not _send_window_open(request_deadline, lease_cutoff):
+                    raise _AuthorizationWindowExpired
             except ProviderFailure as failure:
                 with guard_authorization_commit(session):
                     _settle_failure(session, run, step, failure, progress=progress)
@@ -324,6 +413,8 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                 _queue_progress(session, run, kind="finalize", reason=code, progress=progress)
                 return {"status": "policy_blocked", "code": code}
         # COMMIT has acknowledged immutable authorization before this boundary.
+    except _AuthorizationWindowExpired:
+        return {"status": "authorization_expired"}
     except BudgetDenied as error:
         if str(error) not in PAUSE_REASONS:
             raise
@@ -343,7 +434,7 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
     except SQLAlchemyError:
         return {"status": "authorization_unconfirmed"}
     stop = threading.Event()
-    heartbeat = threading.Thread(target=_heartbeat, args=(step_id, token, session_factory, stop), daemon=True)
+    heartbeat = threading.Thread(target=_heartbeat, args=(step_id, token, session_factory, stop, lease_seconds), daemon=True)
     result, failure = None, None
     heartbeat_started = False
     try:
@@ -352,6 +443,13 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
             heartbeat_started = True
         except RuntimeError:
             raise ProviderFailure("worker_heartbeat_unavailable", may_have_sent=False)
+        timeout = request_deadline - time.monotonic()
+        if timeout <= 0 or utcnow() >= lease_cutoff:
+            raise ProviderFailure("timeout", retryable=True, may_have_sent=False)
+        provider_timeout = min(request.timeout_seconds, timeout) if lease_seconds == FINAL_LEASE_SECONDS else request.timeout_seconds
+        request = replace(request, timeout_seconds=provider_timeout,
+                          deadline_monotonic=request_deadline,
+                          send_window_open=lambda: _send_window_open(request_deadline, lease_cutoff))
         result = provider.generate(request)
     except ProviderFailure as exc:
         failure = exc
@@ -526,10 +624,20 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                             _queue_progress(session, run, progress=progress)
                         else:
                             record_outcome(session, run, step.provider, failure)
-                            attempt.response_json = {"error_code": failure.code}
+                            response = {"error_code": failure.code}
+                            if failure.token_limit and inference_enabled(run.configuration):
+                                response["token_limit"] = True
+                                response["usage"] = {
+                                    key: failure.usage[key] for key in ("output_tokens", "reasoning_tokens")
+                                    if type(failure.usage.get(key)) is int and 0 <= failure.usage[key] <= 2 ** 63 - 1
+                                }
+                            if (inference_enabled(run.configuration) and saved_provider == "openai"
+                                    and failure.incomplete_reason in ("max_output_tokens", "content_filter")):
+                                response["incomplete_reason"] = failure.incomplete_reason
+                            attempt.response_json = response
                             # A retry intention survives a durability pause.
                             # Later execution must pass fresh authorization.
-                            _settle_failure(session, run, step, failure, progress=progress)
+                            _settle_failure(session, run, step, failure, request=request, progress=progress)
                 except SavedStateUnreadable:
                     from round_robin.orchestration.controller import fence_unreadable_saved_state
                     fence_unreadable_saved_state(session, run)
@@ -551,7 +659,8 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
             time.sleep(min(0.25 * persistence_failures, remaining))
 
 
-@celery_app.task(name="round_robin.execute", acks_late=True)
+@celery_app.task(name="round_robin.execute", acks_late=True, soft_time_limit=TASK_SOFT_LIMIT_SECONDS,
+                 time_limit=TASK_HARD_LIMIT_SECONDS)
 def execute_task(step_id):
     if isinstance(step_id, dict):
         return execute_step(step_id["step_id"], dispatch_generation=step_id["dispatch_generation"])
