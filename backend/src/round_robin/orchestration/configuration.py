@@ -62,7 +62,23 @@ def verify_frozen_configuration(
         except ImageFundingLocked:
             raise BudgetDenied("visual_configuration_changed_or_unfunded") from None
         return
+    from round_robin.providers.context import configured_context_policy
+    from round_robin.providers.http import request_contract_hash
+    try:
+        context_policy = configured_context_policy(run.configuration)
+    except ValueError:
+        raise BudgetDenied("frozen_request_contract_changed") from None
     if run.configuration.get("mode", "simulated") == "simulated":
+        saved_contract = run.configuration.get("request_contract_hash")
+        if context_policy is not None and saved_contract != request_contract_hash(real_model=True):
+            raise BudgetDenied("frozen_request_contract_changed")
+        # Historical simulations did not verify today's request contract. Only
+        # recognize this new policy's hashes when detecting a missing marker.
+        if context_policy is None and saved_contract is not None and any(
+            saved_contract == request_contract_hash(inference=inference, real_model=True)
+            for inference in (False, True)
+        ):
+            raise BudgetDenied("frozen_request_contract_changed")
         return
     configured = operator_settings or settings
     if not configured.paid_access_enabled or configured.provider_config_file is None:
@@ -97,13 +113,14 @@ def verify_frozen_configuration(
             expiry = min(expiry, current.expires_at)
         if configured.deployment_epoch != run.deployment_epoch:
             raise BudgetDenied("execution_epoch_changed")
-        from round_robin.providers.http import request_contract_hash
         from round_robin.providers.inference import INFERENCE_POLICY, inference_enabled, supports_inference
         inference = run.configuration.get("inference_policy")
         if (inference is not None and (inference != INFERENCE_POLICY or not inference_enabled(run.configuration)
                                        or not supports_inference(run.configuration))):
             raise BudgetDenied("frozen_request_contract_changed")
-        if run.configuration.get("request_contract_hash") != request_contract_hash(inference=inference is not None):
+        if run.configuration.get("request_contract_hash") != request_contract_hash(
+            inference=inference is not None, real_model=context_policy is not None,
+        ):
             raise BudgetDenied("frozen_request_contract_changed")
         return expiry
     except BudgetDenied:

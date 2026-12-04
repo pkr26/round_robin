@@ -321,7 +321,7 @@ def clarify(run_id: str, body: Clarification, request: Request, owner=Depends(re
             fail("input_scope_invalid", "Clarification cannot add attachments or change approved public scope")
         from .preflight import input_packet_error
         packet_error = input_packet_error(session, run.meeting_id, owner, body.brief.model_dump(mode="json"),
-            run.configuration.get("input_manifest", []), run.configuration.get("reuse_manifest", []))
+            run.configuration.get("input_manifest", []), run.configuration.get("reuse_manifest", []), run.configuration)
         if packet_error:
             fail(*packet_error)
         from round_robin.orchestration.admission import ensure_queue_capacity

@@ -73,8 +73,8 @@ def test_prompt_context_engineering_12():
         )
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="real-llm-robustness-1")
-def test_real_llm_robustness_1():
+@pytest.mark.audit_case("real-llm-robustness-1")
+def test_real_llm_robustness_1(monkeypatch):
     brief, _ = resolved_brief(sample_brief().model_dump(mode="json"))
     reference = "evidence_" + "a" * 48
     response = output()
@@ -108,10 +108,22 @@ def test_real_llm_robustness_1():
         "alias": "new_objection_1", "concern": "Confirm the supplier's installation deadline in writing.",
         "severity": "material", "option_id": cells[0]["option_id"], "reference_ids": [reference],
     }]
+    # Historical runs retain their original envelope; the accepted opt-in
+    # configuration governs the experimental path, including after restart.
+    with pytest.raises(ProviderFailure) as legacy:
+        adapter.generate(request)
+    assert legacy.value.code == "schema_invalid"
+    assert legacy.value.cost_usd == Decimal("0.0007")
+    assert any(item["code"] == "contribution_context_envelope" for item in legacy.value.diagnostics)
+    monkeypatch.setenv("ROUND_ROBIN_REAL_MODEL_V0", "1")
+    configured = run_configuration(Settings(), "simulated")
+    policy = {"real_model_policy": configured["real_model_policy"]} if configured.get("real_model_policy") else {}
+    request = replace(request, **policy)
+    adapter = _adapter("openai", send, {**configuration("openai"), **policy})
     try:
         accepted = adapter.generate(request)
     except ProviderFailure as error:
-        assert len(sent) == 2 and error.cost_usd == Decimal("0.0007")
+        assert len(sent) == 3 and error.cost_usd == Decimal("0.0007")
         if error.code == "schema_invalid" and any(
             diagnostic["code"] == "contribution_context_envelope" for diagnostic in error.diagnostics
         ):
@@ -119,7 +131,10 @@ def test_real_llm_robustness_1():
                 "real-llm-robustness-1", "A paid, cited full-coverage proposal exceeded the downstream footprint",
             ) from error
         raise
-    assert len(accepted.output.constraints) == len(cells)
+    assert len(sent) == 3 and accepted.cost_usd == Decimal("0.0007")
+    assert accepted.output.constraints == [type(accepted.output.constraints[0]).model_validate(cell) for cell in cells]
+    assert len(accepted.output.objections) == 1
+    assert accepted.output.objections[0].concern == response["objections"][0]["concern"]
 
 
 class WireAdviser:

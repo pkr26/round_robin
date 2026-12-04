@@ -70,8 +70,14 @@ The default application simulator also emits the full option-by-requirement
 proposal matrix, with honest `unknown` assessments and available quote
 references. The controlled 3-option, 3-requirement case fits the contribution
 envelope. A 4-option, 5-requirement case with long reference IDs still exceeds
-the 8,000-byte limit and fails with `contribution_context_envelope`; cells are
-not removed to make it pass. This coverage control does not repair that limit.
+the 8,000-byte limit on the legacy policy and fails with
+`contribution_context_envelope`; cells are not removed to make it pass.
+`ROUND_ROBIN_REAL_MODEL_V0=1` freezes the experimental context policy for new
+runs: the full matrix and material concerns are retained without that footprint
+rejection. Its packet ceilings are 400,000 UTF-8 bytes, with 200,000 initially;
+the independent passage, schema, model-context and funding limits still apply.
+The default Tier 0 baseline remains the legacy policy. These are offline model
+personas and do not establish live completion rates.
 
 `has_valid_synthesis` comes from the saved report's
 `assessment.synthesis_valid`. `correct_abstentions` requires that evidence and

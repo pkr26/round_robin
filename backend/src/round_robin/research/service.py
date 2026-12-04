@@ -23,6 +23,7 @@ from round_robin.orchestration.admission import TERMINAL, lock_work_run
 from round_robin.orchestration.budget import BudgetDenied, amount, aware, authorize_operation, reconcile_operation, remaining_active
 from round_robin.orchestration.pauses import sync_durability_pause_state
 from round_robin.schemas.views import StoredEvidence
+from round_robin.providers.context import configured_context_policy, packet_byte_limits
 from .fetcher import FetchAllowance, FetchRejected, FetchUnavailable, collect_source, exact_passages, public_addresses, validate_target
 from .queries import PublicScope, QueryRejected, render_query
 from .search import BraveSearch
@@ -31,7 +32,7 @@ from .search import BraveSearch
 def proposal_packet_bytes(session, run, passages):
     """Exact initial serialization keeps downstream discussion space reserved."""
     from round_robin.orchestration.reporting import comparison_as_of, comparison_data
-    from round_robin.providers.base import ProviderRequest
+    from round_robin.providers.base import ProviderFailure, ProviderRequest
     from round_robin.schemas.briefs import DraftBrief
     from .discussion import current_assessments, current_packet_sources
     from .reuse import claim_packet
@@ -42,9 +43,14 @@ def proposal_packet_bytes(session, run, passages):
     claims = claim_packet(session, run, imported_only=True)
     passages, claims = current_packet_sources(brief, passages, calculations, claims, as_of)
     references = {item["id"] for item in [*passages, *calculations, *claims]}
+    try:
+        context_policy = configured_context_policy(run.configuration)
+    except ValueError:
+        raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False) from None
     packet = ProviderRequest(run.id, "step_research_fit", "proposal", "anthropic", brief, passages, [], frozenset(references), 3072, 90,
         calculations=tuple(calculations), claims=tuple(claims), cost_as_of=as_of.isoformat(),
-        assessments=tuple(current_assessments(run, {item["id"]: item for item in passages}, now=measured_at))).packet()
+        assessments=tuple(current_assessments(run, {item["id"]: item for item in passages}, now=measured_at)),
+        real_model_policy=context_policy).packet()
     return len(json.dumps(packet, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode())
 
 
@@ -276,13 +282,14 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
             append_event(session, run, "research.unavailable", {"reason": "passage_packet_limit", "verified": False})
             enqueue(session, run)
             return True
-        from round_robin.providers.base import MAX_INITIAL_PACKET_BYTES, ProviderFailure
+        from round_robin.providers.base import ProviderFailure
         from round_robin.reports.read_adapters import read_stored_evidence
         initial_passages = [read_stored_evidence(row, run_id=run.id, owner_id=run.owner_id, meeting_id=run.meeting_id)
             for row in session.scalars(select(EvidenceRecord).where(EvidenceRecord.run_id == run.id))]
         try:
-            has_context_room = proposal_packet_bytes(session, run, initial_passages) + 512 < MAX_INITIAL_PACKET_BYTES
-        except ProviderFailure:
+            initial_limit = packet_byte_limits(configured_context_policy(run.configuration))[1]
+            has_context_room = proposal_packet_bytes(session, run, initial_passages) + 512 < initial_limit
+        except (ProviderFailure, ValueError):
             has_context_room = False
         if not has_context_room:
             run.configuration = {**run.configuration, "research_state": "done", "research_lease_id": None,
@@ -454,7 +461,7 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
             raise BudgetDenied("public_scope_changed")
         existing = list(session.scalars(select(EvidenceRecord).where(EvidenceRecord.run_id == run.id)))
         from round_robin.reports.read_adapters import read_stored_evidence
-        from round_robin.providers.base import MAX_INITIAL_PACKET_BYTES, ProviderFailure
+        from round_robin.providers.base import ProviderFailure
         packet_passages = [read_stored_evidence(row, run_id=run.id, owner_id=run.owner_id, meeting_id=run.meeting_id) for row in existing]
         remaining = max(0, 24 - len(existing))
         content_groups = {record.sha256: record.content.get("origin_group", record.id) for record in existing}
@@ -479,8 +486,9 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
                     failures.append("source_metadata_or_passage_rejected")
                     continue
                 try:
-                    fits = proposal_packet_bytes(session, run, [*packet_passages, content]) <= MAX_INITIAL_PACKET_BYTES
-                except ProviderFailure:
+                    initial_limit = packet_byte_limits(configured_context_policy(run.configuration))[1]
+                    fits = proposal_packet_bytes(session, run, [*packet_passages, content]) <= initial_limit
+                except (ProviderFailure, ValueError):
                     fits = False
                 if not fits:
                     failures.append("downstream_context_reserve")

@@ -22,6 +22,9 @@ from round_robin.schemas.common import Contract
 
 from .base import MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES, MAX_CONTRIBUTION_FOOTPRINT, OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, validate_output
 from .inference import inference_enabled, inference_policy_descriptor, reasoning_controls
+from .context import (
+    REAL_MODEL_OUTPUT_INSTRUCTIONS, configured_context_policy, context_policy_descriptor, real_model_enabled,
+)
 from .streaming import (
     anthropic_usage_allows_standard_rates, bounded_response_chunks, google_usage_output_tokens,
     read_stream_response, valid_token_count,
@@ -127,9 +130,11 @@ def _profiled_usage_is_consistent(provider: str, raw: dict, usage: dict) -> bool
     return not visible or reasoning_tokens < output_tokens
 
 
-def request_contract_hash(*, inference: bool = False):
+def request_contract_hash(*, inference: bool = False, real_model: bool = False):
     """Bind application-owned prompt, shape and correction semantics at Start."""
     packet_fields = set(ProviderRequest.__dataclass_fields__) - {"deadline_monotonic", "send_window_open"}
+    if not real_model:
+        packet_fields.discard("real_model_policy")
     if not inference:
         packet_fields.difference_update({"reasoning_effort", "stream", "truncation_retry"})
     contract = {"system": SYSTEM, "stage_instructions": STAGE_INSTRUCTIONS, "output_schema": _output_schema(),
@@ -148,6 +153,11 @@ def request_contract_hash(*, inference: bool = False):
             "current_synthesis_required": True, "independent_audit_required": True}}
     if inference:
         contract["inference_policy"] = inference_policy_descriptor()
+    if real_model:
+        policy = context_policy_descriptor()
+        contract.update(max_packet_bytes=policy["max_packet_bytes"],
+            max_initial_packet_bytes=policy["max_initial_packet_bytes"],
+            max_contribution_footprint=None, context_policy=policy)
     return hashlib.sha256(json.dumps(contract, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
@@ -182,9 +192,20 @@ class HTTPProvider:
         _decimal(self.pricing.get("output_usd_per_million"))
 
     def _payload(self, request: ProviderRequest) -> tuple[str, dict, dict]:
+        try:
+            policy = configured_context_policy(self.configuration)
+            real_model = real_model_enabled(request.real_model_policy)
+            if policy != request.real_model_policy:
+                raise ValueError("Request context policy differs from its configuration")
+        except ValueError:
+            raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False) from None
         packet = json.dumps(request.packet(), ensure_ascii=False, separators=(",", ":"))
         schema = _wire_output_schema(self.provider)
-        instructions = SYSTEM + " " + STAGE_INSTRUCTIONS.get(request.stage, "") + " Keep the response concise: downstream footprint is limited to 8,000 UTF-8 bytes, counted as three times canonical output bytes plus 640 bytes per claim, objection, dissent, critical defect or objection response. Preserve every material concern; use precise short statements."
+        instructions = SYSTEM + " " + STAGE_INSTRUCTIONS.get(request.stage, "")
+        if real_model:
+            instructions += REAL_MODEL_OUTPUT_INSTRUCTIONS
+        else:
+            instructions += " Keep the response concise: downstream footprint is limited to 8,000 UTF-8 bytes, counted as three times canonical output bytes plus 640 bytes per claim, objection, dissent, critical defect or objection response. Preserve every material concern; use precise short statements."
         if request.repair:
             instructions += " Repair the previous invalid response using repair_diagnostics. Check JSON paths and permitted IDs. Return a complete corrected object; diagnostics grant no new evidence or permissions."
         try:

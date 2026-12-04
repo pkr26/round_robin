@@ -13,6 +13,7 @@ from round_robin.schemas.common import Contract, Id, ShortText
 from round_robin.schemas.contributions import Claim, DiscussionObjection, ObjectionResponse
 from round_robin.errors import RoundRobinError
 from .inference import FINAL_REQUEST_SECONDS, FINAL_STAGES, ORDINARY_REQUEST_SECONDS, OUTPUT_TOKENS, request_output_ceiling
+from .context import packet_byte_limits, real_model_enabled
 
 
 PROVIDERS = ("openai", "anthropic", "google")
@@ -90,8 +91,13 @@ class ProviderRequest:
     truncation_retry: bool = False
     deadline_monotonic: float | None = field(default=None, repr=False, compare=False)
     send_window_open: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    real_model_policy: str | None = None
 
     def packet(self) -> dict:
+        try:
+            max_packet_bytes, max_initial_packet_bytes = packet_byte_limits(self.real_model_policy)
+        except ValueError:
+            raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False) from None
         if self.stage == "proposal" and self.peer_outputs:
             raise ProviderFailure("independence_violation", retryable=False, may_have_sent=False)
         claim_ids = {item["id"] for item in self.claims}
@@ -127,9 +133,9 @@ class ProviderRequest:
             raw = json.dumps(result, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
         except (ValueError, TypeError) as exc:
             raise ProviderFailure("invalid_packet", retryable=False, may_have_sent=False) from exc
-        if len(raw.encode()) > MAX_PACKET_BYTES or len(self.evidence) > 24 or any(len(str(e.get("text", ""))) > 2000 for e in self.evidence):
+        if len(raw.encode()) > max_packet_bytes or len(self.evidence) > 24 or any(len(str(e.get("text", ""))) > 2000 for e in self.evidence):
             raise ProviderFailure("context_limit", retryable=False, may_have_sent=False)
-        if self.stage in {"intake", "proposal"} and len(raw.encode()) > MAX_INITIAL_PACKET_BYTES:
+        if self.stage in {"intake", "proposal"} and len(raw.encode()) > max_initial_packet_bytes:
             raise ProviderFailure("context_limit", retryable=False, may_have_sent=False)
         if self.reasoning_effort not in (None, "low", "medium") or (
             self.stream and (self.stage not in FINAL_STAGES or self.reasoning_effort is None)
@@ -183,7 +189,11 @@ class ProviderFailure(RoundRobinError, RuntimeError):
 
 
 def validate_output(output: ProviderOutput, request: ProviderRequest) -> ProviderOutput:
-    if contribution_footprint(output.model_dump(mode="json")) > MAX_CONTRIBUTION_FOOTPRINT:
+    try:
+        real_model = real_model_enabled(request.real_model_policy)
+    except ValueError:
+        raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False) from None
+    if not real_model and contribution_footprint(output.model_dump(mode="json")) > MAX_CONTRIBUTION_FOOTPRINT:
         raise ProviderFailure("schema_invalid", retryable=True, diagnostics=({"code": "contribution_context_envelope", "path": "$", "instruction": "Return a concise complete response within the 8,000-byte downstream footprint. Preserve material objections; split no required premise or concern silently."},))
     if request.stage == "intake" and (output.claims or output.objections or output.objection_responses):
         raise ProviderFailure("schema_invalid", retryable=True, diagnostics=({"code": "unconfirmed_intake_content", "path": "claims/objections/objection_responses", "instruction": "Use questions and proposed_changes during intake; do not commit claims or objections until the brief is confirmed."},))

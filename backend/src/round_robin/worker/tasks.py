@@ -24,6 +24,7 @@ from round_robin.orchestration.circuits import before_attempt, record_outcome
 from round_robin.orchestration.policies import plan_recovery
 from round_robin.orchestration.protocol import finish_reserve_seconds, request_window_seconds
 from round_robin.providers.base import ProviderFailure, ProviderRequest
+from round_robin.providers.context import configured_context_policy
 from round_robin.providers.http import configured_provider
 from round_robin.providers.inference import (
     FINAL_LEASE_SECONDS,
@@ -94,12 +95,16 @@ def build_request(session, run, step):
     if not available > required:
         raise BudgetDenied("finish_time_reserve")
     timeout = min(settings.timeout_seconds, available)
+    try:
+        context_policy = configured_context_policy(run.configuration)
+    except ValueError:
+        raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False) from None
     return ProviderRequest(run.id, step.id, step.stage, step.role_slot_id, brief, evidence, peers, frozenset(references),
         settings.max_output_tokens, timeout, step.calls > 0 and step.error_code in {"schema_invalid", "malformed_response", "invalid_reference"},
         tuple(calculations), tuple(claims), cost_as_of=cost_as_of.isoformat(),
         repair_diagnostics=tuple(control.get("repair_diagnostics", [])), open_objections=tuple(issues),
         assessments=tuple(assessments), reasoning_effort=settings.reasoning_effort, stream=settings.stream,
-        truncation_retry=truncation_retry)
+        truncation_retry=truncation_retry, real_model_policy=context_policy)
 
 
 def _execution_lease_seconds(configuration, provider, stage):
@@ -362,6 +367,8 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                     authorized_configuration.update(max_output_tokens=request.max_output_tokens,
                         timeout_seconds=request.timeout_seconds, reasoning_effort=request.reasoning_effort,
                         stream=request.stream, truncation_retry=request.truncation_retry)
+                if request.real_model_policy is not None:
+                    authorized_configuration["real_model_policy"] = request.real_model_policy
                 if configuration_expiry is not None:
                     authorized_configuration.update(
                         operator_configuration_hash=run.configuration["operator_configuration_hash"],

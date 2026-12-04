@@ -107,7 +107,7 @@
       "severity": "critical",
       "class": "a2",
       "fix_order": 9,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/real-llm-robustness-1/probe_capacity.py",
       "test": "backend/tests/test_audit_provider_behavior.py::test_real_llm_robustness_1"
     },
