@@ -123,16 +123,14 @@ def test_worker_uses_frozen_run_policy_for_older_mixed_portfolio_model(
             assert usage["status"] == "unknown" and usage["actual_cost"] is None
             assert usage["unknown_operation_ids"] == [first.id]
         else:
-            if legacy_contract:
-                assert caps == [4096, 4096]
-                assert first.response_json == {"error_code": "truncated"}
-                assert run.status == "completed" and step.status == "succeeded"
-            else:
-                assert caps == [4096]
-                assert first.response_json == {"error_code": "refusal", "incomplete_reason": reason}
-                assert step.status == "failed" and step.error_code == "refusal"
-                assert run.status == "completed_with_limitations" and run.stop_reason == "synthesis_unavailable"
-                assert retryable_steps(session, run) == []
+            assert caps == [4096]
+            expected_receipt = {"error_code": "refusal"}
+            if not legacy_contract:
+                expected_receipt["incomplete_reason"] = reason
+            assert first.response_json == expected_receipt
+            assert step.status == "failed" and step.error_code == "refusal"
+            assert run.status == "completed_with_limitations" and run.stop_reason == "synthesis_unavailable"
+            assert retryable_steps(session, run) == []
             assert first.usage_certainty == "reported"
             assert ledger.status == "settled" and Decimal(ledger.settled_usd) == Decimal("0.0002")
             assert usage["status"] == "reported" and usage["unknown_operation_ids"] == []

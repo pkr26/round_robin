@@ -97,7 +97,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 8,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/lenses/prompt-context-engineering/probe_adapter_conformance.py",
       "test": "backend/tests/test_audit_provider_behavior.py::test_prompt_context_engineering_12"
     },

@@ -37,7 +37,7 @@ def _adapter(provider, send, config=None):
     )
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="prompt-context-engineering-12")
+@pytest.mark.audit_case("prompt-context-engineering-12")
 def test_prompt_context_engineering_12():
     misclassified = []
     for provider in PROVIDERS:

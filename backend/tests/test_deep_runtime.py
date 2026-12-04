@@ -39,6 +39,7 @@ def test_billable_failure_preserves_valid_usage_and_request_identity(provider, f
             raw["output"][0]["content"] = [{"type": "refusal", "refusal": "Unavailable"}]
         elif failure == "truncated":
             raw["status"] = "incomplete"
+            raw["incomplete_details"] = {"reason": "max_output_tokens"}
         else:
             raw["output"] = []
     elif provider == "anthropic":

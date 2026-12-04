@@ -111,7 +111,7 @@ def test_http_failure_shapes_retain_uncertainty_and_safe_public_codes(kind):
     if kind == 'compressed': headers['content-encoding'] = 'br'
     if kind == 'oversized': body = b' ' * (2 * 1024 * 1024 + 1)
     if kind == 'identity': raw['id'] = 'response_owned_123'
-    if kind == 'unexpected_status': status = 409
+    if kind == 'unexpected_status': status = 418
     if kind == 'invalid_retry': status = 429; headers['retry-after'] = 'not-a-duration'
     if kind == 'google_feedback': raw['promptFeedback'] = {'blockReason':'SAFETY'}
     seen = []

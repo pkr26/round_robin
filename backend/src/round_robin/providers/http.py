@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from round_robin.schemas.common import Contract
 
 from .base import MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES, MAX_CONTRIBUTION_FOOTPRINT, OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, validate_output
-from .inference import GEMINI_4_MODELS, inference_enabled, inference_policy_descriptor, reasoning_controls
+from .inference import inference_enabled, inference_policy_descriptor, reasoning_controls
 from .streaming import (
     anthropic_usage_allows_standard_rates, bounded_response_chunks, google_usage_output_tokens,
     read_stream_response, valid_token_count,
@@ -350,6 +350,10 @@ class HTTPProvider:
             raise ProviderFailure("credit_exhausted")
         if status == 404:
             raise ProviderFailure("model_unavailable")
+        if status == 408:
+            raise ProviderFailure("timeout", retryable=True)
+        if status == 409:
+            raise ProviderFailure("transient", retryable=True)
         if status >= 500:
             raise ProviderFailure("transient", retryable=True)
         raise ProviderFailure("provider_rejected_request")
@@ -357,14 +361,16 @@ class HTTPProvider:
     def _extract(self, raw: dict, *, google_inference: bool = False, profiled: bool = False) -> tuple[str, dict]:
         if self.provider == "openai":
             status = raw.get("status")
-            if status not in {None, "completed"}:
+            if status not in (None, "completed"):
                 details = raw.get("incomplete_details")
                 reason = details.get("reason") if status == "incomplete" and isinstance(details, dict) else None
                 safe_reason = reason if reason in ("max_output_tokens", "content_filter") else None
-                if profiled and safe_reason == "content_filter":
+                if safe_reason == "content_filter":
                     raise ProviderFailure("refusal", incomplete_reason=safe_reason)
-                raise ProviderFailure("truncated", retryable=True, token_limit=safe_reason == "max_output_tokens",
-                                      incomplete_reason=safe_reason)
+                if safe_reason == "max_output_tokens":
+                    raise ProviderFailure("truncated", retryable=True, token_limit=True,
+                                          incomplete_reason=safe_reason)
+                raise ProviderFailure("provider_rejected_request")
             blocks = [block for item in raw.get("output", []) if item.get("type") == "message" for block in item.get("content", [])]
             if any(block.get("type") == "refusal" for block in blocks):
                 raise ProviderFailure("refusal")
@@ -373,8 +379,12 @@ class HTTPProvider:
             reason = raw.get("stop_reason")
             if reason == "refusal":
                 raise ProviderFailure("refusal")
-            if reason not in {"end_turn", "stop_sequence"}:
-                raise ProviderFailure("truncated", retryable=True, token_limit=reason == "max_tokens")
+            if reason == "max_tokens":
+                raise ProviderFailure("truncated", retryable=True, token_limit=True)
+            if reason == "model_context_window_exceeded":
+                raise ProviderFailure("context_limit")
+            if reason not in ("end_turn", "stop_sequence"):
+                raise ProviderFailure("provider_rejected_request")
             text = "".join(block.get("text", "") for block in raw.get("content", []) if block.get("type") == "text")
         else:
             if raw.get("promptFeedback", {}).get("blockReason"):
@@ -383,14 +393,19 @@ class HTTPProvider:
             if not candidates:
                 raise ProviderFailure("empty", retryable=True)
             reason = candidates[0].get("finishReason")
-            if reason in {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT"}:
+            if reason in ("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "ESCALATION",
+                          "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION"):
                 raise ProviderFailure("refusal")
-            if reason == "CONTINUATION" and google_inference and self.model in GEMINI_4_MODELS:
-                # Long decode needs a funded hop of at least 32,768 output
-                # tokens. These requests cannot authorize a continuation.
+            if reason == "PUP_LIMITED_DISABLED":
+                raise ProviderFailure("authentication")
+            if reason == "MAX_TOKENS":
+                raise ProviderFailure("truncated", retryable=True, token_limit=True)
+            if reason == "CONTINUATION":
+                # A continuation requires a separately funded request and
+                # cumulative output allowance. This text path cannot provide it.
                 raise ProviderFailure("continuation_unsupported")
             if reason != "STOP":
-                raise ProviderFailure("truncated", retryable=True, token_limit=reason == "MAX_TOKENS")
+                raise ProviderFailure("provider_rejected_request")
             text = "".join(part.get("text", "") for part in candidates[0].get("content", {}).get("parts", []) if not part.get("thought"))
         if not text:
             raise ProviderFailure("empty", retryable=True)

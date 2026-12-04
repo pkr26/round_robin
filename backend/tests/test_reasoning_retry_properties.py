@@ -73,21 +73,24 @@ def test_every_funded_truncation_retry_changes_the_wire_budget(model_pair, stage
     assert next_inference_retry(config, provider, stage, repeated, usage) is None
 
 
-@pytest.mark.parametrize("incoming,retained", [
-    ("max_output_tokens", "max_output_tokens"), ("content_filter", "content_filter"), ("vendor-private-text", None),
+@pytest.mark.parametrize("incoming,retained,code", [
+    pytest.param("max_output_tokens", "max_output_tokens", "truncated", id="max_output_tokens-max_output_tokens"),
+    pytest.param("content_filter", "content_filter", "refusal", id="content_filter-content_filter"),
+    pytest.param("vendor-private-text", None, "provider_rejected_request", id="vendor-private-text-None"),
 ])
-def test_openai_incomplete_reason_retains_only_known_codes(incoming, retained):
+def test_openai_incomplete_reason_retains_only_known_codes(incoming, retained, code):
     raw = token_limit_response("openai", 4096)
     raw["incomplete_details"]["reason"] = incoming
     config = configuration("openai")
     config["models"]["openai"] = "gpt-5-mini"
     adapter = HTTPProvider("openai", config, api_key="synthetic-retry-key",
                            transport=httpx.MockTransport(lambda request: _wire_result("openai", request, raw)))
-    with pytest.raises(ProviderFailure, match="truncated") as caught:
+    with pytest.raises(ProviderFailure, match=code) as caught:
         adapter.generate(packet())
     assert getattr(caught.value, "incomplete_reason", None) == retained
     assert caught.value.token_limit is (incoming == "max_output_tokens")
-    assert str(caught.value) == "truncated"
+    assert caught.value.retryable is (incoming == "max_output_tokens")
+    assert str(caught.value) == code
 
 
 def test_openai_truncation_retains_reason_and_counts_in_attempt_receipt(factory, tmp_path, monkeypatch):
