@@ -21,12 +21,13 @@ from round_robin.orchestration.admission import ReceiptCutoffPending, capacity_d
 from round_robin.orchestration.budget import PAUSE_REASONS, BudgetDenied, active_elapsed, amount, authorize_operation, aware, reconcile_operation, remaining_active
 from round_robin.orchestration.controller import advance_run, finalize_run, guard_run_progress, intake_evidence_view, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
-from round_robin.orchestration.policies import plan_recovery
+from round_robin.orchestration.policies import final_role_recovery_inputs, plan_recovery
 from round_robin.orchestration.protocol import finish_reserve_seconds, request_window_seconds
 from round_robin.providers.base import ProviderFailure, ProviderRequest
 from round_robin.providers.advisory import configured_advisory_policy
 from round_robin.providers.context import configured_context_policy
 from round_robin.providers.http import configured_provider
+from round_robin.providers.final_roles import final_role_failover_enabled
 from round_robin.providers.inference import (
     FINAL_LEASE_SECONDS,
     ORDINARY_LEASE_SECONDS,
@@ -170,10 +171,18 @@ def _settle_failure(session, run, step, failure, *, request=None, progress=None)
     step.error_code = failure.code
     controls = dict(run.configuration.get("step_dispatch", {}))
     old = controls.get(step.id, {})
+    final_failover = final_role_failover_enabled(run.configuration) and step.stage in {"synthesis", "audit"}
+    if final_failover:
+        # A circuit refusal has no Attempt, so remember it before changing
+        # ownership. Preserve this history even when recovery is terminal.
+        old = {**old, "failed_providers": sorted(set(old.get("failed_providers", [])) | {step.provider})}
+        old.pop("inference_retry", None)
+        controls[step.id] = old
+        run.configuration = {**run.configuration, "step_dispatch": controls}
     recovery_failure = failure
     token_limit = (request is not None and failure.code == "truncated"
                    and failure.token_limit and inference_enabled(run.configuration))
-    if token_limit:
+    if token_limit and not final_failover:
         candidate = None
         if not request.truncation_retry:
             candidate = next_inference_retry(run.configuration, step.provider, step.stage, request, failure.usage)
@@ -182,11 +191,19 @@ def _settle_failure(session, run, step, failure, *, request=None, progress=None)
         run.configuration = {**run.configuration, "step_dispatch": controls}
         if candidate is None:
             recovery_failure = ProviderFailure(failure.code)
-    synthesizer = session.scalar(select(Step.provider).where(Step.run_id == run.id, Step.stage == "synthesis", Step.status == "succeeded").order_by(Step.stage_iteration.desc()).limit(1))
     logical_steps = read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.stage == step.stage, Step.round == step.round, Step.role_slot_id == step.role_slot_id))
-    recovery = plan_recovery(run, step, recovery_failure, synthesizer=synthesizer,
-        logical_calls=sum(prior.calls for prior in logical_steps),
-        logical_claims=sum(prior.infrastructure_claims for prior in logical_steps),
+    if final_failover:
+        inputs = final_role_recovery_inputs(session, run, step, steps=logical_steps)
+        old = {**old, "failed_providers": sorted(inputs["failed_providers"])}
+        controls[step.id] = old
+        run.configuration = {**run.configuration, "step_dispatch": controls}
+    else:
+        inputs = {
+            "synthesizer": session.scalar(select(Step.provider).where(Step.run_id == run.id, Step.stage == "synthesis", Step.status == "succeeded").order_by(Step.stage_iteration.desc()).limit(1)),
+            "logical_calls": sum(prior.calls for prior in logical_steps),
+            "logical_claims": sum(prior.infrastructure_claims for prior in logical_steps),
+        }
+    recovery = plan_recovery(run, step, recovery_failure, **inputs,
         capacity_delay_seconds=capacity_delay_seconds(session))
     step.lease_owner, step.lease_expires_at = None, None
     if recovery.retry:
@@ -195,7 +212,9 @@ def _settle_failure(session, run, step, failure, *, request=None, progress=None)
         diagnostics = getattr(failure, "diagnostics", ())
         dispatch = {"generation": old.get("generation", 0) + 1, "not_before": due.isoformat(),
                     "repair_diagnostics": list(diagnostics)[:12] or [{"code": failure.code, "path": "$"}]}
-        if token_limit:
+        if final_failover:
+            dispatch["failed_providers"] = old["failed_providers"]
+        elif token_limit:
             dispatch["inference_retry"] = old["inference_retry"]
         controls[step.id] = dispatch
         run.configuration = {**run.configuration, "step_dispatch": controls}
@@ -373,6 +392,8 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                     authorized_configuration["real_model_policy"] = request.real_model_policy
                 if request.advisory_policy is not None:
                     authorized_configuration["advisory_policy"] = request.advisory_policy
+                if final_role_failover_enabled(run.configuration):
+                    authorized_configuration["final_role_policy"] = run.configuration["final_role_policy"]
                 if configuration_expiry is not None:
                     authorized_configuration.update(
                         operator_configuration_hash=run.configuration["operator_configuration_hash"],

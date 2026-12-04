@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 
 from round_robin.database.models import Attempt, BriefRevision, BudgetOperation, Event, EvidenceRecord, Meeting, PolicyBucket, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue, lock_policies, locked_run, new_id
-from round_robin.orchestration.policies import retryable_steps
+from round_robin.orchestration.policies import manual_final_role_recovery, retryable_steps
+from round_robin.providers.final_roles import final_role_failover_enabled
 from round_robin.schemas.application import Clarification, RetryStage, RunCommand
 from round_robin.schemas.views import EventPage, MessagePage, RunView, Snapshot
 from round_robin.schemas.runtime import RuntimeDecisionReport
@@ -359,6 +360,11 @@ def retry(run_id: str, body: RetryStage, request: Request, owner=Depends(require
         step = next((item for item in retryable_steps(session, run) if item.stage == body.stage), None)
         if step is None:
             fail("retry_ineligible", "Requested stage has no eligible failed execution")
+        recovery = None
+        if final_role_failover_enabled(run.configuration):
+            recovery = manual_final_role_recovery(session, run, step)
+            if not recovery.retry:
+                fail("retry_ineligible", "Requested stage has no eligible failed execution")
         from round_robin.orchestration.admission import ensure_queue_capacity
         from round_robin.orchestration.budget import BudgetDenied
         try:
@@ -372,7 +378,15 @@ def retry(run_id: str, body: RetryStage, request: Request, owner=Depends(require
         step.status, step.generation = "pending", run.recovery_generation
         step.lease_owner, step.lease_expires_at = None, None
         controls = dict(run.configuration.get("step_dispatch", {}))
-        control = controls.get(step.id, {})
+        control = dict(controls.get(step.id, {}))
+        if recovery is not None:
+            # Reuse the same cross-vendor selection as automatic recovery;
+            # Retry cannot reopen the paid path to a failed vendor.
+            control.pop("inference_retry", None)
+            original = step.provider
+            control["failed_providers"] = sorted(set(control.get("failed_providers", [])) | {original})
+            step.provider = recovery.fallback_provider
+            append_event(session, run, "role.reassigned", {"step_id": step.id, "original_provider": original, "provider": step.provider, "reason": step.error_code})
         controls[step.id] = {**control, "generation": control.get("generation", 0) + 1, "not_before": utcnow().isoformat()}
         run.configuration = {**run.configuration, "step_dispatch": controls}
         append_event(session, run, "stage.retry_requested", {"stage": body.stage, "recovery_generation": run.recovery_generation})

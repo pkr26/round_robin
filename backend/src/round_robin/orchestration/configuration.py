@@ -64,24 +64,28 @@ def verify_frozen_configuration(
         return
     from round_robin.providers.advisory import configured_advisory_policy
     from round_robin.providers.context import configured_context_policy
+    from round_robin.providers.final_roles import final_role_failover_enabled
     from round_robin.providers.http import request_contract_hash
     try:
         context_policy = configured_context_policy(run.configuration)
         advisory_policy = configured_advisory_policy(run.configuration)
+        final_roles = final_role_failover_enabled(run.configuration)
     except ValueError:
         raise BudgetDenied("frozen_request_contract_changed") from None
     if run.configuration.get("mode", "simulated") == "simulated":
         saved_contract = run.configuration.get("request_contract_hash")
         if context_policy is not None and saved_contract != request_contract_hash(
-            real_model=True, advisory=advisory_policy is not None,
+            real_model=True, advisory=advisory_policy is not None, final_roles=final_roles,
         ):
             raise BudgetDenied("frozen_request_contract_changed")
         # Historical simulations did not verify today's request contract. Only
         # recognize the frozen policies' hashes when detecting missing markers.
         if context_policy is None and saved_contract is not None and any(
-            saved_contract == request_contract_hash(inference=inference, real_model=True, advisory=advisory)
+            saved_contract == request_contract_hash(inference=inference, real_model=True,
+                advisory=advisory, final_roles=final_roles)
             for inference in (False, True)
             for advisory in (False, True)
+            for final_roles in (False, True) if advisory or not final_roles
         ):
             raise BudgetDenied("frozen_request_contract_changed")
         return
@@ -126,6 +130,7 @@ def verify_frozen_configuration(
         if run.configuration.get("request_contract_hash") != request_contract_hash(
             inference=inference is not None, real_model=context_policy is not None,
             advisory=advisory_policy is not None,
+            final_roles=final_roles,
         ):
             raise BudgetDenied("frozen_request_contract_changed")
         return expiry

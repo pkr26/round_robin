@@ -243,13 +243,39 @@ def test_real_llm_robustness_4(funded_factory, monkeypatch):
         assert run.configuration["resolved_brief"] == expected_brief
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="real-llm-robustness-5")
-def test_real_llm_robustness_5(funded_factory):
-    registry = {
+@pytest.mark.audit_case("real-llm-robustness-5")
+def test_real_llm_robustness_5(funded_factory, monkeypatch):
+    monkeypatch.delenv("ROUND_ROBIN_REAL_MODEL_V0", raising=False)
+    legacy_config = {**run_configuration(Settings(), "simulated"), "mode": "live", "funded": True}
+    assert "final_role_policy" not in legacy_config
+    # Enabling the setting later must preserve the outage witness for a saved
+    # legacy configuration, including its same-provider second synthesis call.
+    monkeypatch.setenv("ROUND_ROBIN_REAL_MODEL_V0", "1")
+    legacy = {
         provider: WireAdviser(provider, synthesis_fault="rate_limit" if provider == "openai" else None)
         for provider in PROVIDERS
     }
-    stop_reason, report, steps = _run_for_report(funded_factory, registry, "rate_limit")
+    legacy_stop, legacy_report, legacy_steps = _run_for_report(
+        funded_factory, legacy, "legacy_rate_limit", config=legacy_config,
+    )
+    assert all("proposal" in adviser.sent for adviser in legacy.values())
+    assert legacy["openai"].sent.count("synthesis") == 2
+    assert not any("synthesis" in legacy[provider].sent for provider in ("anthropic", "google"))
+    assert legacy_stop == "synthesis_unavailable" and legacy_report["recommendation"] is None
+    assert not any("audit" in adviser.sent for adviser in legacy.values())
+    assert sum(step.calls for step in legacy_steps if step.stage == "synthesis") == 2
+
+    configured = run_configuration(Settings(), "simulated")
+    policy = {key: configured[key] for key in ("real_model_policy", "advisory_policy")}
+    policy["final_role_policy"] = configured.get("final_role_policy", "real-model-v0-final-role-failover-v1")
+    registry = {
+        provider: WireAdviser(provider, config={**configuration(provider), **policy},
+                              synthesis_fault="rate_limit" if provider == "openai" else None)
+        for provider in PROVIDERS
+    }
+    stop_reason, report, steps = _run_for_report(
+        funded_factory, registry, "rate_limit", config={**configured, **policy, "mode": "live", "funded": True},
+    )
     assert all("proposal" in adviser.sent for adviser in registry.values())
     synthesis_sends = [provider for provider, adviser in registry.items() for stage in adviser.sent if stage == "synthesis"]
     assert len(synthesis_sends) <= 2
@@ -262,7 +288,28 @@ def test_real_llm_robustness_5(funded_factory):
     assert len(set(synthesis_sends)) == 2 and report["recommendation"]["option_id"] == "option_z"
     synthesis = next(step for step in steps if step.stage == "synthesis" and step.status == "succeeded")
     audit = next(step for step in steps if step.stage == "audit" and step.status == "succeeded")
-    assert synthesis.provider != audit.provider
+    assert synthesis.calls == 2 and audit.calls == 1
+    assert synthesis.result_json["actual_provider"] == synthesis.provider
+    assert audit.result_json["actual_provider"] == audit.provider
+    assert synthesis.provider != audit.provider and report["assessment"]["audit_succeeded"]
+    for stage, round_number, role_slot_id in {(step.stage, step.round, step.role_slot_id) for step in steps}:
+        logical = [step for step in steps if (step.stage, step.round, step.role_slot_id) == (stage, round_number, role_slot_id)]
+        assert sum(step.calls for step in logical) <= 2
+        assert sum(step.infrastructure_claims for step in logical) <= 3
+    with funded_factory() as session:
+        receipts = list(session.scalars(select(Attempt).where(Attempt.run_id == synthesis.run_id)))
+        synthesis_receipts = [receipt for receipt in receipts if receipt.step_id == synthesis.id]
+        audit_receipts = [receipt for receipt in receipts if receipt.step_id == audit.id]
+        assert len(synthesis_receipts) == 2 and {receipt.provider for receipt in synthesis_receipts} == set(synthesis_sends)
+        assert len(audit_receipts) == 1 and audit_receipts[0].status == "succeeded"
+        assert audit_receipts[0].provider == audit.provider
+        assert len(receipts) == sum(step.calls for step in steps) == 7
+        assert len(list(session.scalars(select(BudgetOperation).where(
+            BudgetOperation.run_id == synthesis.run_id, BudgetOperation.kind == "model",
+        )))) == 7
+        run = session.get(Run, synthesis.run_id)
+        assert {key: run.configuration[key] for key in policy} == policy
+    assert configured.get("final_role_policy") == "real-model-v0-final-role-failover-v1"
 
 
 @pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="prior-audit-recheck-b-3")

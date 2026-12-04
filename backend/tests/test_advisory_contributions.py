@@ -254,6 +254,7 @@ def test_paid_advisories_preserve_every_primary_field_and_accounting(advisory_ru
 def test_preexisting_policies_keep_fatal_nonintake_boundaries(advisory_runtime, context_only, advice):
     configuration = advisory_runtime.configuration(context_only)
     configuration.pop("advisory_policy", None)
+    configuration.pop("final_role_policy", None)
     configuration["request_contract_hash"] = OLD_HASHES[(False, context_only)]
     _, request = _worker_request(advisory_runtime, configuration=configuration)
     content = _content(request.packet())
@@ -394,6 +395,7 @@ def test_literal_preexisting_contracts_resume_under_both_environments(advisory_r
         advisory_runtime.operator_path.write_text(json.dumps(operator))
     configuration = advisory_runtime.configuration(context_only)
     configuration.pop("advisory_policy", None)
+    configuration.pop("final_role_policy", None)
     configuration["request_contract_hash"] = OLD_HASHES[(inference, context_only)]
     run_id = advisory_runtime.seed(configuration)
     for environment in (True, False):

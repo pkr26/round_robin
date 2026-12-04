@@ -109,11 +109,12 @@ Set `ROUND_ROBIN_REAL_MODEL_V0=1` before starting the API to enable the temporar
 real-model policies for new preflights. The context policy accepts complete,
 schema-valid answers without the legacy 8,000-byte contribution footprint and raises provider
 packet ceilings to 400,000 UTF-8 bytes (200,000 for intake and proposals).
-Preflight and Start freeze separate `real_model_policy` and `advisory_policy`
-markers into the saved run and request contract. Legacy runs and accepted
-context-only runs keep their original behavior across restarts and future policy
-changes. Changing the setting between preflight and Start requires a fresh
-preflight.
+Preflight and Start freeze separate `real_model_policy`, `advisory_policy` and
+`final_role_policy` markers into the saved run. The final-role marker is
+`real-model-v0-final-role-failover-v1` and requires the context and advisory
+markers. Legacy runs and previously accepted context-only or context-and-advisory
+runs keep their saved behavior across restarts and future policy changes.
+Changing the setting between preflight and Start requires a fresh preflight.
 
 Outside intake, harmless questions and suggested changes are retained as
 unconfirmed advice, with contribution warnings and report next-evidence items.
@@ -122,12 +123,26 @@ invalid inner values and duplicate-field suggestions are retained as unconfirmed
 advice and omitted from confirmation, while valid siblings remain available.
 Advice never changes the brief. The public provider-output schema is unchanged.
 
+For synthesis and audit, a retryable failure sends the remaining call to a
+different declared, circuit-eligible vendor. Selection follows the frozen
+fallback order, excludes saved failed targets (including failures before paid
+authorization), and keeps the auditor different from the successful synthesizer.
+Selection makes no paid health requests. The replacement starts with its own
+frozen initial inference profile; it does not inherit the failed vendor's
+truncation adjustment. Unflagged runs retain the same-provider truncation ladder.
+Recovery still has at most two paid calls and three infrastructure claims per
+logical role, including earlier iterations, and respects any lower configured
+call cap. If no eligible replacement fits the remaining time and budget, the
+role stops with its existing limited outcome.
+
 This setting does not grant funding or enable public research. Provider context,
 output-token and response-size limits, 24 passages with at most 2,000 characters
 each, citation and objection validation, execution fences and spending caps still
-apply to substantive content. Final-role failover (Fix 11) and finish-reserve
-changes (Fix 12) remain later work in the audit order. Leave the variable unset
-for the legacy policy.
+apply to substantive content. Refusals and other terminal safety or context stops
+remain terminal. Final-role failover does not make intake optional: an outage
+starting at intake can still prevent proposals and a recommendation. Intake
+continuation belongs to the Council redesign; finish-reserve changes remain
+separate work (Fix 12). Leave the variable unset for the legacy policy.
 
 ## Plans and remaining acceptance
 

@@ -131,7 +131,8 @@ def _profiled_usage_is_consistent(provider: str, raw: dict, usage: dict) -> bool
     return not visible or reasoning_tokens < output_tokens
 
 
-def request_contract_hash(*, inference: bool = False, real_model: bool = False, advisory: bool = False):
+def request_contract_hash(*, inference: bool = False, real_model: bool = False, advisory: bool = False,
+                          final_roles: bool = False):
     """Bind application-owned prompt, shape and correction semantics at Start."""
     packet_fields = set(ProviderRequest.__dataclass_fields__) - {"deadline_monotonic", "send_window_open"}
     if not advisory:
@@ -158,6 +159,12 @@ def request_contract_hash(*, inference: bool = False, real_model: bool = False, 
         if not real_model:
             raise ValueError("Advisory policy requires its context policy")
         contract["advisory_policy"] = advisory_policy_descriptor()
+    if final_roles:
+        from .final_roles import final_role_policy_descriptor
+
+        if not advisory:
+            raise ValueError("Final-role policy requires its advisory policy")
+        contract["final_role_policy"] = final_role_policy_descriptor()
     if inference:
         contract["inference_policy"] = inference_policy_descriptor()
     if real_model:

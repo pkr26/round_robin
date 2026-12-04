@@ -38,6 +38,7 @@ def run_configuration(settings, mode: str) -> dict:
     from round_robin.providers.http import request_contract_hash
     from round_robin.providers.advisory import ADVISORY_POLICY
     from round_robin.providers.context import REAL_MODEL_POLICY
+    from round_robin.providers.final_roles import FINAL_ROLE_POLICY
     from round_robin.providers.inference import INFERENCE_POLICY, inference_enabled, minimum_finish_seconds, supports_inference
     if configuration["mode"] == "live" and configuration["funded"] and supports_inference(configuration):
         configuration["inference_policy"] = INFERENCE_POLICY
@@ -49,8 +50,10 @@ def run_configuration(settings, mode: str) -> dict:
     if real_model:
         configuration["real_model_policy"] = REAL_MODEL_POLICY
         configuration["advisory_policy"] = ADVISORY_POLICY
+        configuration["final_role_policy"] = FINAL_ROLE_POLICY
     configuration["request_contract_hash"] = request_contract_hash(
         inference=inference_enabled(configuration), real_model=real_model, advisory=real_model,
+        final_roles=real_model,
     )
     from round_robin.orchestration.protocol import policy_descriptor
     configuration["discussion_policy"] = policy_descriptor()

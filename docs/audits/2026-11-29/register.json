@@ -127,8 +127,9 @@
       "severity": "high",
       "class": "a2",
       "fix_order": 11,
-      "verification": "expected-failure",
-      "source_probe": "probes/audit/verify/real-llm-robustness-5/probe_moderator_spoof.py",
+      "verification": "passing",
+      "resolution_scope": "Ordered Fix 11 is temporary opt-in synthesis/audit failover under the frozen final_role_policy marker real-model-v0-final-role-failover-v1, with context and advisory markers required. Its executable check retains the unflagged same-provider outage control and requires two distinct synthesis providers, a recommendation, an independently successful audit and unchanged logical call/claim caps. Intake outages remain terminal; intake continuation belongs to the Council redesign and finish-reserve changes remain Fix 12. The original finding title and archived probe outputs describe historical behavior, not a fresh provider run.",
+      "source_probe": "probes/audit/verify/real-llm-robustness-5/probe_moderator_spof.py",
       "test": "backend/tests/test_audit_provider_behavior.py::test_real_llm_robustness_5"
     },
     {
