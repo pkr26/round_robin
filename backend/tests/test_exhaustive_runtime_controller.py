@@ -140,8 +140,8 @@ def test_finalization_does_not_resurrect_deleted_or_already_published_runs(facto
     other=seed(factory,suffix='second')
     with factory.begin() as session:
         run=lock_work_run(session,other)
-        def freeze(*a):raise BudgetDenied('other_invariant_failure')
-        monkeypatch.setattr(controller,'freeze_active',freeze)
+        def freeze(*args, **kwargs):raise BudgetDenied('other_invariant_failure')
+        monkeypatch.setattr(controller,'freeze_active_for_finalization',freeze)
         with pytest.raises(BudgetDenied,match='other_invariant'):controller.finalize_run(session,run)
 
 

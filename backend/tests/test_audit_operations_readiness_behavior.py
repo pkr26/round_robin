@@ -174,10 +174,17 @@ def test_operations_recovery_4(client, application):
 
 @pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="operations-recovery-5")
 def test_operations_recovery_5(client, application, monkeypatch):
+    import os
+    from pathlib import Path
+    from round_robin.reports.storage import ArtifactStore
+
     waiting = threading.Event()
     release = threading.Event()
     health_requested = threading.Event()
     blocking_loop = []
+    failed_creates = []
+    store = ArtifactStore(application.state.settings.artifact_directory)
+    original_open = os.open
     assert client.get("/health").status_code == 200
 
     def wait_for_storage(*args, **kwargs):
@@ -190,19 +197,28 @@ def test_operations_recovery_5(client, application, monkeypatch):
         waiting.set()
         assert release.wait(timeout=10), "Test did not release the simulated durability lock"
 
-    def storage_read_error():
-        raise OSError(errno.EIO, "synthetic I/O error")
+    def failed_private_create(path, flags, *args, **kwargs):
+        path = Path(path)
+        if path.parent == store.directory and path.name.startswith("export_") and path.name.endswith(".pending") and flags & os.O_CREAT:
+            failed_creates.append(path.name)
+            raise OSError(errno.EIO, "synthetic private storage write error")
+        return original_open(path, flags, *args, **kwargs)
+
+    def storage_write_error():
+        store.put(b"Synthetic immutable artifact for durability lock contention")
 
     def health():
         health_requested.set()
         return client.get("/health")
 
     monkeypatch.setattr(durability, "mark_failure", wait_for_storage)
-    application.add_api_route("/audit-io-error", storage_read_error, methods=["GET"])
+    monkeypatch.setattr(os, "open", failed_private_create)
+    application.add_api_route("/audit-io-error", storage_write_error, methods=["GET"])
     with ThreadPoolExecutor(max_workers=2) as executor:
         failing = executor.submit(client.get, "/audit-io-error")
         try:
             assert waiting.wait(timeout=5), "Storage failure never reached the durability marker"
+            assert len(failed_creates) == 1
             concurrent = executor.submit(health)
             assert health_requested.wait(timeout=5)
             try:

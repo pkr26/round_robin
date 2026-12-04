@@ -122,7 +122,7 @@ The service constructs allowlisted templates from approved term IDs, allows at m
 
 While a receipt remains nonfinal, exposure retains the greater of its reserved bound and the highest observed amount. A later lower unknown receipt cannot release that exposure. Only a valid final settlement or definitive proof that the request was not sent can lower it. An expired lease can free a concurrency slot while its uncertain monetary liability stays counted.
 
-If a dispatch pause or a temporary configuration/storage denial arrives during a text request, its verified receipt still records usage. Ineligible content is discarded and the current authorized step is failed with its lease cleared; it is not automatically sent again. Reconciliation can also settle an older stranded step when its completed discarded receipt matches the current authorization. Receipts without saved round and iteration identity can be recovered immediately only for the initial round and iteration; other uncertain authorizations remain protected until their existing deadline. Missing or inconsistent receipt identity never authorizes a replacement send. Active deadlines are enforced before lease recovery, so an ambiguous step cannot hold the deployment's admission slot indefinitely; unresolved charges remain counted.
+If a dispatch pause or a temporary configuration or storage denial arrives during a text request, its verified receipt still records usage. The [storage recovery rules](#storage-or-backup-failure) explain when a response can still be saved during a durability pause. If an independent authority check denies the content, the worker discards it, fails the current authorized step and clears its lease. That step is never automatically sent again. Reconciliation can also settle an older stranded step when its completed discarded receipt matches the current authorization. Receipts without saved round and iteration identity can be recovered immediately only for the initial round and iteration. Other uncertain authorizations remain protected until their existing deadline. Missing or inconsistent receipt identity never authorizes a replacement send. Active deadlines are enforced before lease recovery, so an ambiguous step cannot hold the deployment's admission slot indefinitely. Unresolved charges remain counted.
 
 Set `RR_OPERATION_ID` from the protected usage inspector and `RR_CONSERVATIVE_USD` from a documented conservative bound:
 
@@ -149,9 +149,13 @@ The apply command reapplies the independent manifest and runs bounded retention 
 
 ## Storage or backup failure
 
-A filesystem write failure or failed backup records a persistent durability
+An `ENOSPC`, `EDQUOT`, `EIO`, `EROFS`, `EACCES` or `EPERM` at a protected
+artifact/deletion write or durability-proof boundary records a persistent durability
 gate: `/ready` returns 503, new application writes and dispatch stop, and spending
-is locked. Existing readable reports remain available, and Stop may still
+is locked. Descriptor exhaustion (`EMFILE`/`ENFILE`), rendering errors and
+read-only or unrelated route errors fail only the affected operation. A failed
+backup retains its existing gate and replacement-backup requirement.
+Existing readable reports remain available, and Stop may still
 commit its cancellation fence when the database is healthy. An export with failed
 storage never becomes ready. Alerts contain fixed failure codes rather than
 private file paths or report content. Before attempting the database gate, the
@@ -165,6 +169,29 @@ Never remove marker files manually. If both the database and independent control
 storage cannot persist the failure, external operator quarantine is required:
 stop dispatch/workers and close writes until both stores are checked. Software
 cannot promise persistence when every available persistence store has failed.
+
+Running meetings pause instead of failing because of this gate. Their active
+clock stops at the first recorded outage; repeated failures do not reset it.
+Owner reads and Stop use that same cutoff even before the reconciler observes
+an independent marker. The gate blocks new paid authorizations. A request whose
+authorization committed ahead of the failure in the durability lock order may
+still be sent once. Still-valid paid core meeting responses are saved once
+when the database is healthy. When a response
+arrives before the outage timestamp is available, the worker uses its receipt
+persistence window to await the cutoff. An earlier failure can still be pending
+when a later outage timestamp is visible. In that case, deadline finalization
+and response retention wait for the earlier timestamp to resolve. The original
+executor lease, the configuration expiry recorded at authorization, queue
+tickets and cancellation or restoration fences still apply. If the cutoff
+remains unavailable when the persistence window closes, the worker settles
+usage and withholds the response content. A deadline reached before the outage
+is still final.
+
+This core meeting guarantee does not change the optional visual workspace's
+receipt policy. An image response arriving under the gate retains its usage and
+request identifier, but its image output is fenced; clearing the gate does not
+retry that paid submission. The visual subsystem remains subject to its planned
+quarantine and removal.
 
 Restore capacity, inspect the underlying storage and preserve the original
 history. Then run the operator probe, which requires at least 64 MiB free, fsyncs
@@ -181,12 +208,20 @@ the fault, clear only the durability gate explicitly:
 uv run python -m round_robin.ops storage-check --clear
 ```
 
-The command removes markers only after the database clear commits; a marker from
-a failed backup still requires a newer verified backup even if its original
-database write failed. This does not unlock spending, clear restoration quarantine, end a drain or
-remove a dispatch lock that existed before the storage failure. Inspect those
-controls separately. A corrupt retained artifact prevents clearing the gate;
+The command keeps a committed database gate closed while it proves storage and
+durably removes markers, then confirms the database clear. Readers also treat an
+unfinished recovery interval as closed; a failed proof or unconfirmed clear
+restores the known gate and original checkpoints. A marker from a failed backup
+still requires a newer verified backup even if its original database write failed.
+This does not unlock spending, clear restoration quarantine, end a drain or remove
+a dispatch lock that existed before the storage failure. Inspect those controls
+separately. A corrupt retained artifact prevents clearing the gate;
 recover it or explicitly apply the relevant deletion/retention policy first.
+After those controls and applicable deployment/owner funding locks are cleared,
+reconciliation resumes the same meetings and remaining allowances. Storage clear
+alone does not resume a live meeting's active clock while spending is locked.
+Initial and resumption queue tickets keep their original 30-minute wall-clock
+expiry; an outage does not renew expired authorization.
 
 ## Backup and synthetic restoration
 

@@ -89,6 +89,73 @@ def test_run_expires_at_exact_boundary(config, monkeypatch):
     assert str(failure.value) == "frozen_configuration_expired"
 
 
+@pytest.mark.parametrize("remaining_microseconds", [1, 0], ids=["just-before", "at-expiry"])
+@pytest.mark.parametrize("file_available", [True, False], ids=["readable", "unavailable"])
+def test_run_expiry_is_checked_after_operator_read(config, monkeypatch, remaining_microseconds, file_available):
+    _, _, settings, run = config
+    expiry = datetime.fromisoformat(run.configuration["expires_at"])
+    now = expiry - timedelta(seconds=1)
+    read = configuration_module.read_operator_configuration
+    receipt = {} if file_available else {
+        "paused_configuration_hash": run.configuration["operator_configuration_hash"],
+        "authorized_configuration_expires_at": expiry.isoformat(),
+    }
+
+    def read_configuration(path):
+        nonlocal now
+        now = expiry - timedelta(microseconds=remaining_microseconds)
+        if not file_available:
+            raise OSError("synthetic configuration read failure")
+        return read(path)
+
+    monkeypatch.setattr(configuration_module, "utcnow", lambda: now)
+    monkeypatch.setattr(configuration_module, "read_operator_configuration", read_configuration)
+    if remaining_microseconds:
+        verify_frozen_configuration(run, operator_settings=settings, **receipt)
+    else:
+        with pytest.raises(BudgetDenied) as failure:
+            verify_frozen_configuration(run, operator_settings=settings, **receipt)
+        assert str(failure.value) == "frozen_configuration_expired"
+
+
+def test_live_configuration_returns_the_earlier_verified_expiry(config, monkeypatch):
+    _, _, settings, run = config
+    operator_expiry = datetime.fromisoformat(run.configuration["expires_at"])
+    run.configuration["expires_at"] = (operator_expiry + timedelta(minutes=1)).isoformat()
+    monkeypatch.setattr(configuration_module, "utcnow", lambda: operator_expiry - timedelta(seconds=1))
+    assert verify_frozen_configuration(run, operator_settings=settings) == operator_expiry
+
+
+def test_unavailable_configuration_requires_an_acknowledged_expiry(config):
+    path, _, settings, run = config
+    path.unlink()
+    with pytest.raises(BudgetDenied, match="^frozen_configuration_unavailable$"):
+        verify_frozen_configuration(
+            run, operator_settings=settings, paused_configuration_hash=run.configuration["operator_configuration_hash"],
+        )
+
+
+@pytest.mark.parametrize("remaining_microseconds", [1, 0, -1], ids=["before", "at", "after"])
+def test_unavailable_configuration_uses_its_acknowledged_expiry(config, monkeypatch, remaining_microseconds):
+    path, _, settings, run = config
+    authorized_expiry = datetime.fromisoformat(run.configuration["expires_at"])
+    run.configuration["expires_at"] = (authorized_expiry + timedelta(minutes=1)).isoformat()
+    path.unlink()
+    monkeypatch.setattr(
+        configuration_module, "utcnow", lambda: authorized_expiry - timedelta(microseconds=remaining_microseconds),
+    )
+    kwargs = {
+        "operator_settings": settings,
+        "paused_configuration_hash": run.configuration["operator_configuration_hash"],
+        "authorized_configuration_expires_at": authorized_expiry.isoformat(),
+    }
+    if remaining_microseconds > 0:
+        assert verify_frozen_configuration(run, **kwargs) == authorized_expiry
+    else:
+        with pytest.raises(BudgetDenied, match="^frozen_configuration_expired$"):
+            verify_frozen_configuration(run, **kwargs)
+
+
 def test_operator_expiry_independently_checked_at_boundary(config, monkeypatch):
     _, _, settings, run = config
     expiry = datetime.fromisoformat(run.configuration["expires_at"])

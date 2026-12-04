@@ -15,6 +15,8 @@ from round_robin.configuration import Settings
 from round_robin.database.models import Attempt, BudgetOperation, Event, Meeting, Outbox, Owner, PreflightRecord, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import lock_policies
 from round_robin.dispatcher.service import reconcile_once
+from round_robin.operations.durability import mark_failure, storage_check
+from round_robin.ops import set_policy_flag
 from round_robin.orchestration.admission import lock_work_run
 from round_robin.orchestration.controller import advance_run
 from round_robin.providers.base import ProviderFailure
@@ -22,9 +24,12 @@ from round_robin.providers.simulated import SimulatedProvider
 from round_robin.worker.tasks import execute_step
 
 
-def legacy_receipt(factory, monkeypatch, outcome="success"):
-    """Reconstruct the historical step left behind by a real completed receipt."""
-    monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
+def legacy_receipt(factory, monkeypatch, outcome="success", *, storage_directory=None):
+    """Reconstruct a historical receipt or exercise retention during storage recovery."""
+    if storage_directory is not None:
+        factory.configure(info={"artifact_directory": storage_directory / "artifacts",
+                                "durability_control_directory": storage_directory / "control"})
+    monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _, **_kwargs: None)
     configuration = run_configuration(Settings(provider_config_file=None), "simulated")
     configuration.update(mode="live", funded=True)
     run_id = seed(factory, config=configuration)
@@ -45,8 +50,13 @@ def legacy_receipt(factory, monkeypatch, outcome="success"):
             with factory.begin() as session:
                 step = session.get(Step, step_id)
                 authorization["lease"] = step.lease_owner
-                deployment, _ = lock_policies(session, "owner_test")
-                deployment.metadata_json = {**deployment.metadata_json, "dispatch_locked": True}
+                if storage_directory is None:
+                    deployment, _ = lock_policies(session, "owner_test")
+                    deployment.metadata_json = {**deployment.metadata_json, "dispatch_locked": True}
+            if storage_directory is not None:
+                assert mark_failure(factory, "artifact_storage_failed",
+                                    artifact_directory=storage_directory / "artifacts",
+                                    control_directory=storage_directory / "control")
             if outcome == "reported_failure":
                 raise ProviderFailure("provider_rejected_request", cost_usd=Decimal("0.04"))
             if outcome == "unknown":
@@ -62,7 +72,12 @@ def legacy_receipt(factory, monkeypatch, outcome="success"):
         run, step = session.get(Run, run_id), session.get(Step, step_id)
         attempt = session.scalars(select(Attempt).where(Attempt.step_id == step_id)).one()
         assert run.status == "running"
-        assert attempt.completed_at and attempt.response_json["content_discarded"] is True
+        assert attempt.completed_at
+        if storage_directory is not None:
+            assert step.status == "succeeded" and step.result_json == attempt.response_json
+            assert attempt.response_json["output"]["summary"]
+            return run_id, step_id, attempt.id, adapter
+        assert attempt.response_json["content_discarded"] is True
         step.status, step.error_code, step.result_json = "authorized", None, None
         step.lease_owner, step.lease_expires_at = authorization["lease"], utcnow() - timedelta(seconds=1)
         for work in session.scalars(select(Outbox).where(Outbox.step_id == step_id, Outbox.kind == "execute")):
@@ -182,3 +197,31 @@ def test_deadline_releases_admission_despite_ambiguous_expired_authorization(fac
     with factory() as session:
         assert session.get(Run, waiting).status == "completed"
         assert session.scalars(select(ReportVersion).where(ReportVersion.run_id == run_id)).one().content == frozen_report
+
+
+def test_valid_original_lease_durability_pause_keeps_paid_content_once(factory, monkeypatch, tmp_path):
+    run_id, step_id, attempt_id, adapter = legacy_receipt(factory, monkeypatch, storage_directory=tmp_path)
+    with factory() as session:
+        before = receipt_snapshot(session, attempt_id)
+        step = session.get(Step, step_id)
+        assert step.status == "succeeded" and step.calls == step.infrastructure_claims == 1
+        assert step.result_json["output"]["summary"]
+        assert session.get(Attempt, attempt_id).settled_usd == "0.04"
+        assert session.get(BudgetOperation, attempt_id).status == "settled"
+        assert session.get(BudgetOperation, attempt_id).reserved_usd == "0.12"
+        assert session.get(BudgetOperation, attempt_id).settled_usd == "0.04"
+        content = list(session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "content.committed")))
+        assert len(content) == 1 and content[0].payload["step_id"] == step_id
+        assert not list(session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type.in_(["step.failed", "step.retry_scheduled", "role.reassigned"]))))
+    assert execute_step(step_id, session_factory=factory, adapter_registry={"openai": adapter})["status"] == "settled"
+    assert adapter.calls == 1
+    cleared = storage_check(factory, tmp_path / "artifacts", clear=True, control_directory=tmp_path / "control")
+    assert cleared["durability_gate_cleared"] and not cleared["spending_unlocked"]
+    set_policy_flag(factory, name="spending_locked", value=False)
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, run_id))
+    with factory() as session:
+        assert session.get(Run, run_id).status == "running" and session.get(Run, run_id).stage == "proposals"
+        assert receipt_snapshot(session, attempt_id) == before
+        assert len(list(session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "content.committed")))) == 1
+        assert len(list(session.scalars(select(Attempt).where(Attempt.step_id == step_id)))) == 1

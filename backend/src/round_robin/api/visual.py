@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from uuid import UUID
 
+from round_robin.storage_failures import preserve_storage_failure
 from round_robin.database.models import Command, utcnow
 from round_robin.database.services import canonical_hash, lock_policies, new_id
 from round_robin.database.visual_models import DesignOperation, DesignReview, DesignSession, DesignVersion
@@ -192,7 +193,7 @@ async def upload_original(session_id: str, request: Request, x_command_id: UUID 
             if reservation and reservation.payload.get("status") == "reserved":
                 reservation.payload = {**reservation.payload, "status": "released"}
         raise
-    with session.begin():
+    with preserve_storage_failure() as remember, session.begin():
         # Establish a fresh authority snapshot after bytes/decode. An earlier
         # identity-map copy must not resurrect a concurrently deleted meeting.
         design = owned_design(session, session_id, owner, lock=True)
@@ -202,7 +203,8 @@ async def upload_original(session_id: str, request: Request, x_command_id: UUID 
             result = {**design_view(session, design), "upload_status": "failed"}
         else:
             try:
-                commit_version(session, design, raster, request.app.state.settings.artifact_directory / "visual", expected_fence=design.execution_fence, storage_reservation_id=reservation_id)
+                with remember():
+                    commit_version(session, design, raster, request.app.state.settings.artifact_directory / "visual", expected_fence=design.execution_fence, storage_reservation_id=reservation_id)
                 result = {**design_view(session, design), "upload_status": "ready"}
             except VisualLimit as error:
                 reservation.payload = {**reservation.payload, "status": "released"}
@@ -473,13 +475,13 @@ def native_diagram(session_id: str, body: NativeDiagramCommand, request: Request
             session.get(Command, (owner, str(body.command_id))).result = {**design_view(session, design), "render_status": "failed"}
         fail("native_render_failed", "Native output could not be rendered; no candidate is ready", 422)
     failure = None
-    with session.begin():
+    with preserve_storage_failure() as remember, session.begin():
         design = owned_design(session, session_id, owner, lock=True)
         try:
             # Roll back publication as one unit if the revision changed or any
             # native source cannot be saved. The original receipt must still
             # resolve and release its unused byte hold after a conflict.
-            with session.begin_nested():
+            with session.begin_nested(), remember():
                 if design.revision != body.expected_revision:
                     raise VisualLimit("Design changed during rendering; no stale output may publish")
                 latest = session.scalar(select(DesignVersion).where(DesignVersion.session_id == design.id).order_by(DesignVersion.version.desc()).limit(1))
@@ -489,7 +491,8 @@ def native_diagram(session_id: str, body: NativeDiagramCommand, request: Request
                 save_native_sources(session, design, version, rendered, root)
         except VisualLimit as error:
             failure = str(error)
-            remove_unreferenced_assets(session, design, request.app.state.settings.artifact_directory)
+            with remember():
+                remove_unreferenced_assets(session, design, request.app.state.settings.artifact_directory)
             reservation = session.get(DesignOperation, reservation_id, populate_existing=True)
             reservation.payload = {**reservation.payload, "status": "released"}
         result = {**design_view(session, design), "render_status": "failed" if failure else "ready"}
@@ -580,13 +583,13 @@ def native_interface(session_id: str, body: NativeInterfaceCommand, request: Req
             session.get(Command, (owner, str(body.command_id))).result = {**design_view(session, design), "render_status": "failed"}
         fail("native_render_failed", "The isolated renderer is unavailable or the declared checks could not finish; no candidate is ready", 422)
     failure = None
-    with session.begin():
+    with preserve_storage_failure() as remember, session.begin():
         design = owned_design(session, session_id, owner, lock=True)
         try:
             # Roll back publication as one unit if the revision changed or any
             # native source cannot be saved. The original receipt must still
             # resolve and release its unused byte hold after a conflict.
-            with session.begin_nested():
+            with session.begin_nested(), remember():
                 if design.revision != body.expected_revision:
                     raise VisualLimit("Design changed during rendering; no stale output may publish")
                 latest = session.scalar(select(DesignVersion).where(DesignVersion.session_id == design.id).order_by(DesignVersion.version.desc()).limit(1))
@@ -597,7 +600,8 @@ def native_interface(session_id: str, body: NativeInterfaceCommand, request: Req
                 version.provenance = {**version.provenance, "interaction_plan": [action.model_dump(mode="json", exclude_none=True) for action in body.actions]}
         except VisualLimit as error:
             failure = str(error)
-            remove_unreferenced_assets(session, design, request.app.state.settings.artifact_directory)
+            with remember():
+                remove_unreferenced_assets(session, design, request.app.state.settings.artifact_directory)
             reservation = session.get(DesignOperation, reservation_id, populate_existing=True)
             reservation.payload = {**reservation.payload, "status": "released"}
         result = {**design_view(session, design), "render_status": "failed" if failure else "ready"}

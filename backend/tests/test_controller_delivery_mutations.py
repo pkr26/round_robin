@@ -85,7 +85,7 @@ def test_optional_cutoff_preserves_configured_finish_tail_and_capacity(factory, 
         else:
             configuration["finish_policy"] = {**configuration["finish_policy"], "reserved_active_seconds": tail}
         run.configuration = configuration
-        monkeypatch.setattr("round_robin.orchestration.controller.remaining_active", lambda _: remaining)
+        monkeypatch.setattr("round_robin.orchestration.controller.remaining_active", lambda _, now=None: remaining)
         monkeypatch.setattr("round_robin.orchestration.controller.capacity_delay_seconds", lambda _: delay)
 
         advance_run(session, run)
@@ -136,7 +136,9 @@ def test_new_iteration_is_not_blocked_by_prior_closed_barrier(factory):
 
 def test_confirmation_quota_ignores_other_owners_and_nonwaiting_runs(factory, monkeypatch):
     run_id = seed(factory)
-    now = datetime(2026, 11, 17, 12, tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr("round_robin.orchestration.admission.utcnow", lambda: now)
+    monkeypatch.setattr("round_robin.orchestration.budget.utcnow", lambda: now)
     monkeypatch.setattr("round_robin.orchestration.controller.utcnow", lambda: now)
     with factory.begin() as session:
         session.add(Owner(id="other_owner"))

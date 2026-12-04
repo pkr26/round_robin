@@ -1,5 +1,6 @@
 """One upstream call per task, with immutable authorization committed first."""
 
+from contextlib import ExitStack
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 import hashlib
@@ -13,9 +14,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from round_robin.database.models import Attempt, BudgetOperation, DeletionRecord, EvidenceRecord, Meeting, Outbox, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue, new_id
 from round_robin.database.session import SessionLocal
+from round_robin.operations.durability import guard_authorization_commit
 from round_robin.orchestration.saved_state import SavedStateUnreadable, read_saved_step, read_saved_steps
-from round_robin.orchestration.admission import capacity_delay_seconds, check_eligible, lock_work_run, provider_capacity_available
-from round_robin.orchestration.budget import BudgetDenied, active_elapsed, amount, authorize_operation, aware, reconcile_operation, remaining_active
+from round_robin.orchestration.admission import ReceiptCutoffPending, capacity_delay_seconds, check_eligible, lock_work_run, provider_capacity_available
+from round_robin.orchestration.budget import PAUSE_REASONS, BudgetDenied, active_elapsed, amount, authorize_operation, aware, reconcile_operation, remaining_active
 from round_robin.orchestration.controller import advance_run, finalize_run, guard_run_progress, intake_evidence_view, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
 from round_robin.orchestration.policies import plan_recovery
@@ -123,7 +125,10 @@ def _settle_failure(session, run, step, failure, *, progress=None):
     step.error_code = failure.code
     synthesizer = session.scalar(select(Step.provider).where(Step.run_id == run.id, Step.stage == "synthesis", Step.status == "succeeded").order_by(Step.stage_iteration.desc()).limit(1))
     logical_steps = read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.stage == step.stage, Step.round == step.round, Step.role_slot_id == step.role_slot_id))
-    recovery = plan_recovery(run, step, failure, synthesizer=synthesizer, logical_calls=sum(prior.calls for prior in logical_steps), logical_claims=sum(prior.infrastructure_claims for prior in logical_steps), capacity_delay_seconds=capacity_delay_seconds(session))
+    recovery = plan_recovery(run, step, failure, synthesizer=synthesizer,
+        logical_calls=sum(prior.calls for prior in logical_steps),
+        logical_claims=sum(prior.infrastructure_claims for prior in logical_steps),
+        capacity_delay_seconds=capacity_delay_seconds(session))
     step.lease_owner, step.lease_expires_at = None, None
     if recovery.retry:
         step.status = "pending"
@@ -160,7 +165,7 @@ class _StepIdentityChanged(Exception):
 def _heartbeat(step_id, token, session_factory, stop):
     while not stop.wait(10):
         try:
-            with session_factory() as session, session.begin():
+            with session_factory() as session, ExitStack() as commit_guard, session.begin():
                 snapshot = read_saved_step(session, select(Step).where(Step.id == step_id))
                 if not snapshot:
                     return
@@ -171,9 +176,28 @@ def _heartbeat(step_id, token, session_factory, stop):
                 if not step or step.lease_owner != token or step.status != "authorized" or run.status != "running":
                     return
                 check_eligible(session, run)
+                commit_guard.enter_context(guard_authorization_commit(session))
                 step.lease_expires_at = utcnow() + timedelta(seconds=150)
         except (SQLAlchemyError, BudgetDenied, SavedStateUnreadable):
             # Failure to prove authority must not extend a lease.
+            return
+
+
+def _wait_for_receipt_cutoff(session_info, deadline):
+    """Observe marker publication or writer release outside the receipt transaction."""
+    from round_robin.configuration import settings
+    from round_robin.operations.durability import control_path, marker_cutoff_snapshot
+
+    directory = control_path(session_info.get("artifact_directory", settings.artifact_directory),
+                             session_info.get("durability_control_directory"))
+    while time.monotonic() < deadline:
+        try:
+            _, _, cutoff_pending = marker_cutoff_snapshot(directory, database_gate=True)
+        except (ValueError, OSError, TypeError, KeyError):
+            return
+        # A durable marker can still be ahead of the previous wall sample.
+        time.sleep(max(0, min(0.25, deadline - time.monotonic())))
+        if not cutoff_pending:
             return
 
 
@@ -193,11 +217,13 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
 def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_generation, progress):
     token, attempt_id = new_id("lease"), new_id("attempt")
     provider = request = None
+    work_run_id = None
     try:
-        with session_factory() as session, session.begin():
+        with session_factory() as session, ExitStack() as commit_guard, session.begin():
             snapshot = read_saved_step(session, select(Step).where(Step.id == step_id))
             if snapshot is None:
                 return {"status": "missing"}
+            work_run_id = snapshot.run_id
             run = lock_work_run(session, snapshot.run_id)
             if not run:
                 return {"status": "settled"}
@@ -214,7 +240,7 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
             if control.get("not_before") and aware(datetime.fromisoformat(control["not_before"])) > utcnow():
                 return {"status": "retry_wait", "not_before": control["not_before"]}
             try:
-                check_eligible(session, run)
+                configuration_expiry = check_eligible(session, run, require_resolved_cutoff=True)
                 if run.status != "running":
                     return {"status": "admission_wait"}
                 if step.generation != run.recovery_generation:
@@ -254,32 +280,64 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                 if authorized_request_digest is None:
                     raise BudgetDenied("invalid_saved_request")
                 authorized_configuration = {"execution_fence": run.execution_fence, "model": provider.model, "mode": run.configuration.get("mode", "simulated"), "pricing_version": run.configuration.get("pricing", {}).get(step.provider, {}).get("version"), "round": step.round, "stage_iteration": step.stage_iteration}
+                if configuration_expiry is not None:
+                    authorized_configuration.update(
+                        operator_configuration_hash=run.configuration["operator_configuration_hash"],
+                        operator_configuration_expires_at=configuration_expiry.isoformat(),
+                    )
                 authorized_configuration_digest = _saved_packet_digest(authorized_configuration)
                 if authorized_configuration_digest is None:
                     raise BudgetDenied("invalid_saved_request")
                 session.add(Attempt(id=attempt_id, run_id=run.id, step_id=step.id, provider=step.provider, status="authorized", authorization_epoch=run.deployment_epoch, recovery_generation=run.recovery_generation, lease_owner=token, reserved_usd=str(bound), usage_certainty="reserved", request_json=authorized_request, configuration=authorized_configuration))
                 authorization_identity = (run.id, run.owner_id, step.id, step.provider, str(bound), run.execution_fence, run.deployment_epoch, run.recovery_generation, token, step.stage_iteration, step.round)
                 append_event(session, run, "attempt.authorized", {"attempt_id": attempt_id, "step_id": step.id, "provider": step.provider, "reserved_usd": str(bound), "calls_used": step.calls})
+                commit_guard.enter_context(guard_authorization_commit(session))
             except ProviderFailure as failure:
-                _settle_failure(session, run, step, failure, progress=progress)
+                with guard_authorization_commit(session):
+                    _settle_failure(session, run, step, failure, progress=progress)
+                # Recovery planning also reads the active clock. A newly
+                # pending cutoff can invalidate the plan before it commits.
+                commit_guard.enter_context(guard_authorization_commit(session))
                 return {"status": "provider_blocked", "code": failure.code}
             except BudgetDenied as exc:
+                code = str(exc)
                 if run.status == "cancel_requested":
                     _queue_progress(session, run, kind="finalize", progress=progress)
                     return {"status": "cancelled"}
-                if str(exc) == "dispatch_paused":
-                    return {"status": "dispatch_paused"}
-                if step.stage == "proposal" and str(exc) in {"finish_call_reserve", "finish_time_reserve", "run_budget_exhausted"}:
-                    step.status, step.error_code = "skipped", str(exc)
+                if code in PAUSE_REASONS:
+                    # Roll back the entire unsent preparation, including a
+                    # partial claim or finishing-hold transfer. Capture the
+                    # pause separately only after that rollback is complete.
+                    raise
+                if code in {"active_deadline_exceeded", "finish_time_reserve"}:
+                    # Preparation may have crossed the time boundary while a
+                    # writer was defining the earlier outage cutoff.
+                    commit_guard.enter_context(guard_authorization_commit(session))
+                if step.stage == "proposal" and code in {"finish_call_reserve", "finish_time_reserve", "run_budget_exhausted"}:
+                    step.status, step.error_code = "skipped", code
                     step.lease_owner, step.lease_expires_at = None, None
-                    append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": str(exc)})
+                    append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": code})
                     _queue_progress(session, run, progress=progress)
-                    return {"status": "policy_skipped", "code": str(exc)}
-                step.status, step.error_code = "failed", str(exc)
+                    return {"status": "policy_skipped", "code": code}
+                step.status, step.error_code = "failed", code
                 step.lease_owner, step.lease_expires_at = None, None
-                _queue_progress(session, run, kind="finalize", reason=str(exc), progress=progress)
-                return {"status": "policy_blocked", "code": str(exc)}
+                _queue_progress(session, run, kind="finalize", reason=code, progress=progress)
+                return {"status": "policy_blocked", "code": code}
         # COMMIT has acknowledged immutable authorization before this boundary.
+    except BudgetDenied as error:
+        if str(error) not in PAUSE_REASONS:
+            raise
+        try:
+            with session_factory() as session, session.begin():
+                paused_run = lock_work_run(session, work_run_id)
+                if paused_run:
+                    from round_robin.orchestration.pauses import sync_durability_pause
+                    sync_durability_pause(session, paused_run)
+        except SQLAlchemyError:
+            # The independent marker still blocks dispatch. Recovery captures
+            # its original cutoff when database writes are available again.
+            pass
+        return {"status": "dispatch_paused"}
     except SavedStateUnreadable:
         return {"status": "saved_state_unavailable"}
     except SQLAlchemyError:
@@ -306,13 +364,14 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
         stop.set()
         if heartbeat_started:
             heartbeat.join(timeout=1)
-    started = time.monotonic()
-    for persistence_try in range(3):
+    persistence_deadline = time.monotonic() + 18
+    persistence_failures = 0
+    while True:
         # A failed transaction must not leak a rolled-back intention into a
         # later successful attempt that follows a different receipt path.
         progress.clear()
         try:
-            with session_factory() as session, session.begin():
+            with session_factory() as session, ExitStack() as receipt_commit, session.begin():
                 snapshot = session.get(Attempt, attempt_id)
                 if snapshot is None or snapshot.run_id != authorization_identity[0]:
                     return {"status": "persistence_unconfirmed", "attempt_id": attempt_id}
@@ -375,15 +434,34 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                         invalid_saved_state = False
                         denial_reason = None
                         try:
-                            check_eligible(session, run)
+                            observed_at = check_eligible(
+                                session, run, receipt_commit=receipt_commit, receipt_clock=utcnow,
+                                authorized_configuration_hash=authorized_configuration.get("operator_configuration_hash"),
+                                authorized_configuration_expires_at=authorized_configuration.get("operator_configuration_expires_at"),
+                            )
                         except BudgetDenied as error:
+                            if isinstance(error, ReceiptCutoffPending) and time.monotonic() < persistence_deadline:
+                                raise
                             denial_reason = str(error)
                             invalid_saved_state = denial_reason in {"invalid_frozen_inputs", "discussion_integrity_failed", "ledger_integrity_failed", "finish_money_reserve"}
                             policy_eligible = False
                         except AttributeError:
                             policy_eligible = False
+                        current_authorization = bool(
+                            run and meeting and meeting.owner_id == owner_id and not meeting.deleted_at
+                            and run.status == "running" and isinstance(run.configuration, dict)
+                            and step.status == "authorized" and step.lease_owner == lease == token
+                            and step.provider == saved_provider and step.stage == request.stage
+                            and step.role_slot_id == request.role_slot and step.round == saved_round
+                            and step.stage == ("proposal" if run.stage == "proposals" else run.stage)
+                            and step.stage_iteration == iteration == run.configuration.get("stage_iteration", 0)
+                            and step.generation == run.recovery_generation == generation
+                            and run.deployment_epoch == epoch and run.execution_fence == fence
+                        )
                         try:
-                            eligible = bool(policy_eligible and run and meeting and not meeting.deleted_at and run.status == "running" and step.lease_owner == token and step.stage_iteration == run.configuration.get("stage_iteration", 0) and step.generation == run.recovery_generation == attempt.recovery_generation and run.deployment_epoch == attempt.authorization_epoch and run.execution_fence == attempt.configuration["execution_fence"] and step.lease_expires_at and aware(step.lease_expires_at) > utcnow() and remaining_active(run) > 0)
+                            eligible = bool(policy_eligible and current_authorization
+                                and step.lease_expires_at and aware(step.lease_expires_at) > utcnow()
+                                and remaining_active(run, now=observed_at) > 0)
                         except BudgetDenied as error:
                             if str(error) != "clock_regression":
                                 raise
@@ -391,7 +469,7 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                         content_active = None
                         if eligible and result:
                             try:
-                                content_active = active_elapsed(run)
+                                content_active = active_elapsed(run, now=observed_at)
                             except BudgetDenied as error:
                                 if str(error) != "clock_regression":
                                     raise
@@ -414,17 +492,6 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                             # A receipt may finish while new dispatch is paused or
                             # briefly unverifiable. Settle only the original live
                             # authorization; a denied receipt never schedules a retry.
-                            current_authorization = bool(
-                                run and meeting and meeting.owner_id == owner_id and not meeting.deleted_at
-                                and run.status == "running" and isinstance(run.configuration, dict)
-                                and step.status == "authorized" and step.lease_owner == lease
-                                and step.provider == saved_provider and step.stage == request.stage
-                                and step.role_slot_id == request.role_slot and step.round == saved_round
-                                and step.stage == ("proposal" if run.stage == "proposals" else run.stage)
-                                and step.stage_iteration == iteration == run.configuration.get("stage_iteration", 0)
-                                and step.generation == run.recovery_generation == generation
-                                and run.deployment_epoch == epoch and run.execution_fence == fence
-                            )
                             if current_authorization:
                                 step.status, step.error_code = "failed", denial_reason or "late_result_fenced"
                                 step.lease_owner, step.lease_expires_at = None, None
@@ -460,6 +527,8 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                         else:
                             record_outcome(session, run, step.provider, failure)
                             attempt.response_json = {"error_code": failure.code}
+                            # A retry intention survives a durability pause.
+                            # Later execution must pass fresh authorization.
                             _settle_failure(session, run, step, failure, progress=progress)
                 except SavedStateUnreadable:
                     from round_robin.orchestration.controller import fence_unreadable_saved_state
@@ -471,11 +540,15 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
             return {"status": "persisted", "attempt_id": attempt_id}
         except _StepIdentityChanged:
             return {"status": "persistence_unconfirmed", "attempt_id": attempt_id}
+        except ReceiptCutoffPending:
+            # The receipt transaction has unwound, so the writer can acquire policy.
+            _wait_for_receipt_cutoff(session.info, persistence_deadline)
         except SQLAlchemyError:
-            if persistence_try == 2 or time.monotonic() - started >= 18:
+            persistence_failures += 1
+            remaining = persistence_deadline - time.monotonic()
+            if persistence_failures >= 3 or remaining <= 0:
                 return {"status": "persistence_unconfirmed", "attempt_id": attempt_id}
-            time.sleep(min(0.25 * (persistence_try + 1), max(0, 18 - (time.monotonic() - started))))
-    return {"status": "persistence_unconfirmed"}
+            time.sleep(min(0.25 * persistence_failures, remaining))
 
 
 @celery_app.task(name="round_robin.execute", acks_late=True)

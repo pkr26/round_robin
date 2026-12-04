@@ -21,6 +21,13 @@ class BudgetDenied(RoundRobinError, RuntimeError):
     pass
 
 
+class DurabilityCutoffPending(BudgetDenied):
+    """The authorization cannot yet establish an outage cutoff."""
+
+
+PAUSE_REASONS = frozenset({"dispatch_paused", "durability_compromised"})
+
+
 def _exact_money(function):
     """Isolate bounded ledger arithmetic from caller precision and traps."""
     @wraps(function)
@@ -157,11 +164,11 @@ def _policy_checks(session: Session, run: Run, extra: Decimal, *, now=None):
     from .protocol import verify_policy
     if not verify_policy(run.configuration):
         raise BudgetDenied("discussion_policy_incompatible")
-    from round_robin.operations.durability import marker_pending
-    if marker_pending(session=session):
+    from .pauses import sync_durability_pause
+    if sync_durability_pause(session, run, now=now):
         raise BudgetDenied("durability_compromised")
-    from .configuration import verify_frozen_configuration
-    verify_frozen_configuration(run)
+    from .configuration import verify_dispatch_configuration
+    verify_dispatch_configuration(session, run)
     deployment, owner = lock_policies(session, run.owner_id)
     if deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine"):
         raise BudgetDenied("dispatch_paused")

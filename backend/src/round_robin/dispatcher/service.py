@@ -17,6 +17,7 @@ from round_robin.orchestration.saved_state import read_saved_steps
 from round_robin.orchestration.admission import TERMINAL, attempt_occupies_capacity, lock_work_run
 from round_robin.orchestration.budget import BudgetDenied, aware, ledger_amount, reconcile_operation, release_unused_finish, remaining_active
 from round_robin.orchestration.controller import advance_run, guard_run_progress, finalize_cancelled_safely, finalize_run
+from round_robin.orchestration.pauses import PAUSE_KEY
 from round_robin.worker.app import celery_app
 
 
@@ -35,11 +36,11 @@ def dispatch_once(*, session_factory=SessionLocal, sender=None, limit=50):
     sender = sender or _send
     published = 0
     with session_factory() as session, session.begin():
-        from round_robin.operations.durability import marker_pending
-        if marker_pending(session=session):
-            return 0
         deployment = session.scalar(select(PolicyBucket).where(PolicyBucket.key == "deployment"))
         if deployment and (deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine")):
+            return 0
+        from round_robin.operations.durability import marker_pending
+        if marker_pending(session=session):
             return 0
         work = list(session.scalars(select(Outbox).where(Outbox.status == "pending", Outbox.kind.in_(["advance", "execute", "finalize", "research"]), Outbox.due_at <= utcnow()).order_by(Outbox.due_at, Outbox.id).limit(limit).with_for_update(skip_locked=True)))
         for item in work:
@@ -246,8 +247,13 @@ def reconcile_once(*, session_factory=SessionLocal):
                             finalize_run(session, run, reason="input_expired")
                             changed += 1
                         continue
+                    from round_robin.orchestration.pauses import sync_durability_pause_state
+                    pause = sync_durability_pause_state(session, run, now=now)
+                    if (pause.cutoff_pending and (pause.paused or run.first_admitted_at is not None)
+                            and not run.configuration.get("active_clock_invalid")):
+                        continue
                     try:
-                        expired = bool(run.first_admitted_at and remaining_active(run) <= 0)
+                        expired = bool(run.first_admitted_at and remaining_active(run, now=now) <= 0)
                     except BudgetDenied as failure:
                         if str(failure) != "clock_regression":
                             raise
@@ -258,6 +264,11 @@ def reconcile_once(*, session_factory=SessionLocal):
                         finalize_run(session, run, reason="active_deadline_exceeded")
                         changed += 1
                     else:
+                        if pause.paused:
+                            # A genuine pause stops active time, not an already
+                            # reached deadline. Executor leases stay bounded;
+                            # recovery handles them after the gate clears.
+                            continue
                         # A refused or ambiguous lease recovery cannot suspend
                         # the run's bounded active deadline indefinitely.
                         for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(["claimed", "authorized"]))):
@@ -304,6 +315,24 @@ def reconcile_once(*, session_factory=SessionLocal):
                 current_generation = run.configuration.get("step_dispatch", {}).get(item.step_id, {}).get("generation", 0)
                 if not step or step.status in {"authorized", "succeeded", "failed", "skipped"} or item.payload.get("dispatch_generation", 0) != current_generation:
                     item.status = "done"
+                    continue
+            elif item.kind == "research" and run.status == "running":
+                research_state = run.configuration.get("research_state")
+                if research_state == "running":
+                    # A lease can still return to pending before sending.
+                    continue
+                if research_state != "pending":
+                    item.status = "done"
+                    continue
+                if session.scalar(select(Outbox.id).where(
+                    Outbox.run_id == run.id, Outbox.kind == "research", Outbox.status == "pending",
+                ).limit(1)) is not None:
+                    # A recoverable delivery already exists.
+                    item.status = "done"
+                    continue
+                if PAUSE_KEY in run.configuration:
+                    # The run reconciler releases the saved pause when its
+                    # gates reopen. Keep the published intent during that hold.
                     continue
             elif run.status != "queued" and item.kind != "finalize":
                 item.status = "done"

@@ -278,7 +278,12 @@ def test_real_llm_robustness_9(factory):
 @pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="cost-latency-economics-7")
 def test_cost_latency_economics_7(factory, monkeypatch):
     clock_offset = [timedelta()]
-    monkeypatch.setattr("round_robin.orchestration.budget.utcnow", lambda: utcnow() + clock_offset[0])
+
+    def timed_now():
+        return utcnow() + clock_offset[0]
+
+    monkeypatch.setattr("round_robin.orchestration.budget.utcnow", timed_now)
+    monkeypatch.setattr("round_robin.orchestration.controller.utcnow", timed_now)
 
     def meeting(suffix, *, latency, preparation):
         clock_offset[0] = timedelta()

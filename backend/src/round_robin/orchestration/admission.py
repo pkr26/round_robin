@@ -13,6 +13,10 @@ _EXTERNAL_MODEL_KINDS = {"visual_generation", "visual_edit", "visual_vision"}
 EXTERNAL_EXECUTOR_LEASE_SECONDS = 720
 
 
+class ReceiptCutoffPending(BudgetDenied):
+    """An in-flight receipt awaits the durability writer's cutoff."""
+
+
 def lock_work_run(session, run_id):
     snapshot = session.get(Run, run_id)
     if not snapshot:
@@ -21,24 +25,99 @@ def lock_work_run(session, run_id):
     return locked_run(session, run_id)
 
 
-def check_eligible(session, run):
+def _dispatch_paused(policy, *, allow_durability_lock):
+    durability_lock = policy.get("durability_compromised") and policy.get("durability_prior_dispatch_locked") is False
+    return policy.get("restore_quarantine") or (
+        policy.get("dispatch_locked") and not (allow_durability_lock and durability_lock)
+    )
+
+
+def _check_receipt_cutoff(run, policy, pause):
+    if pause.cutoff_pending:
+        if _dispatch_paused(policy, allow_durability_lock=True):
+            raise BudgetDenied("dispatch_paused")
+        if run.configuration.get("active_clock_invalid"):
+            raise BudgetDenied("clock_regression")
+        raise ReceiptCutoffPending("durability_compromised")
+
+
+def check_eligible(
+    session, run, *, receipt_commit=None, receipt_clock=utcnow, authorized_configuration_hash=None,
+    authorized_configuration_expires_at=None, require_resolved_cutoff=False,
+):
+    """Return the receipt observation or the verified configuration expiry for new work."""
+    receipt = receipt_commit is not None
     checked_finish_hold(session, run, lock=True)
     validate_run_ledger(list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id))), simulated=run.configuration.get("mode", "simulated") == "simulated")
     from .protocol import verify_policy
     if not verify_policy(run.configuration):
         raise BudgetDenied("discussion_policy_incompatible")
-    from round_robin.operations.durability import marker_pending
-    if marker_pending(session=session):
+    from .pauses import sync_durability_pause_state
+    pause = sync_durability_pause_state(session, run)
+    deployment, _ = lock_policies(session, run.owner_id)
+    if pause.paused and not receipt:
         raise BudgetDenied("durability_compromised")
-    from .configuration import verify_frozen_briefs, verify_frozen_configuration, verify_saved_discussion
+    data = deployment.metadata_json
+    if receipt:
+        _check_receipt_cutoff(run, data, pause)
+    from .configuration import OperatorConfigurationReadFailed, verify_dispatch_configuration, verify_frozen_briefs, verify_frozen_configuration, verify_saved_discussion
     verify_frozen_briefs(run)
     verify_saved_discussion(session, run)
-    verify_frozen_configuration(run)
+    configuration_read_failure = None
+    configuration_expiry = None
+    if not receipt:
+        configuration_expiry = verify_dispatch_configuration(session, run)
+    else:
+        try:
+            if authorized_configuration_expires_at is not None:
+                configuration_expiry = verify_frozen_configuration(
+                    run, paused_configuration_hash=authorized_configuration_hash if pause.gate_observed else None,
+                    authorized_configuration_expires_at=authorized_configuration_expires_at,
+                )
+            else:
+                configuration_expiry = verify_frozen_configuration(run)
+        except OperatorConfigurationReadFailed as error:
+            if pause.gate_observed:
+                raise
+            configuration_read_failure = error
+    if receipt and not pause.gate_observed:
+        # The writer can publish its marker during the operator file read,
+        # while the receipt still holds the deployment policy lock.
+        pause = sync_durability_pause_state(session, run)
+        _check_receipt_cutoff(run, data, pause)
     meeting = session.get(Meeting, run.meeting_id)
     if not meeting or meeting.deleted_at:
         raise BudgetDenied("meeting_deleted")
-    deployment, _ = lock_policies(session, run.owner_id)
-    if deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine"):
+    observed_at = None
+    if receipt:
+        from round_robin.operations.durability import hold_marker_observation
+
+        # A clear gate stays clear through the receipt transaction. An
+        # exclusive writer may need our SQL policy lock, so use its visible
+        # anchor or let the caller release policy and wait for publication.
+        directory, contended = receipt_commit.enter_context(hold_marker_observation(session))
+        observed_at = receipt_clock()
+        pause = sync_durability_pause_state(session, run, now=observed_at)
+        _check_receipt_cutoff(run, data, pause)
+        if directory is None and not pause.gate_observed:
+            # A writer that released its lock between observations left no
+            # ordered receipt observation. Retry after the SQL transaction.
+            if contended:
+                raise ReceiptCutoffPending("durability_compromised")
+            raise BudgetDenied("durability_compromised")
+        if configuration_read_failure is not None:
+            # Only the ordered outage observation can justify checking the
+            # immutable authorization when the current file could not be read.
+            if (not pause.gate_observed or authorized_configuration_hash is None
+                    or authorized_configuration_expires_at is None):
+                raise configuration_read_failure
+            configuration_expiry = verify_frozen_configuration(
+                run, paused_configuration_hash=authorized_configuration_hash,
+                authorized_configuration_expires_at=authorized_configuration_expires_at,
+            )
+        if configuration_expiry is not None and configuration_expiry <= aware(observed_at):
+            raise BudgetDenied("frozen_configuration_expired")
+    if _dispatch_paused(data, allow_durability_lock=receipt and pause.gate_observed):
         raise BudgetDenied("dispatch_paused")
     if deployment.metadata_json.get("deployment_epoch", run.deployment_epoch) != run.deployment_epoch:
         raise BudgetDenied("execution_epoch_changed")
@@ -46,8 +125,13 @@ def check_eligible(session, run):
         raise BudgetDenied("schema_incompatible")
     if run.status in TERMINAL or run.status == "cancel_requested":
         raise BudgetDenied("run_terminal")
-    if run.first_admitted_at and remaining_active(run) <= 25:
+    if require_resolved_cutoff and pause.cutoff_pending and not run.configuration.get("active_clock_invalid"):
+        raise BudgetDenied("durability_compromised")
+    # A paused receipt keeps its hard deadline, including when storage is
+    # clear and funding is pending. New dispatch retains its time reserve.
+    if run.first_admitted_at and remaining_active(run, now=observed_at) <= (0 if receipt and pause.paused else 25):
         raise BudgetDenied("active_deadline_exceeded")
+    return observed_at if receipt else configuration_expiry
 
 
 def ensure_queue_capacity(session, owner_id, *, owner_limit=3, run_id=None):

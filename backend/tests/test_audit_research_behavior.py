@@ -91,7 +91,7 @@ def researching(factory, monkeypatch):
     return factory, identity
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="research-retrieval-2")
+@pytest.mark.audit_case("research-retrieval-2")
 def test_research_retrieval_2(researching):
     factory, identity = researching
     first = []

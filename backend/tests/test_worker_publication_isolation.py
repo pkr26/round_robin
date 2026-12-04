@@ -279,11 +279,11 @@ def test_rolled_back_receipt_does_not_execute_stale_finalization(factory, monkey
             sent.append(True)
             return result
 
-    def one_unreliable_clock(run):
+    def one_unreliable_clock(run, now=None):
         if sent and not clock_failure:
             clock_failure.append(True)
             raise BudgetDenied("clock_regression")
-        return original_elapsed(run)
+        return original_elapsed(run, now=now)
 
     def rollback_first_receipt(_connection, _cursor, statement, _parameters, _context, _executemany):
         if sent and not write_failure and statement.startswith("UPDATE attempts") and "response_json" in statement:

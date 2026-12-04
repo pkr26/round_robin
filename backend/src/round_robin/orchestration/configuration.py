@@ -12,6 +12,25 @@ from round_robin.schemas.briefs import DraftBrief
 from .budget import BudgetDenied, aware
 
 
+class OperatorConfigurationReadFailed(BudgetDenied):
+    """The operator configuration file could not be read."""
+
+
+def verify_dispatch_configuration(session, run):
+    """Verify new work without making a racing storage pause terminal."""
+    try:
+        return verify_frozen_configuration(run)
+    except OperatorConfigurationReadFailed:
+        from .pauses import sync_durability_pause_state
+
+        # The operator file read may overlap a writer that records its
+        # independent marker before obtaining the deployment policy lock.
+        pause = sync_durability_pause_state(session, run)
+        if pause.paused or (pause.cutoff_pending and not run.configuration.get("active_clock_invalid")):
+            raise BudgetDenied("durability_compromised") from None
+        raise
+
+
 def verify_frozen_briefs(run):
     """Reject corrupt saved inputs before authorizing another provider call."""
     try:
@@ -32,7 +51,10 @@ def verify_saved_discussion(session, run):
         raise BudgetDenied("discussion_integrity_failed") from None
 
 
-def verify_frozen_configuration(run, *, operator_settings=None):
+def verify_frozen_configuration(
+    run, *, operator_settings=None, paused_configuration_hash=None, authorized_configuration_expires_at=None,
+) -> datetime | None:
+    """Verify the frozen configuration and return its earliest live text expiry."""
     if run.configuration.get("visual_configuration") is True:
         from round_robin.providers.images import ImageFundingLocked, verify_image_configuration
         try:
@@ -47,16 +69,38 @@ def verify_frozen_configuration(run, *, operator_settings=None):
         raise BudgetDenied("operator_funding_disabled")
     try:
         expiry = aware(datetime.fromisoformat(run.configuration["expires_at"]))
+        if authorized_configuration_expires_at is not None:
+            expiry = min(expiry, aware(datetime.fromisoformat(authorized_configuration_expires_at)))
         if expiry <= utcnow():
             raise BudgetDenied("frozen_configuration_expired")
-        current = ProviderConfiguration.model_validate_json(read_operator_configuration(configured.provider_config_file))
-        if current.expires_at <= utcnow() or canonical_hash(current.model_dump(mode="json")) != run.configuration["operator_configuration_hash"]:
-            raise BudgetDenied("frozen_configuration_changed")
+        try:
+            raw = read_operator_configuration(configured.provider_config_file)
+        except OSError:
+            # Only the receipt path supplies the hash and expiry captured in
+            # its original authorization to save already-paid output.
+            bound = paused_configuration_hash
+            if (authorized_configuration_expires_at is None
+                    or not isinstance(bound, str) or len(bound) != 64
+                    or any(character not in "0123456789abcdef" for character in bound)
+                    or bound != run.configuration.get("operator_configuration_hash")):
+                raise OperatorConfigurationReadFailed("frozen_configuration_unavailable") from None
+            current = None
+        else:
+            current = ProviderConfiguration.model_validate_json(raw)
+        now = utcnow()
+        if expiry <= now:
+            raise BudgetDenied("frozen_configuration_expired")
+        if current is not None:
+            if (current.expires_at <= now
+                    or canonical_hash(current.model_dump(mode="json")) != run.configuration["operator_configuration_hash"]):
+                raise BudgetDenied("frozen_configuration_changed")
+            expiry = min(expiry, current.expires_at)
         if configured.deployment_epoch != run.deployment_epoch:
             raise BudgetDenied("execution_epoch_changed")
         from round_robin.providers.http import request_contract_hash
         if run.configuration.get("request_contract_hash") != request_contract_hash():
             raise BudgetDenied("frozen_request_contract_changed")
+        return expiry
     except BudgetDenied:
         raise
     except (KeyError, ValueError, TypeError, OSError):

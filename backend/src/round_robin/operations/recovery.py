@@ -22,6 +22,7 @@ from round_robin.database import visual_models  # Operator CLI must include opti
 from round_robin.database.claim_models import ClaimVersion, ReuseRecord
 from round_robin.database.services import lock_policies, new_id
 from round_robin.reports.storage import ArtifactStore
+from round_robin.storage_failures import DurableStorageFailure, preserve_storage_failure
 from .artifact_lifecycle import artifact_lifecycle, hold_artifact_lifecycle
 from round_robin.errors import RoundRobinError
 
@@ -176,38 +177,49 @@ def purge_record(session, meeting_id: str, owner_id: str, fence: int, store: Art
 
 
 def purge_pending(session_factory, artifact_directory: Path, manifest_path: Path, *, limit: int | None = None) -> dict:
+    try:
+        with preserve_storage_failure() as remember:
+            return _purge_pending(session_factory, artifact_directory, manifest_path, limit=limit, remember=remember)
+    except DurableStorageFailure:
+        from .durability import mark_failure
+        mark_failure(session_factory, "artifact_storage_failed", artifact_directory=artifact_directory)
+        raise
+
+
+def _purge_pending(session_factory, artifact_directory: Path, manifest_path: Path, *, limit: int | None, remember) -> dict:
     if limit is not None and not 1 <= limit <= 100:
         raise ValueError("Routine deletion batches must contain between one and one hundred records")
     records = read_manifest(manifest_path) if limit is None else None
     store = ArtifactStore(artifact_directory)
     applied = 0
     with session_factory.begin() as session:
-        policy, _ = lock_policies(session, "owner_operator")
-        hold_artifact_lifecycle(session, store.directory)
-        if limit is not None:
-            records, cursor = _manifest_batch(manifest_path, policy.metadata_json.get("deletion_manifest_cursor"), limit)
-        # Validate every selected record before unlinking any files.
-        from round_robin.operations.deletion_scope import deletion_scopes_consistent
-        existing_by_id = {}
-        if limit is not None and records:
-            existing_by_id = {item.meeting_id: item for item in session.scalars(select(DeletionRecord).where(
-                DeletionRecord.meeting_id.in_({record["meeting_id"] for record in records})))}
-        selected = []
-        for record in records:
-            existing = existing_by_id.get(record["meeting_id"])
-            if limit is not None and existing and existing.status == "purged" and existing.owner_id == record["owner_id"] and existing.execution_fence >= record["execution_fence"]:
-                continue
-            selected.append((record["meeting_id"], record["owner_id"]))
-        if not deletion_scopes_consistent(session, selected):
-            raise OperationError("Deletion manifest cannot be applied to inconsistent saved ownership")
-        for record in records:
-            existing = session.get(DeletionRecord, record["meeting_id"])
-            if limit is not None and existing and existing.status == "purged" and existing.owner_id == record["owner_id"] and existing.execution_fence >= record["execution_fence"]:
-                continue
-            purge_record(session, record["meeting_id"], record["owner_id"], record["execution_fence"], store)
-            applied += 1
-        if limit is not None:
-            policy.metadata_json = {**policy.metadata_json, "deletion_manifest_cursor": cursor}
+        with remember():
+            policy, _ = lock_policies(session, "owner_operator")
+            hold_artifact_lifecycle(session, store.directory)
+            if limit is not None:
+                records, cursor = _manifest_batch(manifest_path, policy.metadata_json.get("deletion_manifest_cursor"), limit)
+            # Validate every selected record before unlinking any files.
+            from round_robin.operations.deletion_scope import deletion_scopes_consistent
+            existing_by_id = {}
+            if limit is not None and records:
+                existing_by_id = {item.meeting_id: item for item in session.scalars(select(DeletionRecord).where(
+                    DeletionRecord.meeting_id.in_({record["meeting_id"] for record in records})))}
+            selected = []
+            for record in records:
+                existing = existing_by_id.get(record["meeting_id"])
+                if limit is not None and existing and existing.status == "purged" and existing.owner_id == record["owner_id"] and existing.execution_fence >= record["execution_fence"]:
+                    continue
+                selected.append((record["meeting_id"], record["owner_id"]))
+            if not deletion_scopes_consistent(session, selected):
+                raise OperationError("Deletion manifest cannot be applied to inconsistent saved ownership")
+            for record in records:
+                existing = session.get(DeletionRecord, record["meeting_id"])
+                if limit is not None and existing and existing.status == "purged" and existing.owner_id == record["owner_id"] and existing.execution_fence >= record["execution_fence"]:
+                    continue
+                purge_record(session, record["meeting_id"], record["owner_id"], record["execution_fence"], store)
+                applied += 1
+            if limit is not None:
+                policy.metadata_json = {**policy.metadata_json, "deletion_manifest_cursor": cursor}
     return {"records_reapplied": applied, "status": "active_storage_purged", "backup_erasure": "expires_under_retention_policy"}
 
 

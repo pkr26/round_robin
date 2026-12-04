@@ -82,8 +82,14 @@ def run_view(session: Session, run: Run, *, accounting=None):
     else:
         requests = max(0, run.configuration.get("limits", {}).get("max_requests", 24) - max(step_calls, accounting[1]))
         requests_unavailable_reason = None
-    active = run.active_seconds + (max(0, (utcnow() - aware(run.active_started_at)).total_seconds()) if run.active_started_at else 0)
-    return {"report_unavailable_reason": "saved_state_integrity_failed" if run.configuration.get("saved_state_unavailable") is True else None, "id": run.id, "meeting_id": run.meeting_id, "parent_run_id": run.parent_run_id, "status": run.status, "stage": run.stage, "version": run.version, "stop_reason": run.stop_reason, "created_at": aware(run.created_at).isoformat(), "initial_admission_expires_at": aware(run.initial_admission_expires_at).isoformat(), "first_admitted_at": aware(run.first_admitted_at).isoformat() if run.first_admitted_at else None, "active_seconds": active, "report_version": run.report_version, "execution_mode": run.configuration.get("mode", "simulated"), "remaining_limits": {"requests": requests, "requests_unavailable_reason": requests_unavailable_reason, "active_seconds": 0 if run.configuration.get("active_clock_invalid") else max(0, run.configuration.get("limits", {}).get("active_seconds", 600) - active)}, "readiness": readiness}
+    from round_robin.orchestration.budget import BudgetDenied
+    from round_robin.orchestration.pauses import effective_active_elapsed
+    clock_invalid = bool(run.configuration.get("active_clock_invalid"))
+    try:
+        active = effective_active_elapsed(session, run, now=utcnow())
+    except BudgetDenied:
+        active, clock_invalid = float(run.active_seconds or 0), True
+    return {"report_unavailable_reason": "saved_state_integrity_failed" if run.configuration.get("saved_state_unavailable") is True else None, "id": run.id, "meeting_id": run.meeting_id, "parent_run_id": run.parent_run_id, "status": run.status, "stage": run.stage, "version": run.version, "stop_reason": run.stop_reason, "created_at": aware(run.created_at).isoformat(), "initial_admission_expires_at": aware(run.initial_admission_expires_at).isoformat(), "first_admitted_at": aware(run.first_admitted_at).isoformat() if run.first_admitted_at else None, "active_seconds": active, "report_version": run.report_version, "execution_mode": run.configuration.get("mode", "simulated"), "remaining_limits": {"requests": requests, "requests_unavailable_reason": requests_unavailable_reason, "active_seconds": 0 if clock_invalid else max(0, run.configuration.get("limits", {}).get("active_seconds", 600) - active)}, "readiness": readiness}
 
 
 def event_view(event: Event):
@@ -277,6 +283,8 @@ def cancel(run_id: str, body: RunCommand, request: Request, owner=Depends(requir
         if run.version != body.expected_run_version:
             fail("run_conflict", "Run version changed; reload before cancelling", retry_scope="read")
         if run.status not in TERMINAL:
+            from round_robin.orchestration.pauses import freeze_for_durability
+            freeze_for_durability(session, run, now=utcnow())
             run.status, run.stop_reason = "cancel_requested", "user_cancellation"
             run.version += 1
             run.execution_fence += 1

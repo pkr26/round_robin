@@ -3,6 +3,9 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import timedelta
 from decimal import Decimal
+import errno
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from backend.tests.test_image_worker import image_factory, seed_image, FakeImageAdapter
 from backend.tests.test_image_provider import image_configuration, pixels
 from backend.tests.test_orchestration import seed
-from round_robin.database.models import Attempt,BudgetOperation,Meeting,Run,Step,utcnow
+from round_robin.database.models import Attempt,BudgetOperation,Meeting,PolicyBucket,Run,Step,utcnow
 from round_robin.database.services import lock_policies
 from round_robin.database.visual_models import DesignOperation,DesignSession,DesignVersion
 from round_robin.orchestration.budget import operations_exposure
@@ -303,7 +306,10 @@ def test_image_reconciler_releases_only_unused_closed_session_pool(image_factory
 
 
 @pytest.mark.parametrize('case',['filesystem_error','invalid_state','late_without_state'])
-def test_image_post_send_storage_failures_preserve_authorization(image_factory,image_configuration,tmp_path,monkeypatch,case):
+def test_image_post_send_storage_failures_preserve_authorization(image_factory,image_configuration,tmp_path,monkeypatch,case,caplog):
+    from round_robin.operations.durability import marker_pending
+    control = tmp_path / "operator-control"
+    image_factory.configure(info={"artifact_directory": tmp_path, "durability_control_directory": control})
     design_id,operation_id=seed_image(image_factory,image_configuration)
     class Adapter(FakeImageAdapter):
         def submit(self,packet,authorization,*,idempotency_key):
@@ -312,21 +318,41 @@ def test_image_post_send_storage_failures_preserve_authorization(image_factory,i
                 with image_factory.begin() as session:
                     operation=session.get(DesignOperation,operation_id);operation.payload={**operation.payload,'status':'unknown'}
                     design=session.get(DesignSession,design_id);design.state={**design.state,'operations':{},'request_count':0,'submission_count':0,'step_calls':{}}
-            return {'status':'completed','image_bytes':pixels(),'actual_usd':'0.03'}
+            return {'status':'completed','image_bytes':pixels(),'actual_usd':'0.03','provider_request_id':'synthetic_storage_receipt'}
     if case=='filesystem_error':
-        def failed(*a,**kw):raise OSError('private path')
-        monkeypatch.setattr(worker,'commit_version',failed)
-        import round_robin.operations.durability as durability
-        markers=[];monkeypatch.setattr(durability,'mark_failure',lambda *a,**kw:markers.append(a[1]))
+        original_open = os.open
+        failed_creates = []
+        def failed(path, flags, *args, **kwargs):
+            if Path(path).suffix == '.png' and flags & os.O_CREAT:
+                failed_creates.append(Path(path))
+                raise OSError(errno.ENOSPC, 'PRIVATE_IMAGE_STORAGE_SENTINEL')
+            return original_open(path, flags, *args, **kwargs)
+        monkeypatch.setattr(os,'open',failed)
         monkeypatch.setattr(worker.time,'sleep',lambda _:None)
     if case=='invalid_state':
         def invalid(*a,**kw):raise ValueError('invalid ledger state')
         monkeypatch.setattr(worker,'reconcile_operation',invalid)
     adapter=Adapter('openai',image_configuration,image_factory)
     result=worker.execute_image_operation(operation_id,session_factory=image_factory,provider_registry={'openai':adapter},artifact_directory=tmp_path)
-    assert result['status']=={'filesystem_error':'persistence_unconfirmed','invalid_state':'invalid_result_not_published','late_without_state':'late_usage_reconciled'}[case]
+    assert result['status']=={'filesystem_error':'persisted','invalid_state':'invalid_result_not_published','late_without_state':'late_usage_reconciled'}[case]
+    assert 'PRIVATE_IMAGE_STORAGE_SENTINEL' not in repr(result) + caplog.text
     assert adapter.calls==1
-    if case=='filesystem_error':assert markers==['artifact_storage_failed']*3
     with image_factory() as session:
-        assert session.get(BudgetOperation,operation_id).status==('settled' if case=='late_without_state' else 'reserved')
+        ledger = session.get(BudgetOperation,operation_id)
+        assert ledger.status==('settled' if case in {'filesystem_error','late_without_state'} else 'reserved')
         assert session.scalar(select(DesignVersion)) is None
+        if case=='filesystem_error':
+            assert len(failed_creates) == 1 and marker_pending(tmp_path, control_directory=control)
+            policy = session.scalar(select(PolicyBucket).where(PolicyBucket.key == 'deployment'))
+            assert policy.spending_locked and policy.metadata_json['durability_compromised'] and policy.metadata_json['dispatch_locked']
+            assert Decimal(ledger.reserved_usd) == Decimal(image_configuration['generation_price_usd'])
+            assert Decimal(ledger.settled_usd) == Decimal('0.03')
+            assert ledger.metadata_json['provider_request_id'] == 'synthetic_storage_receipt'
+            design = session.get(DesignSession,design_id)
+            state = VisualState(**design.state)
+            assert state.request_count == state.submission_count == 1 and state.version_count == 0
+            assert state.operations[operation_id]['status'] == 'settled' and state.exposure() == Decimal('0.03')
+            operation = session.get(DesignOperation,operation_id)
+            assert operation.payload['status'] == 'fenced' and operation.payload['lease_owner'] is None
+    worker.execute_image_operation(operation_id,session_factory=image_factory,provider_registry={'openai':adapter},artifact_directory=tmp_path)
+    assert adapter.calls == 1

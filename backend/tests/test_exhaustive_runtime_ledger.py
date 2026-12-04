@@ -87,12 +87,19 @@ def test_policy_checks_respect_periods_and_carry_uncertain_exposure(factory,monk
 
 
 @pytest.mark.parametrize('case,code',[('durability','durability_compromised'),('paused','dispatch_paused'),('epoch','execution_epoch_changed')])
-def test_policy_locks_precede_spending_authority(factory,monkeypatch,case,code):
+def test_policy_locks_precede_spending_authority(factory,monkeypatch,tmp_path,case,code):
     run_id,_=running(factory)
+    if case=='durability':
+        from round_robin.operations.durability import mark_failure, marker_pending
+        artifacts, control = tmp_path/'protected-artifacts', tmp_path/'durability-control'
+        factory.configure(info={'artifact_directory':artifacts,'durability_control_directory':control})
+        assert mark_failure(factory,'artifact_storage_failed',artifact_directory=artifacts,control_directory=control)
+        assert marker_pending(artifacts,control_directory=control)
     with factory.begin() as session:
         run=lock_work_run(session,run_id)
         dep,_=lock_policies(session,run.owner_id)
-        if case=='durability': monkeypatch.setattr('round_robin.operations.durability.marker_pending',lambda **kw:True)
+        if case=='durability':
+            assert dep.spending_locked and dep.metadata_json['durability_compromised']
         if case=='paused': dep.metadata_json={**dep.metadata_json,'dispatch_locked':True}
         if case=='epoch': dep.metadata_json={**dep.metadata_json,'deployment_epoch':run.deployment_epoch+1}
         with pytest.raises(BudgetDenied,match=code): _policy_checks(session,run,Decimal('0'))

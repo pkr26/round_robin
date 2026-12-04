@@ -1,4 +1,5 @@
 import errno
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,14 +18,20 @@ from round_robin.reports.storage import ArtifactStore, StorageFailure
 
 def test_disk_full_export_never_claims_saved_and_locks_writes_and_dispatch(artifacts, monkeypatch):
     app, client, meeting, run, report = artifacts
+    original_open = os.open
+    failed_creates = []
 
-    def disk_full(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "PRIVATE_STORAGE_PATH_SENTINEL")
+    def disk_full(path, flags, *args, **kwargs):
+        if Path(path).name.startswith("export_") and str(path).endswith(".pending") and flags & os.O_CREAT:
+            failed_creates.append(Path(path).name)
+            raise OSError(errno.ENOSPC, "PRIVATE_STORAGE_PATH_SENTINEL")
+        return original_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(ArtifactStore, "put", disk_full)
+    monkeypatch.setattr(os, "open", disk_full)
     identity = str(uuid4())
     response = client.post(f"/api/runs/{run}/exports", json={"command_id": identity, "report_id": report["id"], "format": "json"})
     assert response.status_code == 200
+    assert len(failed_creates) == 1
     assert response.json()["status"] == "failed" and response.json()["download_url"] is None
     assert "PRIVATE_STORAGE_PATH_SENTINEL" not in response.text
     assert client.get("/ready").json() == {"status": "not_ready", "reason": "durability_compromised"}
@@ -88,16 +95,36 @@ def test_storage_recovery_probe_does_not_clear_corrupt_retained_artifacts(prepar
     assert not list(settings.artifact_directory.glob(".durability_probe_*"))
 
 
-def test_uncaught_filesystem_failure_is_sanitized_and_persistently_closed(prepared, caplog):
-    app, _, run, _, _ = prepared
+def test_uncaught_filesystem_failure_is_sanitized_and_persistently_closed(prepared, caplog, monkeypatch):
+    app, meeting, run, _, settings = prepared
+    original_open = os.open
+    manifest = settings.artifact_directory.parent / "deletion-manifest.jsonl"
+    failed_appends = []
+
+    def readonly_manifest(path, flags, *args, **kwargs):
+        if Path(path) == manifest and flags & os.O_APPEND:
+            failed_appends.append(Path(path))
+            raise OSError(errno.EROFS, "PRIVATE_READONLY_PATH_SENTINEL")
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", readonly_manifest)
+
+    @app.post("/api/test-unscoped-io-fault")
+    def unrelated_io():
+        raise OSError(errno.EROFS, "PRIVATE_READONLY_PATH_SENTINEL")
 
     @app.post("/api/test-storage-fault")
     def failing_write():
-        raise OSError(errno.EROFS, "PRIVATE_READONLY_PATH_SENTINEL")
+        app.state.record_deletion_manifest(meeting["id"], "owner_local", 1)
 
     with TestClient(app) as client:
+        local = client.post("/api/test-unscoped-io-fault")
+        assert local.status_code == 503 and local.json()["error"]["command_outcome"] == "unknown"
+        assert "PRIVATE_READONLY_PATH_SENTINEL" not in local.text + caplog.text
+        assert client.get("/ready").status_code == 200 and not failed_appends
         response = client.post("/api/test-storage-fault")
         assert response.status_code == 503 and response.json()["error"]["command_outcome"] == "unknown"
+        assert failed_appends == [manifest]
         assert "PRIVATE_READONLY_PATH_SENTINEL" not in response.text + caplog.text
         assert client.get("/ready").status_code == 503
         stopped = client.post(f"/api/runs/{run['id']}/cancel", json={"command_id": str(uuid4()), "expected_run_version": run["version"]})

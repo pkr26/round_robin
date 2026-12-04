@@ -5,6 +5,7 @@ again. Public retrieval failure leaves a visible gap and permits conditional
 text review. No private brief text or location becomes a search fallback.
 """
 
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -15,10 +16,12 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from round_robin.database.models import BudgetOperation, EvidenceRecord, Outbox, Run, utcnow
-from round_robin.database.services import append_event, enqueue
+from round_robin.database.services import append_event, enqueue, lock_policies
 from round_robin.database.session import SessionLocal
+from round_robin.operations.durability import guard_authorization_commit
 from round_robin.orchestration.admission import TERMINAL, lock_work_run
 from round_robin.orchestration.budget import BudgetDenied, amount, aware, authorize_operation, reconcile_operation, remaining_active
+from round_robin.orchestration.pauses import sync_durability_pause_state
 from round_robin.schemas.views import StoredEvidence
 from .fetcher import FetchAllowance, FetchRejected, FetchUnavailable, collect_source, exact_passages, public_addresses, validate_target
 from .queries import PublicScope, QueryRejected, render_query
@@ -106,18 +109,48 @@ def schedule_research(session, run) -> bool:
 
 def reconcile_public_research(session, run) -> bool:
     if run.configuration.get("research_state") == "pending":
-        if research_seconds_available(run) > 0:
+        if _research_paused(session, run):
             return False
-        finish_unstarted_research(session, run)
+        try:
+            if research_seconds_available(run) > 0:
+                return _recover_retired_research_delivery(session, run)
+            with guard_authorization_commit(session):
+                finish_unstarted_research(session, run)
+        except BudgetDenied as error:
+            if str(error) != "durability_compromised":
+                raise
+            return False
         return True
     if run.configuration.get("research_state") != "running":
         return False
-    lease = run.configuration.get("research_lease_until")
     try:
-        if lease and aware(datetime.fromisoformat(lease)) > utcnow():
+        expires_at = aware(datetime.fromisoformat(run.configuration.get("research_lease_until")))
+    except (ValueError, TypeError, OverflowError):
+        expires_at = None  # an invalid lease cannot retain permission to dispatch
+    if expires_at is not None and expires_at > utcnow():
+        return False
+    if expires_at is not None and _known_unsent_research_lease(session, run):
+        if _research_paused(session, run):
             return False
-    except (ValueError, TypeError):
-        pass  # an invalid lease cannot retain permission to dispatch
+        deployment, owner = lock_policies(session, run.owner_id)
+        if (deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine")
+                or deployment.spending_locked or owner.spending_locked):
+            return False
+        try:
+            # Check for a writer that sampled its cutoff before this reserve decision.
+            available = research_seconds_available(run)
+            with guard_authorization_commit(session):
+                if available > 0:
+                    # The first authorization and its deferral may both have
+                    # rolled back. Return the delivery with the old executor fenced.
+                    _defer_unstarted_research(session, run)
+                else:
+                    finish_unstarted_research(session, run)
+        except BudgetDenied as error:
+            if str(error) != "durability_compromised":
+                raise
+            return False
+        return True
     for operation_id in run.configuration.get("research_operation_ids", []):
         operation = session.get(BudgetOperation, operation_id)
         if operation and operation.status == "reserved":
@@ -143,8 +176,76 @@ def finish_unstarted_research(session, run):
     enqueue(session, run)
 
 
+def _research_paused(session, run):
+    pause = sync_durability_pause_state(session, run)
+    return pause.paused or pause.cutoff_pending
+
+
+def _open_research_delivery(session, run):
+    return session.scalar(select(Outbox.id).where(
+        Outbox.run_id == run.id, Outbox.kind == "research",
+        Outbox.status.in_(["pending", "published"]),
+    ).limit(1))
+
+
+def _has_public_search_operations(session, run):
+    return session.scalar(select(BudgetOperation.id).where(
+        BudgetOperation.run_id == run.id, BudgetOperation.kind == "public_search",
+    ).limit(1)) is not None
+
+
+def _known_unsent_research_lease(session, run):
+    configuration = run.configuration
+    lease_id = configuration.get("research_lease_id")
+    if (run.status != "running" or run.stage != "proposals" or configuration.get("mode") != "live"
+            or configuration.get("funded") is not True or not isinstance(lease_id, str) or len(lease_id) != 32
+            or any(character not in "0123456789abcdef" for character in lease_id)
+            or configuration.get("research_operation_ids") != []):
+        return False
+    try:
+        scope_matches = scope_for_run(run).fingerprint == configuration.get("public_scope_hash")
+    except (AttributeError, KeyError, QueryRejected, TypeError):
+        return False
+    # The pre-send transaction records both the operation journal and ledger.
+    return scope_matches and not _has_public_search_operations(session, run)
+
+
+def _recover_retired_research_delivery(session, run):
+    """Recover a legacy broker delivery only while research is known unsent."""
+    configuration = run.configuration
+    if (run.status != "running" or configuration.get("research_lease_id") is not None
+            or configuration.get("research_lease_until") is not None
+            or configuration.get("research_operation_ids", []) != []
+            or _open_research_delivery(session, run) is not None):
+        return False
+    if _has_public_search_operations(session, run):
+        return False
+    delivery = session.scalar(select(Outbox).where(
+        Outbox.run_id == run.id, Outbox.kind == "research", Outbox.step_id.is_(None),
+        Outbox.status == "done", Outbox.published_at.is_not(None),
+    ).order_by(Outbox.published_at, Outbox.id).limit(1).with_for_update(skip_locked=True))
+    if delivery is None:
+        return False
+    with guard_authorization_commit(session):
+        # Use the normal published-delivery grace period on the next sweep.
+        delivery.status = "published"
+    return True
+
+
+def _defer_unstarted_research(session, run):
+    """Retain the delivery after a known-unsent durability deferral."""
+    run.configuration = {
+        **run.configuration, "research_state": "pending",
+        "research_lease_id": None, "research_lease_until": None,
+    }
+    # Reconciliation can recover the original pending or published row. Do
+    # not take its lock while the publisher may still be handing it off.
+    if _open_research_delivery(session, run) is None:
+        enqueue(session, run, "research", due_at=utcnow() + timedelta(seconds=5))
+
+
 def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, transport=None, resolver=public_addresses) -> bool:
-    with session_factory() as session, session.begin():
+    with session_factory() as session, ExitStack() as commit_guard, session.begin():
         run = lock_work_run(session, run_id)
         if not run or run.status != "running" or run.configuration.get("research_state") != "pending":
             return False
@@ -163,6 +264,9 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
         plan = run.configuration["research_plan"]
         policy = run.configuration["research"]
         initial_fence, initial_epoch = run.execution_fence, run.deployment_epoch
+        if _research_paused(session, run):
+            _defer_unstarted_research(session, run)
+            return False
         available = research_seconds_available(run)
         existing_count = len(list(session.scalars(select(EvidenceRecord.id).where(EvidenceRecord.run_id == run.id))))
         packet_capacity = max(0, 24 - existing_count)
@@ -186,12 +290,44 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
             append_event(session, run, "research.unavailable", {"reason": "downstream_context_reserve", "verified": False})
             enqueue(session, run)
             return True
+        try:
+            # An earlier outage can change the available active time. Order the
+            # sampled reserve decision and any new lease against that cutoff.
+            commit_guard.enter_context(guard_authorization_commit(session))
+        except BudgetDenied as error:
+            if str(error) != "durability_compromised":
+                raise
+            _defer_unstarted_research(session, run)
+            return False
         if available <= 0:
             finish_unstarted_research(session, run)
             return False
         deadline = time.monotonic() + available
         lease_id = uuid4().hex
         run.configuration = {**run.configuration, "research_state": "running", "research_lease_id": lease_id, "research_lease_until": (utcnow() + timedelta(seconds=110)).isoformat(), "research_operation_ids": []}
+
+    def owns_lease(current):
+        try:
+            return (current is not None and current.status == 'running' and current.execution_fence == initial_fence
+                    and current.deployment_epoch == initial_epoch and current.configuration.get('research_state') == 'running'
+                    and current.configuration.get('research_lease_id') == lease_id
+                    and aware(datetime.fromisoformat(current.configuration['research_lease_until'])) > utcnow())
+        except (KeyError, ValueError, TypeError):
+            return False
+
+    def defer_unsent_lease():
+        # The authorization transaction has rolled back. Verify the same lease
+        # and inspect the durable ledger before converting it back to an intent.
+        with session_factory() as session, session.begin():
+            current = lock_work_run(session, run_id)
+            if not owns_lease(current) or current.configuration.get("research_operation_ids") != []:
+                return False
+            if _has_public_search_operations(session, current):
+                return False
+            _research_paused(session, current)
+            _defer_unstarted_research(session, current)
+            return True
+
     def eligible(session, current, *, unsent_operation_id=None):
         def settle_unsent():
             if current is None or unsent_operation_id is None:
@@ -200,11 +336,7 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
             if operation is not None and operation.run_id == current.id and operation.kind == "public_search" and operation.status == "reserved":
                 reconcile_operation(session, unsent_operation_id, None, "proven_not_sent")
 
-        try:
-            active = current is not None and current.status == 'running' and current.execution_fence == initial_fence and current.deployment_epoch == initial_epoch and current.configuration.get('research_state') == 'running' and current.configuration.get('research_lease_id') == lease_id and aware(datetime.fromisoformat(current.configuration['research_lease_until'])) > utcnow()
-        except (KeyError, ValueError, TypeError):
-            active = False
-        if not active:
+        if not owns_lease(current):
             settle_unsent()
             if current is not None and current.status == "cancel_requested" and unsent_operation_id is not None:
                 from round_robin.orchestration.controller import finalize_cancelled_safely
@@ -238,7 +370,7 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
         pages_for_query = max(1, (allowance.max_pages - allowance.pages) // max(1, min(6, len(plan)) - index))
         operation_id = "search_" + hashlib.sha256(f"{run_id}:{index}:{scope.fingerprint}".encode()).hexdigest()[:48]
         try:
-            with session_factory() as session, session.begin():
+            with session_factory() as session, ExitStack() as commit_guard, session.begin():
                 run = lock_work_run(session, run_id)
                 if not eligible(session, run):
                     break
@@ -247,9 +379,19 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
                     continue
                 if render_query(scope, term_ids=query["term_ids"], template_id=query["template_id"]) != query["query"]:
                     raise QueryRejected("Frozen query identity mismatch")
-                authorize_operation(session, run, operation_id, "public_search", policy["per_request_usd"], model_call=False)
+                if _research_paused(session, run):
+                    raise BudgetDenied("durability_compromised")
+                try:
+                    authorize_operation(session, run, operation_id, "public_search", policy["per_request_usd"], model_call=False)
+                except BudgetDenied as error:
+                    if str(error) == "finish_time_reserve":
+                        # The reserve calculation can cross an earlier marker
+                        # sample during authorization preparation.
+                        commit_guard.enter_context(guard_authorization_commit(session))
+                    raise
                 run.configuration = {**run.configuration, "research_operation_ids": [*run.configuration.get("research_operation_ids", []), operation_id]}
                 append_event(session, run, "research.query_authorized", {"operation_id": operation_id, "template_id": query["template_id"], "term_ids": query["term_ids"]})
+                commit_guard.enter_context(guard_authorization_commit(session))
             with session_factory() as session, session.begin():
                 run = lock_work_run(session, run_id)
                 if not eligible(session, run, unsent_operation_id=operation_id):
@@ -295,7 +437,10 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
                     objective["sources_retrieved"] += 1
                 except (FetchRejected, FetchUnavailable):
                     failures.append("source_unavailable_or_rejected")
-        except (BudgetDenied, FetchRejected, FetchUnavailable, QueryRejected):
+        except (BudgetDenied, FetchRejected, FetchUnavailable, QueryRejected) as error:
+            if (isinstance(error, BudgetDenied) and str(error) == "durability_compromised"
+                    and queries == 0 and defer_unsent_lease()):
+                return False
             failures.append("search_unavailable_or_ineligible")
             # A reserved operation remains uncertain after any ambiguous crash.
         objective["pages_attempted"] = allowance.pages - pages_before

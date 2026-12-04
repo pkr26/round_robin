@@ -216,7 +216,7 @@ def test_budget_admission_2(visual_app, monkeypatch, tmp_path):
     assert (status, reason) == ("completed", "protocol_complete")
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="docs-eng-failure-ops-2")
+@pytest.mark.audit_case("docs-eng-failure-ops-2")
 def test_docs_eng_failure_ops_2(artifacts, monkeypatch):
     _, client, _, run_id, report = artifacts
     assert client.get("/ready").status_code == 200
