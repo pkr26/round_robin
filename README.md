@@ -103,21 +103,31 @@ uv run python -m experiments.evaluation validate
 PYTHONPATH=backend/src uv run python -m round_robin.ops config-check
 ```
 
-## Experimental real-model context
+## Experimental real-model policies
 
 Set `ROUND_ROBIN_REAL_MODEL_V0=1` before starting the API to enable the temporary
-real-model context policy for new preflights. It accepts complete, schema-valid
-answers without the legacy 8,000-byte contribution footprint and raises provider
+real-model policies for new preflights. The context policy accepts complete,
+schema-valid answers without the legacy 8,000-byte contribution footprint and raises provider
 packet ceilings to 400,000 UTF-8 bytes (200,000 for intake and proposals).
-Preflight and Start bind the policy into the saved run and request contract;
-existing runs keep their accepted policy across restarts. Changing the setting
-between preflight and Start requires a fresh preflight.
+Preflight and Start freeze separate `real_model_policy` and `advisory_policy`
+markers into the saved run and request contract. Legacy runs and accepted
+context-only runs keep their original behavior across restarts and future policy
+changes. Changing the setting between preflight and Start requires a fresh
+preflight.
+
+Outside intake, harmless questions and suggested changes are retained as
+unconfirmed advice, with contribution warnings and report next-evidence items.
+During intake, complete valid typed suggestions remain available for confirmation;
+invalid inner values and duplicate-field suggestions are retained as unconfirmed
+advice and omitted from confirmation, while valid siblings remain available.
+Advice never changes the brief. The public provider-output schema is unchanged.
 
 This setting does not grant funding or enable public research. Provider context,
 output-token and response-size limits, 24 passages with at most 2,000 characters
 each, citation and objection validation, execution fences and spending caps still
-apply. It does not implement the later stray-field, final-role failover or finish
-reserve fixes in the audit order. Leave the variable unset for the legacy policy.
+apply to substantive content. Final-role failover (Fix 11) and finish-reserve
+changes (Fix 12) remain later work in the audit order. Leave the variable unset
+for the legacy policy.
 
 ## Plans and remaining acceptance
 

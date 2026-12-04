@@ -12,6 +12,7 @@ import re
 import httpx
 
 from round_robin.providers import base
+from round_robin.providers.advisory import advisory_enabled, configured_advisory_policy
 from round_robin.providers.base import PROVIDERS, contribution_footprint
 from round_robin.providers.context import configured_context_policy, real_model_enabled
 from round_robin.providers.http import HTTPProvider
@@ -57,6 +58,22 @@ REVIEWED_REAL_MODEL_GUIDANCE = {
     "audit": {
         "initial": "fe2fd5195858a344f2962230034facda36ae31276899f57401543da31d60bdd7",
         "repair": "0b31ad34c1d5959c40bbfb16c402fd4f95d937ab5926471016571eccc219e572",
+    },
+}
+# New preflights also freeze advisory routing and its shared instructions.
+# Keep the previously reviewed legacy and context-only fingerprints intact.
+REVIEWED_ADVISORY_GUIDANCE = {
+    "proposal": {
+        "initial": "e663e3868040296a77752df9447814e213b26613fe0dfa2c15d219b83919b87d",
+        "repair": "84774cca91e10d2920241d89da44b508ef1b7b3cc2685391bbb70e85de607033",
+    },
+    "synthesis": {
+        "initial": "4d2668ff5be3b056ae60301d4426e2122cd0636461d390ed36b0d52f8b36841c",
+        "repair": "059e4c7d8f8068a04a9f3bf464c0a0dbdd629d38d1b22d878e1493ca2b51a74f",
+    },
+    "audit": {
+        "initial": "2f6afa3473d0ea21a2d2a7b3b9cdb23efd011252634e88396a76cce2ea696b56",
+        "repair": "48e372319bcf4974bc74beec1f89e9472bd41800663fa99866d2a8b0205b6d40",
     },
 }
 # These positive cues define the instructions the scripted E1 persona can act
@@ -115,12 +132,15 @@ def calc_id(option_id):
     return "calc_" + hashlib.sha256(option_id.encode()).hexdigest()
 
 
-def review_guidance(stage, repair, instructions, real_model_policy=None):
+def review_guidance(stage, repair, instructions, real_model_policy=None, advisory_policy=None):
     """Identify the reviewed E1 wire contract without including user input."""
     normalized = " ".join(instructions.split())
     fingerprint = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
     mode = "repair" if repair else "initial"
-    reviewed = REVIEWED_REAL_MODEL_GUIDANCE if real_model_enabled(real_model_policy) else REVIEWED_GUIDANCE
+    if advisory_enabled(advisory_policy):
+        reviewed = REVIEWED_ADVISORY_GUIDANCE
+    else:
+        reviewed = REVIEWED_REAL_MODEL_GUIDANCE if real_model_enabled(real_model_policy) else REVIEWED_GUIDANCE
     return {
         "instruction_fingerprint": fingerprint,
         "instruction_reviewed": fingerprint == reviewed[stage][mode],
@@ -140,6 +160,7 @@ def inspect_prompt_review(configuration, brief):
     """Inspect every E1 envelope even when sampled meetings need no repair."""
     snapshot = brief.model_dump(mode="json")
     policy = configured_context_policy(configuration)
+    advisory_policy = configured_advisory_policy(configuration)
     records = []
     for provider in PROVIDERS:
         adapter = HTTPProvider(
@@ -151,11 +172,12 @@ def inspect_prompt_review(configuration, brief):
                 request = base.ProviderRequest(
                     "run_prompt_review", "step_prompt_review", stage, stage, snapshot, [], [], frozenset(),
                     base.OUTPUT_TOKENS[stage], 90, repair=repair, real_model_policy=policy,
+                    advisory_policy=advisory_policy,
                 )
                 _, _, body = adapter._payload(request)
                 _, _, instructions = _wire_input(provider, body)
                 records.append({"provider": provider, "stage": stage, "repair": repair,
-                                **review_guidance(stage, repair, instructions, policy)})
+                                **review_guidance(stage, repair, instructions, policy, advisory_policy)})
     return records
 
 
@@ -225,6 +247,7 @@ class FakeModel:
         # the first call (persist=False) or on every call (persist=True) of that provider/stage.
         self.force = force or {}
         self.real_model_policy = None  # Bound to the run configuration by registry_for.
+        self.advisory_policy = None
         self.semantic = semantic
         self.instruction_challenge = instruction_challenge
         self.planted_bad_proposal = False
@@ -269,7 +292,8 @@ class FakeModel:
                 ],
             }
             if self.semantic and packet["stage"] in DECISION_DIRECTIVES:
-                record.update(review_guidance(packet["stage"], packet["repair"], instructions, self.real_model_policy))
+                record.update(review_guidance(packet["stage"], packet["repair"], instructions,
+                                              self.real_model_policy, self.advisory_policy))
             self.log.append(record)
             try:
                 return self.respond(provider, packet, instructions, max_tokens, timeout, request, record)
@@ -698,4 +722,5 @@ def server_error(provider):
 
 def registry_for(model: FakeModel, cfg):
     model.real_model_policy = configured_context_policy(cfg)
+    model.advisory_policy = configured_advisory_policy(cfg)
     return {p: HTTPProvider(p, cfg, transport=httpx.MockTransport(model.handler(p)), api_key="synthetic-key") for p in PROVIDERS}

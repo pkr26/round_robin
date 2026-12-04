@@ -24,6 +24,7 @@ from round_robin.orchestration.circuits import before_attempt, record_outcome
 from round_robin.orchestration.policies import plan_recovery
 from round_robin.orchestration.protocol import finish_reserve_seconds, request_window_seconds
 from round_robin.providers.base import ProviderFailure, ProviderRequest
+from round_robin.providers.advisory import configured_advisory_policy
 from round_robin.providers.context import configured_context_policy
 from round_robin.providers.http import configured_provider
 from round_robin.providers.inference import (
@@ -97,6 +98,7 @@ def build_request(session, run, step):
     timeout = min(settings.timeout_seconds, available)
     try:
         context_policy = configured_context_policy(run.configuration)
+        advisory_policy = configured_advisory_policy(run.configuration)
     except ValueError:
         raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False) from None
     return ProviderRequest(run.id, step.id, step.stage, step.role_slot_id, brief, evidence, peers, frozenset(references),
@@ -104,7 +106,7 @@ def build_request(session, run, step):
         tuple(calculations), tuple(claims), cost_as_of=cost_as_of.isoformat(),
         repair_diagnostics=tuple(control.get("repair_diagnostics", [])), open_objections=tuple(issues),
         assessments=tuple(assessments), reasoning_effort=settings.reasoning_effort, stream=settings.stream,
-        truncation_retry=truncation_retry, real_model_policy=context_policy)
+        truncation_retry=truncation_retry, real_model_policy=context_policy, advisory_policy=advisory_policy)
 
 
 def _execution_lease_seconds(configuration, provider, stage):
@@ -369,6 +371,8 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                         stream=request.stream, truncation_retry=request.truncation_retry)
                 if request.real_model_policy is not None:
                     authorized_configuration["real_model_policy"] = request.real_model_policy
+                if request.advisory_policy is not None:
+                    authorized_configuration["advisory_policy"] = request.advisory_policy
                 if configuration_expiry is not None:
                     authorized_configuration.update(
                         operator_configuration_hash=run.configuration["operator_configuration_hash"],
@@ -624,6 +628,12 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                             record_outcome(session, run, step.provider)
                             step.status, step.error_code = "succeeded", None
                             step.result_json = {"output": committed_output, "usage": result.usage, "simulated": result.simulated, "actual_provider": result.actual_provider, "actual_model": result.actual_model, "attempt_id": attempt_id}
+                            if result.advisories:
+                                step.result_json = {**step.result_json, "advisories": list(result.advisories)}
+                                append_event(session, run, "content.advisories_retained", {
+                                    "step_id": step.id, "count": len(result.advisories),
+                                    "codes": sorted({item["code"] for item in result.advisories}),
+                                })
                             attempt.response_json = step.result_json
                             step.lease_owner, step.lease_expires_at = None, None
                             qualifying = bool(not result.simulated and step.stage in {"proposal", "synthesis"} and any(constraint.basis_refs and constraint.reason for constraint in result.output.constraints))

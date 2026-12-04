@@ -281,6 +281,9 @@ def test_legacy_exact_utf8_packet_boundaries(context_runtime, stage, ceiling):
 
 def test_flagged_policy_keeps_independent_passage_and_reference_guards(context_runtime):
     _, request = _worker_request(context_runtime, stage="synthesis")
+    # Preserve the original context-only frozen policy's clarification guard.
+    if "advisory_policy" in request.__dataclass_fields__:
+        request = replace(request, advisory_policy=None)
     sources = [{"id": f"source_{index}", "text": "界" * 2000} for index in range(24)]
     assert len(replace(request, evidence=sources).packet()["evidence"]) == 24
     for evidence in (sources + [{"id": "source_extra", "text": "x"}], [{"id": "source_long", "text": "界" * 2001}]):

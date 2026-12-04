@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -14,6 +15,7 @@ from round_robin.schemas.contributions import Claim, DiscussionObjection, Object
 from round_robin.errors import RoundRobinError
 from .inference import FINAL_REQUEST_SECONDS, FINAL_STAGES, ORDINARY_REQUEST_SECONDS, OUTPUT_TOKENS, request_output_ceiling
 from .context import packet_byte_limits, real_model_enabled
+from .advisory import advisory_enabled
 
 
 PROVIDERS = ("openai", "anthropic", "google")
@@ -92,10 +94,13 @@ class ProviderRequest:
     deadline_monotonic: float | None = field(default=None, repr=False, compare=False)
     send_window_open: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
     real_model_policy: str | None = None
+    advisory_policy: str | None = None
 
     def packet(self) -> dict:
         try:
             max_packet_bytes, max_initial_packet_bytes = packet_byte_limits(self.real_model_policy)
+            if advisory_enabled(self.advisory_policy) and not real_model_enabled(self.real_model_policy):
+                raise ValueError("Advisory policy requires its context policy")
         except ValueError:
             raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False) from None
         if self.stage == "proposal" and self.peer_outputs:
@@ -165,6 +170,7 @@ class ProviderResult:
     actual_model: str
     provider_request_id: str | None = None
     raw_text: str | None = None
+    advisories: tuple[dict, ...] = ()
 
 
 class ProviderFailure(RoundRobinError, RuntimeError):
@@ -188,7 +194,45 @@ class ProviderFailure(RoundRobinError, RuntimeError):
         self.incomplete_reason = incomplete_reason
 
 
+def normalize_advisories(output: ProviderOutput, request: ProviderRequest) -> tuple[ProviderOutput, tuple[dict, ...]]:
+    """Retain unconfirmed advice separately from the accepted contribution."""
+    try:
+        enabled = advisory_enabled(request.advisory_policy)
+        if enabled and not real_model_enabled(request.real_model_policy):
+            raise ValueError("Advisory policy requires its context policy")
+    except ValueError:
+        raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False) from None
+    if not enabled:
+        return output, ()
+    normalized = output.model_copy(deep=True)
+    retained = []
+    if request.stage != "intake":
+        retained.extend({"code": "stray_question", "question": question} for question in output.questions)
+        retained.extend({"code": "stray_brief_change", "change": change.model_dump(mode="json")}
+                        for change in output.proposed_changes)
+        normalized.questions, normalized.proposed_changes = [], []
+    else:
+        from round_robin.schemas.briefs import DraftBrief
+        counts = Counter(change.field for change in output.proposed_changes)
+        valid = []
+        for change in normalized.proposed_changes:
+            code = "duplicate_intake_field" if counts[change.field] > 1 else None
+            if code is None:
+                try:
+                    value = json.loads(change.proposed_value_json)
+                    DraftBrief.model_validate({**request.brief, change.field: value})
+                except (ValueError, TypeError):
+                    code = "invalid_intake_change"
+            if code:
+                retained.append({"code": code, "change": change.model_dump(mode="json")})
+            else:
+                valid.append(change)
+        normalized.proposed_changes = valid
+    return normalized, tuple(retained)
+
+
 def validate_output(output: ProviderOutput, request: ProviderRequest) -> ProviderOutput:
+    output, _ = normalize_advisories(output, request)
     try:
         real_model = real_model_enabled(request.real_model_policy)
     except ValueError:

@@ -32,8 +32,7 @@ def test_oracle_retains_the_full_matrix_when_its_footprint_limit_is_disabled(mon
         model = FakeModel(persona, Faults(latency_sigma=0), seed=71, semantic=True)
         with simulated_runtime():
             config = live_configuration()
-            policy = config.get("real_model_policy")
-            request_policy = {"real_model_policy": policy} if policy is not None else {}
+            request_policy = {key: config[key] for key in ("real_model_policy", "advisory_policy") if key in config}
             adapter = registry_for(model, config)["openai"]
             request = ProviderRequest(
                 "run_policy", "step_policy", "proposal", "openai", snapshot,

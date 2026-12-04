@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 import hashlib
+import json
 from zoneinfo import ZoneInfo
 
 from round_robin.database.models import utcnow
@@ -29,6 +30,47 @@ def _derived_id(prefix, original):
     # A single encoding prevents a short source alias from impersonating the
     # digest assigned to a longer alias in the same report.
     return prefix + hashlib.sha256(original.encode()).hexdigest()
+
+
+def _with_advisory_requests(requests, steps):
+    """Keep adviser requests visible without changing the ranked decision lead."""
+    retained = {}
+    for step in steps:
+        for item in step.result_json.get("advisories", []):
+            if item["code"] == "stray_question":
+                question = item["question"]
+                text = question
+            else:
+                change = item["change"]
+                question = f"Should the decision owner revise {change['field'].replace('_', ' ')}? {change['reason']}"
+                text = "Unconfirmed advisory suggestion; review before making any brief change. " + json.dumps(
+                    change, ensure_ascii=False, separators=(",", ":"),
+                )
+            key = question, text
+            if key in retained:
+                if step.id not in retained[key]["basis_refs"]:
+                    retained[key]["basis_refs"].append(step.id)
+                continue
+            retained[key] = {
+                "id": _derived_id("next_advisory_", json.dumps(key, ensure_ascii=False)),
+                "question": question,
+                "affected_conclusion": "Unconfirmed adviser advice; it does not change the confirmed brief or establish a fact.",
+                "verification_method": "Have the decision owner verify the question or suggestion before changing the brief.",
+                "request_text": _display(text, 4000), "responsible_person": "Decision owner",
+                "basis_refs": [step.id],
+            }
+    if not retained:
+        return requests
+    advice = list(retained.values())
+    merged = []
+    # Interleave rather than letting either kind consume every display slot.
+    # The complete count and source contributions retain everything beyond 20.
+    for index in range(max(len(requests), len(advice))):
+        if index < len(requests):
+            merged.append(requests[index])
+        if index < len(advice):
+            merged.append(advice[index])
+    return merged
 
 
 def comparison_as_of(run, *, at=None):
@@ -240,6 +282,7 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
         dissent.extend(step.result_json["output"].get("dissent", []))
     dissent = list(dict.fromkeys(dissent))
     worklist = rank_question_worklist(brief, comparisons, insights, as_of=as_of, chosen=chosen)
+    next_evidence = _with_advisory_requests(worklist.requests, succeeded)
     narrative, scenario_calculations = explain_tradeoff(
         brief, comparisons, insights, as_of=as_of, chosen=chosen,
         question=worklist.lead_question, lead_option_id=worklist.lead_option_id,
@@ -291,8 +334,8 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
             "distinct_review": assessment.audit_succeeded and bool(assessment.auditor and assessment.synthesizer and assessment.auditor != assessment.synthesizer),
             "material_objections_resolved": not unresolved, "basis_scope": "Exact supplied inputs and explicit owner attestations; model review is attributed and is not independent factual certification."},
         "decision_insights": insights,
-        "next_evidence_count": len(worklist.requests) if comparisons else None,
-        "next_evidence": worklist.requests[:20], "coverage": [{"provider": step.provider, "role": step.stage, "status": "simulated" if simulated and step.status == "succeeded" else step.status, "notes": step.error_code or "Actual saved stage coverage."} for step in steps],
+        "next_evidence_count": len(next_evidence) if comparisons or next_evidence else None,
+        "next_evidence": next_evidence[:20], "coverage": [{"provider": step.provider, "role": step.stage, "status": "simulated" if simulated and step.status == "succeeded" else step.status, "notes": step.error_code or "Actual saved stage coverage."} for step in steps],
         "assessment": assessment.model_dump(mode="json"), "usage": usage, "stop_reason": stop_reason, "change_summary": changes[:20],
         "research_summary": run.configuration.get("research_summary", {"status": "not_requested", "queries": 0, "pages": 0}),
     }

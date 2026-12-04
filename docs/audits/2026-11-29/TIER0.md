@@ -4,8 +4,9 @@ Tier 0 measures synthetic meeting outcomes through the production request
 builders, HTTP adapters, workers, spend ledger and saved-report path. It records
 the current poor outcomes so later fixes have an executable comparison. Passing
 its regression gate does not establish product readiness or real-model quality.
-The contribution-envelope repair remains open as Fix 9,
-`real-llm-robustness-1`, in the [improvement plan](IMPROVEMENT_PLAN.md#74-the-first-25-fixes-in-order).
+The opt-in contribution-envelope and advisory-routing policies address Fixes 9
+and 10 in the [improvement plan](IMPROVEMENT_PLAN.md#74-the-first-25-fixes-in-order).
+Final-role failover and finish-reserve changes remain Fixes 11 and 12.
 
 Each meeting uses a fresh SQLite database, private artifact and durability
 directories, synthetic funding and a virtual clock. Same-wave proposals
@@ -72,12 +73,18 @@ references. The controlled 3-option, 3-requirement case fits the contribution
 envelope. A 4-option, 5-requirement case with long reference IDs still exceeds
 the 8,000-byte limit on the legacy policy and fails with
 `contribution_context_envelope`; cells are not removed to make it pass.
-`ROUND_ROBIN_REAL_MODEL_V0=1` freezes the experimental context policy for new
-runs: the full matrix and material concerns are retained without that footprint
-rejection. Its packet ceilings are 400,000 UTF-8 bytes, with 200,000 initially;
+`ROUND_ROBIN_REAL_MODEL_V0=1` freezes separate experimental context and advisory
+markers for new runs: the full matrix and material concerns are retained without
+that footprint rejection. Its packet ceilings are 400,000 UTF-8 bytes, with 200,000 initially;
 the independent passage, schema, model-context and funding limits still apply.
-The default Tier 0 baseline remains the legacy policy. These are offline model
-personas and do not establish live completion rates.
+Harmless non-intake questions and suggested changes become unconfirmed advice,
+with contribution warnings and report next-evidence items. Invalid inner intake
+suggestions and duplicate-field suggestions are retained as advice and omitted
+from confirmation; valid siblings remain available for owner confirmation. Advice
+does not change the brief, and the public provider-output schema is unchanged.
+Saved legacy and context-only runs retain their original policies across restarts
+and later policy changes. The default Tier 0 baseline remains the legacy policy.
+These are offline model personas and do not establish live completion rates.
 
 `has_valid_synthesis` comes from the saved report's
 `assessment.synthesis_valid`. `correct_abstentions` requires that evidence and
@@ -94,7 +101,9 @@ recommendation on a tie fails the gate. E1 also checks delivery of its supplier
 document and exposure to the planted disagreement. Its scripted models respond
 to a limited set of decision instructions. Reviewed normalized wire-guidance
 fingerprints cover three vendors, three decision stages, and initial and repair
-requests. Those fingerprints make changed or contradictory guidance require
+requests. Separate reviewed fingerprints bind legacy, context-only and new
+advisory-marked guidance; the earlier fingerprints remain unchanged. Those
+fingerprints make changed or contradictory guidance require
 review; they do not evaluate arbitrary prompt meaning or predict real-model
 accuracy. Review prompt edits together with the persisted-answer checks before
 updating a fingerprint. Actual-model quality needs the plan's separate funded

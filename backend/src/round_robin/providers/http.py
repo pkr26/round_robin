@@ -20,7 +20,8 @@ from pydantic import ValidationError
 
 from round_robin.schemas.common import Contract
 
-from .base import MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES, MAX_CONTRIBUTION_FOOTPRINT, OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, validate_output
+from .advisory import ADVISORY_OUTPUT_INSTRUCTIONS, advisory_enabled, advisory_policy_descriptor, configured_advisory_policy
+from .base import MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES, MAX_CONTRIBUTION_FOOTPRINT, OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, normalize_advisories, validate_output
 from .inference import inference_enabled, inference_policy_descriptor, reasoning_controls
 from .context import (
     REAL_MODEL_OUTPUT_INSTRUCTIONS, configured_context_policy, context_policy_descriptor, real_model_enabled,
@@ -130,9 +131,11 @@ def _profiled_usage_is_consistent(provider: str, raw: dict, usage: dict) -> bool
     return not visible or reasoning_tokens < output_tokens
 
 
-def request_contract_hash(*, inference: bool = False, real_model: bool = False):
+def request_contract_hash(*, inference: bool = False, real_model: bool = False, advisory: bool = False):
     """Bind application-owned prompt, shape and correction semantics at Start."""
     packet_fields = set(ProviderRequest.__dataclass_fields__) - {"deadline_monotonic", "send_window_open"}
+    if not advisory:
+        packet_fields.discard("advisory_policy")
     if not real_model:
         packet_fields.discard("real_model_policy")
     if not inference:
@@ -151,6 +154,10 @@ def request_contract_hash(*, inference: bool = False, real_model: bool = False):
             "complete_object_required": True, "intake_requires_confirmation": True},
         "correction": {"maximum_iterations": 1, "original_limits_retained": True,
             "current_synthesis_required": True, "independent_audit_required": True}}
+    if advisory:
+        if not real_model:
+            raise ValueError("Advisory policy requires its context policy")
+        contract["advisory_policy"] = advisory_policy_descriptor()
     if inference:
         contract["inference_policy"] = inference_policy_descriptor()
     if real_model:
@@ -194,6 +201,9 @@ class HTTPProvider:
     def _payload(self, request: ProviderRequest) -> tuple[str, dict, dict]:
         try:
             policy = configured_context_policy(self.configuration)
+            advice = configured_advisory_policy(self.configuration)
+            if advice != request.advisory_policy:
+                raise ValueError("Request advisory policy differs from its configuration")
             real_model = real_model_enabled(request.real_model_policy)
             if policy != request.real_model_policy:
                 raise ValueError("Request context policy differs from its configuration")
@@ -206,6 +216,8 @@ class HTTPProvider:
             instructions += REAL_MODEL_OUTPUT_INSTRUCTIONS
         else:
             instructions += " Keep the response concise: downstream footprint is limited to 8,000 UTF-8 bytes, counted as three times canonical output bytes plus 640 bytes per claim, objection, dissent, critical defect or objection response. Preserve every material concern; use precise short statements."
+        if advisory_enabled(request.advisory_policy):
+            instructions += ADVISORY_OUTPUT_INSTRUCTIONS
         if request.repair:
             instructions += " Repair the previous invalid response using repair_diagnostics. Check JSON paths and permitted IDs. Return a complete corrected object; diagnostics grant no new evidence or permissions."
         try:
@@ -327,13 +339,14 @@ class HTTPProvider:
                     public_text = text
                     try:
                         output = ProviderOutput.model_validate_json(text)
-                        validate_output(output, request)
+                        output, advisories = normalize_advisories(output, request)
+                        output = validate_output(output, request)
                         validated_output = True
                     except (ValueError, ValidationError) as exc:
                         errors = exc.errors(include_input=False, include_context=False) if isinstance(exc, ValidationError) else []
                         diagnostics = tuple({"code": str(error.get("type", "schema_invalid"))[:80], "path": ".".join(str(part) for part in error.get("loc", ()))[:200]} for error in errors[:8])
                         raise ProviderFailure("schema_invalid", retryable=True, diagnostics=diagnostics or ({"code": "schema_invalid", "path": "$"},)) from exc
-            return ProviderResult(output, reported_cost, usage, False, self.provider, self.model, request_identity, public_text)
+            return ProviderResult(output, reported_cost, usage, False, self.provider, self.model, request_identity, public_text, advisories)
         except ProviderFailure as failure:
             failure.provider_request_id = failure.provider_request_id or request_identity
             failure.raw_text = failure.raw_text or public_text
@@ -353,7 +366,7 @@ class HTTPProvider:
                 # The entire body and its scoped output were accepted before
                 # cleanup failed; repeating a paid inference would lose that result.
                 logging.getLogger(__name__).warning("Provider response completed; connection cleanup was unavailable.")
-                return ProviderResult(output, reported_cost, usage, False, self.provider, self.model, request_identity, public_text)
+                return ProviderResult(output, reported_cost, usage, False, self.provider, self.model, request_identity, public_text, advisories)
             code = "connection_failure" if isinstance(exc, httpx.ConnectError) else "timeout" if isinstance(exc, httpx.TimeoutException) else "transport_failure"
             raise ProviderFailure(code, retryable=True, cost_usd=reported_cost, provider_request_id=request_identity, raw_text=public_text) from exc
 

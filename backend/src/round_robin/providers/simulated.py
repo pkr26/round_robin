@@ -7,7 +7,7 @@ import time
 from round_robin.reports.insights import comparable_cost_leaders
 from round_robin.schemas.briefs import DraftBrief
 
-from .base import OutputConstraint, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, validate_output
+from .base import OutputConstraint, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, normalize_advisories, validate_output
 
 
 class SimulatedProvider:
@@ -75,5 +75,6 @@ class SimulatedProvider:
             constraints=constraints, audit_passed=True if request.stage == "audit" else None,
             critical_defects=[], dissent=["Lowest known cost alone does not establish practical suitability."] if selected else [],
         )
-        validate_output(output, request)
-        return ProviderResult(output, Decimal("0"), {"input_tokens": 0, "output_tokens": 0}, True, self.provider, self.model)
+        output, advisories = normalize_advisories(output, request)
+        output = validate_output(output, request)
+        return ProviderResult(output, Decimal("0"), {"input_tokens": 0, "output_tokens": 0}, True, self.provider, self.model, advisories=advisories)

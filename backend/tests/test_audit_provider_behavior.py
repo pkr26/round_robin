@@ -176,9 +176,9 @@ def funded_factory(factory, monkeypatch):
     return factory
 
 
-def _run_for_report(factory, registry, suffix):
+def _run_for_report(factory, registry, suffix, *, config=None):
     brief = quoted_brief("option_z", True, ("100", "101", "200"), False)
-    config = {**run_configuration(Settings(), "simulated"), "mode": "live", "funded": True}
+    config = config or {**run_configuration(Settings(), "simulated"), "mode": "live", "funded": True}
     run_id = seed(factory, brief=brief, suffix=suffix, config=config)
     with factory.begin() as session:
         for policy in lock_policies(session, "owner_test"):
@@ -194,25 +194,53 @@ def _run_for_report(factory, registry, suffix):
         return run.stop_reason, report.content, steps
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="real-llm-robustness-4")
-def test_real_llm_robustness_4(funded_factory):
+@pytest.mark.audit_case("real-llm-robustness-4")
+def test_real_llm_robustness_4(funded_factory, monkeypatch):
+    monkeypatch.delenv("ROUND_ROBIN_REAL_MODEL_V0", raising=False)
     baseline = {provider: WireAdviser(provider) for provider in PROVIDERS}
     _, healthy_report, _ = _run_for_report(funded_factory, baseline, "baseline_question")
     assert healthy_report["recommendation"]["option_id"] == "option_z"
-    registry = {
+    legacy = {
         provider: WireAdviser(provider, synthesis_fault="question" if provider == "openai" else None)
         for provider in PROVIDERS
     }
-    stop_reason, report, steps = _run_for_report(funded_factory, registry, "question")
+    legacy_stop, legacy_report, legacy_steps = _run_for_report(funded_factory, legacy, "legacy_question")
+    legacy_synthesis = next(step for step in legacy_steps if step.stage == "synthesis")
+    assert legacy_stop == "synthesis_unavailable" and legacy_report["recommendation"] is None
+    assert legacy_synthesis.error_code == "unexpected_clarification"
+    assert legacy["openai"].sent.count("synthesis") == 1
+
+    configured = run_configuration(Settings(real_model_v0=True), "simulated")
+    policy = {key: configured[key] for key in ("real_model_policy", "advisory_policy") if key in configured}
+    registry = {
+        provider: WireAdviser(provider, config={**configuration(provider), **policy},
+                              synthesis_fault="question" if provider == "openai" else None)
+        for provider in PROVIDERS
+    }
+    stop_reason, report, steps = _run_for_report(
+        funded_factory, registry, "question", config={**configured, "mode": "live", "funded": True},
+    )
     synthesis = next(step for step in steps if step.stage == "synthesis")
-    if (stop_reason == "synthesis_unavailable" and report["recommendation"] is None
-            and synthesis.error_code == "unexpected_clarification"):
-        assert registry["openai"].sent.count("synthesis") == 1
+    if stop_reason == "synthesis_unavailable" and report["recommendation"] is None:
         raise AuditBehaviorFailure(
             "real-llm-robustness-4", "One advisory question discarded an otherwise valid synthesis",
         )
-    assert report["recommendation"]["option_id"] == healthy_report["recommendation"]["option_id"]
+    assert report["recommendation"] == healthy_report["recommendation"]
     assert any(item["question"] == INSTALLATION_QUESTION for item in report["next_evidence"])
+    assert synthesis.status == "succeeded" and synthesis.calls == 1
+    assert sum(adviser.sent.count("synthesis") for adviser in registry.values()) == 1
+    with funded_factory() as session:
+        receipts = list(session.scalars(select(Attempt).where(Attempt.step_id == synthesis.id)))
+        assert len(receipts) == 1 and Decimal(receipts[0].settled_usd) == Decimal("0.0007")
+        assert receipts[0].configuration.get("advisory_policy") == policy.get("advisory_policy")
+        run = session.get(Run, synthesis.run_id)
+        healthy_run = session.get(Run, "run_baseline_question")
+        assert run.input_snapshot == healthy_run.input_snapshot
+        expected_brief, _ = resolved_brief(run.input_snapshot)
+        for option in expected_brief["options"]:
+            for component in option["cost_components"]:
+                component["source_ref"] = run.configuration["source_aliases"][component["source_ref"]]
+        assert run.configuration["resolved_brief"] == expected_brief
 
 
 @pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="real-llm-robustness-5")
