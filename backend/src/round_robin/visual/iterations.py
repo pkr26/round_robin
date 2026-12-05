@@ -10,9 +10,10 @@ from decimal import Decimal, InvalidOperation
 import math
 
 from round_robin.orchestration.budget import _exact_money
+from round_robin.errors import RoundRobinError
 
 
-class VisualLimit(ValueError):
+class VisualLimit(RoundRobinError):
     pass
 
 

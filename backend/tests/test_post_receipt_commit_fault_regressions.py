@@ -269,14 +269,18 @@ def test_generic_programming_error_is_not_converted_to_saved_state_fence(
         raise ValueError("synthetic programming error")
 
     monkeypatch.setattr(tasks, "advance_run", defect)
-    with pytest.raises(ValueError, match="synthetic programming error"):
-        execute_step(
-            sid, session_factory=factory, adapter_registry={"openai": provider}
-        )
+    outcome = execute_step(
+        sid, session_factory=factory, adapter_registry={"openai": provider}
+    )
+    assert outcome["status"] == "persisted"
     assert provider.calls == 1
     with factory() as session:
         attempt = session.scalar(select(Attempt).where(Attempt.step_id == sid))
         ledger = session.get(BudgetOperation, attempt.id)
         run = session.get(Run, rid)
-        assert attempt.completed_at is None and ledger.status == "reserved"
+        assert attempt.completed_at is not None and ledger.status == "settled"
+        assert attempt.response_json and session.get(Step, sid).result_json
+        assert run.status == "failed" and run.stop_reason == "report_publication_blocked"
         assert not run.configuration.get("saved_state_unavailable")
+    execute_step(sid, session_factory=factory, adapter_registry={"openai": provider})
+    assert provider.calls == 1

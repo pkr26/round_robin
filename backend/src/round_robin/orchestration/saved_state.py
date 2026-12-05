@@ -1,9 +1,10 @@
 """Narrow typed boundary for unreadable saved Step data."""
 
 import json
+from round_robin.errors import RoundRobinError
 
 
-class SavedStateUnreadable(RuntimeError):
+class SavedStateUnreadable(RoundRobinError, RuntimeError):
     """Saved Step JSON cannot be decoded; its private data stays local."""
 
 

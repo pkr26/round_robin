@@ -8,9 +8,11 @@ from round_robin.schemas.discussion import ScopedAssessment
 from round_robin.schemas.runtime import RuntimeDecisionReport
 from round_robin.schemas.views import StoredEvidence
 from sqlalchemy import select
+from round_robin.errors import RoundRobinError
+from round_robin.research.claims import ClaimRejected
 
 
-class UnreadableReport(ValueError):
+class UnreadableReport(RoundRobinError):
     """A saved report failed safe adaptation; private validation inputs stay local."""
 
 
@@ -50,7 +52,12 @@ def verify_report_journal(session, row, run, content, committed):
     # Intentionally redacted, fail-closed recovery reports contain no issue details.
     if (not content.get("issues") and content.get("readiness") is None
         and content.get("recommendation") is None and not content.get("comparison")
-        and content.get("execution_status") in {"failed", "cancelled"}
+        and (content.get("execution_status") in {"failed", "cancelled"}
+            or (content.get("execution_status") == "completed_with_limitations"
+                and content.get("stop_reason") == "evidence_integrity_failed"
+                and content.get("evidence_ids") == []
+                and "Stored evidence could not be validated and is unavailable in this report."
+                    in content.get("main_reasons", [])))
         and content.get("readiness_dimensions") is None
         and not any(content.get("decision_insights", {}).get(key) for key in ("tied_lowest_cost_option_ids", "failed_option_ids", "cost_comparison_blocker", "cost_frontier_option_ids", "dominated_option_ids", "unresolved_option_ids", "sensitivity", "preference_order"))
         and not content.get("calculations") and not content.get("claim_ids")
@@ -236,5 +243,5 @@ def read_runtime_report(session, row) -> dict:
                         or any(scoped_records[ref].sha256 != digest for ref, digest in assessment.evidence_hashes.items())):
                     raise ValueError
         return report.model_dump(mode="json")
-    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+    except (UnreadableReport, ClaimRejected, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         raise UnreadableReport("Saved report could not be safely read at its original version and cutoff") from None

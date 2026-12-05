@@ -16,6 +16,9 @@ def require_owner(request: Request) -> str:
         safe_cancel = request.method == "POST" and request.url.path.endswith("/cancel") and request.url.path.startswith(("/api/runs/", "/api/design-sessions/"))
         if policy and policy.metadata_json.get("durability_compromised") and request.method not in {"GET", "HEAD", "OPTIONS"} and not safe_cancel:
             raise HTTPException(503, detail={"code": "durability_compromised", "message": "Storage or backup durability requires operator recovery before writes resume", "retry_scope": "none"})
+    # Revalidate the guarded file view after the DB policy observation.
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and not safe_cancel and marker_pending(settings.artifact_directory, control_directory=settings.durability_control_directory):
+        raise HTTPException(503, detail={"code": "durability_compromised", "message": "Independent storage recovery is required before writes resume", "retry_scope": "none"})
     identity_provider = getattr(request.app.state, "identity_provider", None)
     if identity_provider is not None:
         return identity_provider(request)
@@ -30,9 +33,11 @@ def require_owner(request: Request) -> str:
 
 def get_db(request: Request):
     from round_robin.operations.durability import marker_pending
+    from round_robin.storage_failures import preserve_storage_failure
     settings = request.app.state.settings
     safe_cancel = request.method == "POST" and request.url.path.endswith("/cancel") and request.url.path.startswith(("/api/runs/", "/api/design-sessions/"))
     if request.method not in {"GET", "HEAD", "OPTIONS"} and not safe_cancel and marker_pending(settings.artifact_directory, control_directory=settings.durability_control_directory):
         raise HTTPException(503, detail={"code": "durability_compromised", "message": "Independent storage recovery is required before writes resume", "retry_scope": "none"})
-    with request.app.state.session_factory() as session:
-        yield session
+    with preserve_storage_failure() as remember, request.app.state.session_factory() as session:
+        with remember():
+            yield session

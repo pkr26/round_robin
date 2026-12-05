@@ -28,29 +28,37 @@ from backend.tests.test_orchestration import seed
 @pytest.mark.parametrize("reported", [False, True])
 @pytest.mark.parametrize("persistent", [False, True])
 def test_wall_clock_jump_in_recovery_preserves_settlement_and_finalizes(factory, monkeypatch, code, reported, persistent):
+    from round_robin.worker import tasks
+
     run_id = seed(factory)
     with factory.begin() as session:
         advance_run(session, lock_work_run(session, run_id))
         step_id = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "intake"))
-    seen = {"after_provider": False, "post_calls": 0}
-    real_utcnow = utcnow
+    recovery_clock_reads = 0
+    original_plan = tasks.plan_recovery
+
     def clock():
-        if seen["after_provider"]:
-            seen["post_calls"] += 1
-            if seen["post_calls"] == 3 or persistent and seen["post_calls"] > 3:
-                return real_utcnow() - timedelta(seconds=10)
-        return real_utcnow()
-    monkeypatch.setattr(budget, "utcnow", clock)
+        nonlocal recovery_clock_reads
+        recovery_clock_reads += 1
+        if recovery_clock_reads == 1 or persistent:
+            return utcnow() - timedelta(seconds=10)
+        return utcnow()
+
+    def plan_with_clock_jump(*args, **kwargs):
+        monkeypatch.setattr(budget, "utcnow", clock)
+        return original_plan(*args, **kwargs)
+
+    monkeypatch.setattr(tasks, "plan_recovery", plan_with_clock_jump)
+
     class FailingProvider(SimulatedProvider):
         def generate(self, request):
             self.calls += 1
-            seen["after_provider"] = True
             raise ProviderFailure(code, retryable=code == "timeout", may_have_sent=True,
                                   cost_usd=Decimal(0) if reported else None, provider_request_id="synthetic_request")
     first, fallback = FailingProvider("openai"), SimulatedProvider("anthropic")
     result = execute_step(step_id, session_factory=factory, adapter_registry={"openai": first, "anthropic": fallback})
     assert result["status"] == "persisted" and first.calls == 1 and fallback.calls == 0
-    assert seen["post_calls"] >= 3
+    assert recovery_clock_reads >= 1
     with factory() as session:
         run, step = session.get(Run, run_id), session.get(Step, step_id)
         attempt = session.scalar(select(Attempt).where(Attempt.step_id == step_id))
@@ -66,7 +74,7 @@ def test_wall_clock_jump_in_recovery_preserves_settlement_and_finalizes(factory,
         usage = read_runtime_report(session, saved)["usage"]
         assert usage["status"] == ("reported" if reported else "unknown")
         assert (usage["actual_cost"] is None) is (not reported)
-        monkeypatch.setattr(budget, "utcnow", real_utcnow)
+        monkeypatch.setattr(budget, "utcnow", utcnow)
         with pytest.raises(budget.BudgetDenied, match="clock_regression"):
             budget.remaining_active(run)
 

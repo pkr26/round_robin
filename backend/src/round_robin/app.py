@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .storage_failures import DurableStorageFailure, durable_storage_write, preserve_storage_failure, sync_storage_directory
 from .configuration import Settings
 from .database.models import Base
 from .database.session import configure_database
@@ -59,24 +60,31 @@ class JsonBodyLimit:
 
 
 def _record_manifest(path: Path, meeting_id: str, owner: str, fence: int):
-    import errno
-    import fcntl
-    import stat
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise OSError(errno.EINVAL, "Deletion manifest must be a regular private file")
-        os.fchmod(handle.fileno(), 0o600)
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        handle.write(json.dumps({"meeting_id": meeting_id, "owner_id": owner, "execution_fence": fence}, separators=(",", ":")) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    directory = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    with preserve_storage_failure() as remember:
+        import errno
+        import fcntl
+        import stat
+        with remember(), durable_storage_write():
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                with remember(), durable_storage_write():
+                    handle = os.fdopen(descriptor, "a", encoding="utf-8")
+            except BaseException:
+                with remember(), durable_storage_write():
+                    os.close(descriptor)
+                raise
+            with handle:
+                with remember(), durable_storage_write():
+                    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                        raise OSError(errno.EINVAL, "Deletion manifest must be a regular private file")
+                    os.fchmod(handle.fileno(), 0o600)
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                    handle.write(json.dumps({"meeting_id": meeting_id, "owner_id": owner, "execution_fence": fence}, separators=(",", ":")) + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+        with remember():
+            sync_storage_directory(path.parent)
 
 
 def create_app(database_url: str | None = None, *, settings: Settings | None = None, initialize: bool = False) -> FastAPI:
@@ -157,8 +165,7 @@ def create_app(database_url: str | None = None, *, settings: Settings | None = N
 
     @application.exception_handler(OSError)
     async def storage_failure(request: Request, exception: OSError):
-        import errno
-        if exception.errno in {errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EROFS, errno.EACCES, errno.EPERM}:
+        if isinstance(exception, DurableStorageFailure):
             from .operations.durability import mark_failure
             mark_failure(session_factory, "artifact_storage_failed", artifact_directory=configuration.artifact_directory, control_directory=configuration.durability_control_directory)
         return JSONResponse({"error": {"code": "storage_unavailable", "message": "Storage could not be confirmed; reconcile the original action before retrying", "retry_scope": "original_command", "command_outcome": "unknown"}}, status_code=503)
@@ -201,6 +208,8 @@ def create_app(database_url: str | None = None, *, settings: Settings | None = N
                     return JSONResponse({"status": "not_ready", "reason": "durability_compromised"}, status_code=503)
                 if policy and (policy.get("restore_quarantine") or policy.get("dispatch_locked")):
                     return JSONResponse({"status": "not_ready", "reason": "restoration_or_dispatch_quarantine"}, status_code=503)
+                if marker_pending(configuration.artifact_directory, control_directory=configuration.durability_control_directory):
+                    return JSONResponse({"status": "not_ready", "reason": "durability_compromised"}, status_code=503)
         except Exception:
             return JSONResponse({"status": "not_ready", "reason": "database_or_migrations_unavailable"}, status_code=503)
         return {"status": "ready", "schema_version": configuration.schema_version}

@@ -53,6 +53,9 @@ def test_backup_is_private_integrity_bound_and_never_overwrites(prepared, tmp_pa
 
 def test_restore_reapplies_newer_deletions_preserves_unknowns_and_quarantines(prepared, tmp_path):
     app, meeting, run, start, settings = prepared
+    current = utcnow()
+    with app.state.session_factory.begin() as session:
+        session.add(BudgetOperation(id="operation_unknown_current", run_id=run["id"], owner_id="owner_local", kind="model", status="unknown", reserved_usd="0.40", settled_usd=None, authorized_at=current, metadata_json={"model_call": True}))
     source = tmp_path / "backup"
     manifest = settings.artifact_directory.parent / "deletion-manifest.jsonl"
     backup(app.state.engine, settings.artifact_directory, source, manifest)
@@ -69,7 +72,15 @@ def test_restore_reapplies_newer_deletions_preserves_unknowns_and_quarantines(pr
         assert session.get(Command, ("owner_local", start["command_id"])).gone is True
         operation = session.get(BudgetOperation, "operation_unknown")
         assert operation.status == "unknown"
-        assert str(operations_exposure([operation], period="daily")) == "0.40"
+        assert operation.settled_usd is None
+        assert str(operations_exposure([operation])) == "0.40"
+        current_operation = session.get(BudgetOperation, "operation_unknown_current")
+        assert current_operation.status == "unknown" and current_operation.settled_usd is None
+        for period in ("daily", "monthly"):
+            assert str(operations_exposure([operation], now=operation.authorized_at, period=period)) == "0.40"
+            assert operations_exposure([operation], now=current, period=period) == 0
+            assert str(operations_exposure([current_operation], now=current, period=period)) == "0.40"
+        assert str(operations_exposure([operation, current_operation])) == "0.80"
         policy = session.scalar(select(PolicyBucket).where(PolicyBucket.key == "deployment"))
         assert policy.spending_locked is True
         assert policy.metadata_json["dispatch_locked"] is True
@@ -103,7 +114,26 @@ def test_conservative_operator_booking_cannot_settle_or_renew_period_headroom(pr
     assert result["uncertainty_released"] is False
     with app.state.session_factory() as session:
         operation = session.get(BudgetOperation, "operation_unknown")
-        assert str(operations_exposure([operation], period="monthly")) == "0.50"
+        assert operation.status == "unknown" and operation.settled_usd is None
+        assert str(operations_exposure([operation])) == "0.50"
+        for period in ("daily", "monthly"):
+            assert str(operations_exposure([operation], now=operation.authorized_at, period=period)) == "0.50"
+            assert operations_exposure([operation], period=period) == 0
+
+
+def test_current_period_conservative_operator_booking_keeps_period_exposure(prepared):
+    app, _, _, _, _ = prepared
+    now = utcnow()
+    with app.state.session_factory.begin() as session:
+        session.get(BudgetOperation, "operation_unknown").authorized_at = now
+    result = reconcile(app.state.session_factory, "operation_unknown", conservative_usd="0.50")
+    assert result["status"] == "unknown"
+    assert result["uncertainty_released"] is False
+    with app.state.session_factory() as session:
+        operation = session.get(BudgetOperation, "operation_unknown")
+        assert operation.status == "unknown" and operation.settled_usd is None
+        for period in (None, "daily", "monthly"):
+            assert str(operations_exposure([operation], now=now, period=period)) == "0.50"
 
 
 def test_final_operation_bound_receipt_can_reconcile_provider_accounting(prepared, tmp_path):

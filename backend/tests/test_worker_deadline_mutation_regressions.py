@@ -4,9 +4,11 @@ import socket
 from types import SimpleNamespace
 
 import pytest
-from round_robin.database.models import Attempt, Run, Step
+from round_robin.database.models import Attempt, BudgetOperation, Run, Step
 from round_robin.orchestration.admission import lock_work_run
 from round_robin.orchestration.controller import advance_run
+from round_robin.orchestration.budget import BudgetDenied
+from round_robin.orchestration.protocol import request_window_seconds
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.worker import tasks
 from sqlalchemy import select
@@ -52,6 +54,7 @@ def test_request_deadline_preserves_stage_finish_reserve(
         }
     step = SimpleNamespace(
         id="deadline_step",
+        provider="openai",
         stage=stage,
         stage_iteration=0,
         role_slot_id=stage,
@@ -59,9 +62,22 @@ def test_request_deadline_preserves_stage_finish_reserve(
         error_code=None,
     )
     monkeypatch.setattr(tasks, "remaining_active", lambda run: remaining)
+    # Preserve the original reserve arithmetic without treating a positive
+    # but unusable window as permission to authorize a provider call.
+    assert min(90, request_window_seconds(stage=stage, remaining_seconds=remaining,
+                                        reserved_finish_seconds=240)) == expected
     with factory() as session:
-        request = tasks.build_request(session, session.get(Run, run_id), step)
-    assert request.timeout_seconds == expected
+        run = session.get(Run, run_id)
+        if expected < 60:
+            with pytest.raises(BudgetDenied, match="^finish_time_reserve$"):
+                tasks.build_request(session, run, step)
+            assert step.calls == 0
+            assert session.scalar(select(Attempt).where(Attempt.run_id == run_id)) is None
+            assert session.scalar(select(BudgetOperation).where(
+                BudgetOperation.run_id == run_id, BudgetOperation.kind == "model")) is None
+        else:
+            request = tasks.build_request(session, run, step)
+            assert request.timeout_seconds == expected
 
 
 def test_no_provider_authorization_at_exhausted_finish_reserve(factory, monkeypatch):
@@ -101,6 +117,7 @@ def test_deadline_uses_saved_run_active_time(factory):
         run.active_started_at = None
     step = SimpleNamespace(
         id="deadline_step",
+        provider="openai",
         stage="proposal",
         stage_iteration=0,
         role_slot_id="proposal",
@@ -108,5 +125,16 @@ def test_deadline_uses_saved_run_active_time(factory):
         error_code=None,
     )
     with factory() as session:
-        request = tasks.build_request(session, session.get(Run, run_id), step)
-    assert request.timeout_seconds == 35
+        run = session.get(Run, run_id)
+        assert request_window_seconds(stage="proposal", remaining_seconds=600 - run.active_seconds,
+                                      reserved_finish_seconds=240) == 35
+        with pytest.raises(BudgetDenied, match="^finish_time_reserve$"):
+            tasks.build_request(session, run, step)
+        assert step.calls == 0
+        assert session.scalar(select(Attempt).where(Attempt.run_id == run_id)) is None
+        assert session.scalar(select(BudgetOperation).where(
+            BudgetOperation.run_id == run_id, BudgetOperation.kind == "model")) is None
+        # A saved clock that leaves the entire useful minimum is admissible.
+        run.active_seconds = 275
+        request = tasks.build_request(session, run, step)
+        assert request.timeout_seconds == 60

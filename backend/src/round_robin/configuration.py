@@ -60,6 +60,7 @@ class Settings:
     max_queued_per_owner: int = 3
     max_meetings_per_owner: int = 100
     schema_version: str = "1"
+    real_model_v0: bool = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_REAL_MODEL_V0", "0") == "1")
 
     def __post_init__(self) -> None:
         # Browser Origin serialization lowercases hosts, omits default HTTPS

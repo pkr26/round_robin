@@ -2008,6 +2008,29 @@ export interface components {
              */
             disposition: "pending" | "addressed" | "persistent" | "regressed" | "declined";
         };
+        /** FinishCostQuote */
+        FinishCostQuote: {
+            /**
+             * Currency
+             * @default USD
+             * @constant
+             */
+            currency: "USD";
+            /** Maximum Usd */
+            maximum_usd: string;
+            /** Protected Finish Usd */
+            protected_finish_usd: string;
+            /** Expected Usd */
+            expected_usd: string | null;
+            /** Feasible */
+            feasible: boolean;
+            /**
+             * Basis
+             * @default conservative_bounds
+             * @constant
+             */
+            basis: "conservative_bounds";
+        };
         /** FinishPolicy */
         FinishPolicy: {
             /**
@@ -2663,6 +2686,7 @@ export interface components {
             mode: "simulated" | "live";
             limits: components["schemas"]["Limits"];
             finish_policy: components["schemas"]["FinishPolicy"];
+            cost_estimate?: components["schemas"]["FinishCostQuote"] | null;
             /** Configuration */
             configuration: {
                 [key: string]: unknown;

@@ -1,4 +1,5 @@
 """One immutable authorized image/vision operation per isolated worker task."""
+from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -15,16 +16,19 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from round_robin.configuration import settings
-from round_robin.database.models import Attempt, BudgetOperation, Meeting, PolicyBucket, utcnow
+from round_robin.database.models import Attempt, BudgetOperation, Meeting, PolicyBucket, Run, utcnow
 from round_robin.database.services import lock_policies, new_id
 from round_robin.database.session import SessionLocal
 from round_robin.database.visual_models import DesignOperation, DesignReview, DesignSession, DesignVersion
-from round_robin.orchestration.budget import BudgetDenied, _exact_money, _policy_checks, amount, aware, reconcile_operation
+from round_robin.operations.durability import authorization_marker_state, guard_authorization_commit
+from round_robin.orchestration.budget import BudgetDenied, DurabilityCutoffPending, _exact_money, _policy_checks, amount, aware, reconcile_operation
 from round_robin.orchestration.admission import attempt_capacity_provider, attempt_occupies_capacity
+from round_robin.storage_failures import DurableStorageFailure, preserve_storage_failure
 from round_robin.providers.base import ProviderFailure
 from round_robin.providers.images import ImageAuthorization, ImageFundingLocked, configured_image_provider, verify_image_configuration
 from round_robin.schemas.common import money
-from round_robin.visual.assets import validate_canonical_raster
+from round_robin.visual.assets import UnsafeRaster, validate_canonical_raster
+from round_robin.visual.capacity import IMAGE_LEASE_SECONDS, image_capacity_expiry
 from round_robin.visual.iterations import VisualLimit, VisualState
 from round_robin.visual.finish import valid_visual_finish_pool
 from round_robin.visual.jobs import request_hash
@@ -49,8 +53,11 @@ image_app.conf.update(task_acks_late=True, task_reject_on_worker_lost=True, work
                       task_soft_time_limit=630, task_time_limit=660, worker_concurrency=1,
                       broker_transport_options={"visibility_timeout": 900}, result_backend_transport_options={"visibility_timeout": 900},
                       visibility_timeout=900, task_default_queue=os.environ.get("ROUND_ROBIN_IMAGE_TASK_QUEUE", "round_robin_images"))
-IMAGE_LEASE_SECONDS = 720
 IMAGE_HEARTBEAT_SECONDS = 10
+
+
+class _ImagePublicationUnavailable(Exception):
+    """The authorized image result could not be stored in this operation."""
 
 
 def _readable_operation_payload(payload):
@@ -84,11 +91,22 @@ def _locked_design(session, operation_id):
     return design, operation, (meeting, deployment)
 
 
-def _authority(design, operation, scope, *, artifact_directory=None, session=None):
+def _authority(design, operation, scope, *, artifact_directory=None, session=None, authorizing=False):
     from round_robin.operations.durability import marker_pending
-    if marker_pending(artifact_directory, session=session):
+
+    if not authorizing and marker_pending(artifact_directory, session=session):
         raise VisualLimit("Independent storage recovery is required")
     meeting, deployment = scope
+    if deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine"):
+        raise VisualLimit("Visual dispatch is paused")
+    if authorizing:
+        if deployment.metadata_json.get("durability_compromised"):
+            raise BudgetDenied("durability_compromised")
+        blocked, cutoff_pending = authorization_marker_state(artifact_directory, session=session)
+        if cutoff_pending:
+            raise DurabilityCutoffPending("durability_compromised")
+        if blocked:
+            raise VisualLimit("Independent storage recovery is required")
     payload = operation.payload
     if payload.get("kind") not in {"vision", "generation", "edit"}:
         raise VisualLimit("Unsupported visual inference operation")
@@ -98,8 +116,6 @@ def _authority(design, operation, scope, *, artifact_directory=None, session=Non
         raise VisualLimit("Generation/editing differs from the frozen mode or configured generator")
     if not meeting or meeting.deleted_at or design.status != "active" or design.execution_fence != payload["fence"] or design.deployment_epoch != payload["epoch"] or deployment.metadata_json.get("deployment_epoch", design.deployment_epoch) != design.deployment_epoch:
         raise VisualLimit("Visual operation authority is deleted, stale or restored")
-    if deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine"):
-        raise VisualLimit("Visual dispatch is paused")
     if (payload.get("owner_id"), payload.get("session_id")) != (design.owner_id, design.id):
         raise VisualLimit("Visual operation belongs to a different owner/session")
     verify_image_configuration(design.configuration)
@@ -111,29 +127,35 @@ def _proxy(design):
         configuration={**config, "limits": {"per_run_usd": str(min(amount(design.maximum_usd), amount(config["maximum_usd"]))), "owner_daily_usd": config["owner_daily_usd"], "owner_monthly_usd": config["owner_monthly_usd"], "deployment_daily_usd": config["deployment_daily_usd"], "deployment_monthly_usd": config["deployment_monthly_usd"]}})
 
 
+def _image_policy_checks(session, proxy, extra, **kwargs):
+    try:
+        _policy_checks(session, proxy, extra, **kwargs)
+    except BudgetDenied as error:
+        if str(error) == "durability_compromised":
+            # The shared check also closes for writer contention. Recheck
+            # before making that denial terminal for an unsent operation.
+            deployment = session.scalar(select(PolicyBucket).where(PolicyBucket.key == "deployment"))
+            if deployment is not None and not deployment.metadata_json.get("durability_compromised"):
+                blocked, _ = authorization_marker_state(session=session)
+                if not blocked:
+                    raise DurabilityCutoffPending("durability_compromised") from None
+        raise
+
+
 def _capacity(session, design, operation):
+    # Personal admission reserves priority for the whole text active interval,
+    # including the gap between admission and its first worker authorization.
+    if session.scalar(select(Run.id).where(Run.status == "running").limit(1)):
+        return False
     active_text = [attempt for attempt in session.scalars(select(Attempt).where(Attempt.status == "authorized", Attempt.completed_at.is_(None))) if attempt_occupies_capacity(session, attempt)]
     if any(attempt_capacity_provider(session, attempt) is None for attempt in active_text):
         return False
     active_images = []
     for current, owner in session.execute(select(DesignOperation, DesignSession).outerjoin(DesignSession, DesignSession.id == DesignOperation.session_id)):
-        data = current.payload
-        if owner is None:
-            raise VisualLimit("Saved visual operation scope is unavailable")
-        if not _readable_operation_payload(data):
-            # Purge strips the kind, but a fenced queued/terminal tombstone cannot
-            # dispatch. Authorized or unknown tombstones remain ambiguous.
-            if owner.status == "deleted" and isinstance(data, dict) and isinstance(data.get("status"), str):
-                if data.get("status") in {"queued", "blocked", "completed", "failed", "fenced", "reserved", "released", "settled"}:
-                    continue
-                if data.get("status") in {"authorized", "unknown"}:
-                    # Purge removes the lease and kind, so it cannot establish
-                    # that an already authorized request has stopped running.
-                    active_images.append(current)
-                    continue
-            raise VisualLimit("Saved visual operation metadata is unavailable")
-        expiry = data.get("lease_expires_at")
-        if current.id != operation.id and data.get("status") == "authorized" and expiry and aware(datetime.fromisoformat(expiry)) > utcnow():
+        if current.id == operation.id:
+            continue
+        expiry = image_capacity_expiry(session, current, owner)
+        if expiry is not None and expiry > aware(utcnow()):
             active_images.append(current)
     if len(active_text) + len(active_images) >= 3 or sum(item.provider == operation.provider for item in active_text + active_images) >= 2:
         return False
@@ -152,21 +174,25 @@ def _reserve_operation(session, design, operation, state, *, request_seconds=0):
         raise VisualLimit("Frozen operation price differs from configured conservative pricing")
     if session.get(BudgetOperation, operation.id):
         raise VisualLimit("An immutable visual authorization cannot be sent again")
+    authorized_at = utcnow()
     proxy = _proxy(design)
     tag = payload.get("review_pool_tag") or (payload.get("target_version_id") if kind == "vision" else payload["step_id"])
     pool_id = f"visualfinish_{design.id}"
     pool = _checked_finish_pool(session, design)
     if pool is None:
-        pool = BudgetOperation(id=pool_id, run_id=design.id, owner_id=design.owner_id, kind="visual_finish_hold", status="held", reserved_usd="0", settled_usd=None, authorized_at=utcnow(), metadata_json={"target_tag": None, "roles_remaining": []})
+        pool = BudgetOperation(id=pool_id, run_id=design.id, owner_id=design.owner_id, kind="visual_finish_hold", status="held", reserved_usd="0", settled_usd=None, authorized_at=authorized_at, metadata_json={"target_tag": None, "roles_remaining": []})
         session.add(pool)
         session.flush()
     if pool.metadata_json.get("target_tag") != tag:
         if pool.metadata_json.get("roles_remaining"):
             raise VisualLimit("Finish the current candidate's required reviews before another image")
         required = sum((amount(config["vision_prices"][critic]) for critic in config["critic_providers"]), Decimal("0"))
-        _policy_checks(session, proxy, required)
+        _image_policy_checks(session, proxy, required, now=authorized_at)
         pool.reserved_usd = str(required)
         pool.status = "held"
+        # The validated empty pool holds no prior liability. Its refill is a
+        # new allocation; paid operation rows retain their original dates.
+        pool.authorized_at = authorized_at
         pool.metadata_json = {"target_tag": tag, "roles_remaining": list(config["critic_providers"]), "pool_version": pool.metadata_json.get("pool_version", 0) + 1}
     roles = list(pool.metadata_json["roles_remaining"])
     transfer = kind == "vision" and provider in roles
@@ -175,13 +201,14 @@ def _reserve_operation(session, design, operation, state, *, request_seconds=0):
     remaining_hold = amount(pool.reserved_usd) - bound if transfer else amount(pool.reserved_usd)
     if remaining_hold < 0:
         raise VisualLimit("The required review pool is underfunded")
-    _policy_checks(session, proxy, Decimal("0") if transfer else bound)
+    _image_policy_checks(session, proxy, bound, now=authorized_at,
+                         hold_debit=(pool, bound) if transfer else None)
     state.authorize(operation.id, payload["step_id"], kind, str(bound), now=utcnow().timestamp(), expected_fence=design.execution_fence, epoch=design.deployment_epoch,
         review_money=str(remaining_hold), review_calls=len(next_roles), review_seconds=95 * len(next_roles), request_seconds=request_seconds)
     if transfer:
         pool.reserved_usd = str(remaining_hold)
         pool.metadata_json = {**pool.metadata_json, "roles_remaining": next_roles}
-    ledger = BudgetOperation(id=operation.id, run_id=design.id, owner_id=design.owner_id, kind=f"visual_{kind}", status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=utcnow(), metadata_json={"model_call": True, "step_id": payload["step_id"], "provider": provider, "session_id": design.id, "epoch": design.deployment_epoch, "fence": design.execution_fence})
+    ledger = BudgetOperation(id=operation.id, run_id=design.id, owner_id=design.owner_id, kind=f"visual_{kind}", status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=authorized_at, metadata_json={"model_call": True, "step_id": payload["step_id"], "provider": provider, "session_id": design.id, "epoch": design.deployment_epoch, "fence": design.execution_fence, "executor_capacity": {"completed": False}})
     session.add(ledger)
     return ImageAuthorization(operation.id, design.owner_id, design.id, str(bound), design.execution_fence, design.deployment_epoch, payload["step_id"])
 
@@ -353,11 +380,18 @@ def _heartbeat(operation_id, token, session_factory, stop):
             return
 
 
+def _defer_dispatch(operation):
+    operation.payload = {
+        **operation.payload, "dispatch_status": "pending", "published_at": None,
+        "due_at": (utcnow() + timedelta(seconds=2)).isoformat(),
+    }
+
+
 def execute_image_operation(operation_id, *, session_factory=SessionLocal, provider_registry=None, artifact_directory=None):
     artifact_directory = Path(artifact_directory or settings.artifact_directory)
     token = new_id("imagelease")
     try:
-        with session_factory() as session, session.begin():
+        with session_factory() as session, ExitStack() as commit_guard, session.begin():
             design, operation, scope = _locked_design(session, operation_id)
             if not design:
                 return {"status": "already_authorized_or_settled"}
@@ -368,9 +402,9 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
             try:
                 if _close_unserviceable_design(session, design):
                     return {"status": "blocked"}
-                _authority(design, operation, scope, session=session, artifact_directory=artifact_directory)
+                _authority(design, operation, scope, session=session, artifact_directory=artifact_directory, authorizing=True)
                 if not _capacity(session, design, operation):
-                    operation.payload = {**operation.payload, "dispatch_status": "pending", "published_at": None, "due_at": (utcnow() + timedelta(seconds=2)).isoformat()}
+                    _defer_dispatch(operation)
                     return {"status": "capacity_wait"}
                 # A failed capacity/price/storage check must not commit a partial
                 # reservation or consume counters without dispatch authority.
@@ -384,7 +418,7 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
                         design.state = asdict(state)
                     # Validate existing deployment exposure before even
                     # provider preflight; unreadable liabilities are not zero.
-                    _policy_checks(session, _proxy(design), Decimal("0"))
+                    _image_policy_checks(session, _proxy(design), Decimal("0"))
                     provider = provider_registry[operation.provider] if provider_registry is not None else configured_image_provider(operation.provider, design.configuration)
                     if operation.payload["kind"] in {"vision", "edit"}:
                         version_id = operation.payload.get("target_version_id") or operation.payload.get("parent_version_id")
@@ -407,7 +441,12 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
                     design.state = asdict(state)
                     authorized_request_hash, authorized_provider = request_hash(packet), operation.provider
                     operation.payload = {**operation.payload, "status": "authorized", "dispatch_status": "done", "request_hash": authorized_request_hash, "lease_owner": token, "lease_expires_at": (utcnow() + timedelta(seconds=IMAGE_LEASE_SECONDS)).isoformat(), "receipt": packet.get("receipt"), "storage_reservation_id": storage_id, "authorized_at": utcnow().isoformat()}
-            except (VisualLimit, ImageFundingLocked, BudgetDenied, ValueError, KeyError) as error:
+                    commit_guard.enter_context(guard_authorization_commit(session, artifact_directory=artifact_directory))
+            except DurabilityCutoffPending:
+                # The authorization savepoint rolled back before rescheduling.
+                _defer_dispatch(operation)
+                return {"status": "dispatch_paused"}
+            except (VisualLimit, UnsafeRaster, ImageFundingLocked, BudgetDenied, ValueError, KeyError) as error:
                 operation.payload = {**operation.payload, "status": "blocked", "dispatch_status": "done", "error_code": type(error).__name__}
                 return {"status": "blocked"}
     except SQLAlchemyError:
@@ -439,7 +478,7 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
             heartbeat.join(timeout=1)
     for attempt in range(3):
         try:
-            with session_factory() as session, session.begin():
+            with preserve_storage_failure() as remember, session_factory() as session, session.begin():
                 design, operation, scope = _locked_design(session, operation_id)
                 if not design:
                     return {"status": "persistence_unconfirmed"}
@@ -488,6 +527,7 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
                                          "usage_status": "reported" if cost is not None else "unknown", "lease_owner": None, "lease_expires_at": None}
                     return {"status": "ledger_integrity_unavailable"}
                 if operation.payload.get("status") != "authorized":
+                    ledger.metadata_json = {**ledger.metadata_json, "executor_capacity": {"completed": True}}
                     if ledger and ledger.status in {"reserved", "unknown"} and cost is not None:
                         reconcile_operation(session, operation_id, cost, "reported")
                         state = VisualState(**design.state)
@@ -499,7 +539,7 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
                     return {"status": "late_or_already_settled"}
                 ledger = reconcile_operation(session, operation_id, cost, "reported" if cost is not None else "unknown")
                 request_id = result.get("provider_request_id") if result else failure.provider_request_id
-                ledger.metadata_json = {**ledger.metadata_json, "provider_request_id": request_id}
+                ledger.metadata_json = {**ledger.metadata_json, "provider_request_id": request_id, "executor_capacity": {"completed": True}}
                 state = VisualState(**design.state)
                 state.settle(operation_id, str(cost) if cost is not None else None)
                 eligible = operation.payload.get("lease_owner") == token
@@ -511,35 +551,66 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
                 design.state = asdict(state)
                 if eligible and result:
                     try:
-                        # A malformed artifact/critique must roll back only
-                        # publication, preserving the usage just reconciled.
-                        with session.begin_nested():
+                        # Publication rolls back independently of reported usage.
+                        with session.begin_nested(), remember():
                             if packet["kind"] == "vision":
                                 version = session.get(DesignVersion, packet["receipt"]["version_id"])
                                 receipt = PixelReceipt(**{**packet["receipt"], "views": tuple(packet["receipt"]["views"])})
                                 commit_review(session, design, version, Critique.model_validate(result["critique"]), receipt, expected_fence=authorization.fence)
                             else:
                                 raster = validate_canonical_raster(result["image_bytes"])
-                                version = commit_version(session, design, raster, artifact_directory / "visual", expected_fence=authorization.fence, parent_version_id=operation.payload.get("parent_version_id") if packet["kind"] == "edit" else None, generator_provider=operation.provider, source_kind="edit" if packet["kind"] == "edit" else "generated", operation_id=operation_id, storage_reservation_id=operation.payload["storage_reservation_id"])
+                                try:
+                                    version = commit_version(
+                                        session, design, raster, artifact_directory / "visual",
+                                        expected_fence=authorization.fence,
+                                        parent_version_id=operation.payload.get("parent_version_id") if packet["kind"] == "edit" else None,
+                                        generator_provider=operation.provider,
+                                        source_kind="edit" if packet["kind"] == "edit" else "generated",
+                                        operation_id=operation_id,
+                                        storage_reservation_id=operation.payload["storage_reservation_id"],
+                                    )
+                                except DurableStorageFailure:
+                                    raise
+                                except OSError:
+                                    # Translate inside the savepoint, where the
+                                    # error comes from publication itself.
+                                    raise _ImagePublicationUnavailable from None
                                 version.provenance = {**version.provenance, "review_pool_tag": operation.payload.get("review_pool_tag") or operation.payload["step_id"], "provider_request_id": request_id, "edit_intent": operation.payload.get("edit_intent", []), "finding_dispositions": operation.payload.get("finding_dispositions", {}), **({"edit_bundle": packet["edit_bundle"], "edit_bundle_hash": packet["edit_bundle_hash"]} if packet.get("edit_bundle") else {})}
                                 queue_version_reviews(session, design, version)
                         operation.payload = {**operation.payload, "status": "completed", "provider_request_id": request_id, "usage_status": "reported" if cost is not None else "unknown", "lease_owner": None, "lease_expires_at": None}
-                    except (VisualLimit, ValueError, KeyError, TypeError):
-                        remove_unreferenced_assets(session, design, artifact_directory)
+                    except _ImagePublicationUnavailable:
+                        # The raster store owns cleanup of its failed writes.
+                        failure = ProviderFailure("storage_unavailable")
+                    except (VisualLimit, UnsafeRaster, ValueError, KeyError, TypeError):
+                        try:
+                            with remember():
+                                remove_unreferenced_assets(session, design, artifact_directory)
+                        except DurableStorageFailure:
+                            raise
+                        except OSError:
+                            # An incomplete local cleanup preserves the receipt.
+                            pass
                         failure = ProviderFailure("invalid_image_result")
                 if not eligible or failure:
-                    operation.payload = {**operation.payload, "status": "failed" if eligible and failure else "fenced", "error_code": failure.code if failure else "late_image_result_fenced", "provider_request_id": request_id, "lease_owner": None, "lease_expires_at": None}
+                    operation.payload = {
+                        **operation.payload,
+                        "status": "failed" if eligible and failure else "fenced",
+                        "error_code": failure.code if failure else "late_image_result_fenced",
+                        "provider_request_id": request_id,
+                        "usage_status": "reported" if cost is not None else "unknown",
+                        "lease_owner": None, "lease_expires_at": None,
+                    }
                     _release_linked_storage(session, design, operation)
                 _release_unused_pool(session, design)
             return {"status": "persisted"}
         except (SQLAlchemyError, OSError) as error:
-            if isinstance(error, OSError):
+            if isinstance(error, DurableStorageFailure):
                 from round_robin.operations.durability import mark_failure
                 mark_failure(session_factory, "artifact_storage_failed", artifact_directory=artifact_directory, control_directory=settings.durability_control_directory)
             if attempt == 2:
                 return {"status": "persistence_unconfirmed"}
             time.sleep(.25 * (attempt + 1))
-        except (VisualLimit, ValueError):
+        except (VisualLimit, UnsafeRaster, ValueError):
             return {"status": "invalid_result_not_published"}
     return {"status": "persistence_unconfirmed"}
 

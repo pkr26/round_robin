@@ -31,11 +31,11 @@ def component(option, kind):
     return next(line for line in option["cost_components"] if line["kind"] == kind)
 
 
-def publish(application, client, brief):
+def publish(application, client, brief, registry=None):
     started = start(client, create(client, brief))
     assert started.status_code == 202, started.text
     run_id = started.json()["id"]
-    drain(application.state.session_factory)
+    drain(application.state.session_factory, registry)
     saved = client.get(f"/api/runs/{run_id}/reports/1")
     assert saved.status_code == 200, saved.text
     report = saved.json()
@@ -146,12 +146,28 @@ def test_installation_flips_the_cost_leader_before_it_breaks_the_budget(applicat
 
 
 def test_report_counts_outstanding_questions_before_limiting_the_list(application, client):
+    from round_robin.providers.base import ProviderOutput, ProviderResult, validate_output
+    from round_robin.providers.simulated import SimulatedProvider
+
+    class WorklistProvider(SimulatedProvider):
+        def generate(self, request):
+            if request.stage != "proposal":
+                return super().generate(request)
+            # This report-list fixture needs a 24-cell comparison in the
+            # report, independently of whether a model's matrix fits the
+            # contribution envelope. Its scripted proposals make no findings.
+            output = ProviderOutput(summary="Synthetic worklist fixture; no requirement review.",
+                recommendation_option_id=None, reference_ids=sorted(request.allowed_reference_ids)[:1],
+                questions=[], assumptions=[], constraints=[], audit_passed=None, critical_defects=[], dissent=[])
+            return ProviderResult(validate_output(output, request), Decimal("0"),
+                {"input_tokens": 0, "output_tokens": 0}, True, self.provider, self.model)
+
     brief = offers()
     brief["hard_requirements"].extend(
         {"id": f"req_{i:02d}", "description": f"Service obligation {i}", "origin": "fictional", "metric": "manual", "operator": "manual"}
         for i in range(11)
     )
-    report = publish(application, client, brief)
+    report = publish(application, client, brief, {name: WorklistProvider(name) for name in ("openai", "anthropic", "google")})
     assert report["next_evidence_count"] == 22
     assert len(report["next_evidence"]) == 20
     assert report["next_action"] == report["next_evidence"][0]["question"]

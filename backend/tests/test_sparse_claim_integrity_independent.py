@@ -48,7 +48,7 @@ def test_sparse_fresh_basis_preserves_supported_and_exact_parent_provenance(pare
         assert entries[row.id].parent_sha256 == parent_hash
         assert session.get(ClaimVersion, row.id).content == content
         assert session.get(ClaimVersion, row.id).sha256 == parent_hash
-        step = SimpleNamespace(id="step_test", stage="proposal", role_slot_id="proposal_test", calls=0, error_code=None)
+        step = SimpleNamespace(id="step_test", stage="proposal", provider="openai", role_slot_id="proposal_test", calls=0, error_code=None)
         assert build_request(session, child, step).claims == (copied,)
 
 

@@ -208,11 +208,15 @@ def test_dispatch_loop_owns_signals_and_sanitizes_maintenance_failure(monkeypatc
     monkeypatch.setattr(service.signal,'signal',lambda signum,handler:signals.append(handler))
     def reconcile():calls.append('reconcile');raise SQLAlchemyError('private statement')
     monkeypatch.setattr(service,'reconcile_once',reconcile)
+    monkeypatch.setattr(service,'dispatch_once',lambda:calls.append('dispatch'))
+    monkeypatch.setattr(image_tasks,'reconcile_image_operations',lambda:calls.append('images_reconcile'))
+    monkeypatch.setattr(image_tasks,'dispatch_pending_image_operations',lambda:calls.append('images_dispatch'))
     monkeypatch.setattr(service.time,'monotonic',lambda:100)
     def cleanup(*a):calls.append('cleanup');raise RuntimeError('private filesystem')
     monkeypatch.setattr(maintenance,'maintenance',cleanup)
     service.main()
-    assert calls==['reconcile','cleanup','reconcile']
+    assert calls==['reconcile','dispatch','images_reconcile','images_dispatch','cleanup',
+                   'reconcile','dispatch','images_reconcile','images_dispatch']
     assert 'private' not in caplog.text
     assert 'cleanup unavailable' in caplog.text
     assert len(signals)==2

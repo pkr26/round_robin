@@ -196,24 +196,53 @@ def test_purged_meeting_operations_do_not_block_other_session_capacity(image_fac
         assert _capacity(session, session.get(DesignSession, other_id), session.get(DesignOperation, other_op))
 
 
-def test_purged_authorized_tombstone_still_occupies_generation_capacity(image_factory, image_configuration, tmp_path):
+def test_purged_authorized_tombstone_still_occupies_generation_capacity(image_factory, image_configuration, tmp_path, monkeypatch):
+    from decimal import Decimal
+
+    from backend.tests.test_image_worker import FakeImageAdapter
     from round_robin.database.models import Meeting
+    from round_robin.database.visual_models import DesignVersion
+    from round_robin.orchestration.budget import aware, operations_exposure
     from round_robin.visual.service import purge_designs
-    from round_robin.worker.image_tasks import _capacity
+    from round_robin.worker import image_tasks
     design_id, operation_id = seed_image(image_factory, image_configuration)
     with image_factory.begin() as session:
         design, op = session.get(DesignSession, design_id), session.get(DesignOperation, operation_id)
-        op.payload = {**op.payload, "status": "authorized"}
         session.add(Meeting(id="meeting_other", owner_id=design.owner_id, title="Other")); session.flush()
         data = {column.name: deepcopy(getattr(design, column.name)) for column in DesignSession.__table__.columns if column.name not in {"id", "meeting_id"}}
         session.add(DesignSession(id="design_other", meeting_id="meeting_other", **data)); session.flush()
         session.add(DesignOperation(id="operation_other", session_id="design_other", provider="google", payload={**op.payload, "session_id": "design_other", "status": "queued"}))
         meeting_id = design.meeting_id
+
+    class LostAdapter(FakeImageAdapter):
+        def submit(self, packet, authorization, *, idempotency_key):
+            self._received(packet, authorization)
+            raise KeyboardInterrupt
+
+    adapter = LostAdapter("openai", image_configuration, image_factory)
+    with pytest.raises(KeyboardInterrupt):
+        image_tasks.execute_image_operation(operation_id, session_factory=image_factory,
+            provider_registry={"openai": adapter}, artifact_directory=tmp_path)
+    with image_factory() as session:
+        ledger = session.get(BudgetOperation, operation_id)
+        original_money = {column.name: deepcopy(getattr(ledger, column.name)) for column in BudgetOperation.__table__.columns}
+        expiry = aware(ledger.authorized_at) + timedelta(seconds=720)
     with image_factory.begin() as session:
         purge_designs(session, meeting_id, tmp_path)
-    with image_factory() as session:
-        assert session.get(DesignOperation, operation_id).payload["status"] == "authorized"
-        assert not _capacity(session, session.get(DesignSession, "design_other"), session.get(DesignOperation, "operation_other"))
+    for seconds, available in [(-1, False), (0, True), (1, True)]:
+        monkeypatch.setattr(image_tasks, "utcnow", lambda seconds=seconds: expiry + timedelta(seconds=seconds))
+        with image_factory() as session:
+            assert image_tasks._capacity(session, session.get(DesignSession, "design_other"), session.get(DesignOperation, "operation_other")) is available
+            ledger, design = session.get(BudgetOperation, operation_id), session.get(DesignSession, design_id)
+            assert {column.name: getattr(ledger, column.name) for column in BudgetOperation.__table__.columns} == original_money
+            assert operations_exposure([ledger]) == Decimal("0.40")
+            assert design.status == "deleted" and design.execution_fence > 0 and design.frozen_brief == {}
+            assert session.query(DesignVersion).filter_by(session_id=design_id).count() == 0
+            payload = session.get(DesignOperation, operation_id).payload
+            assert payload["status"] == "authorized" and "kind" not in payload and "lease_owner" not in payload
+    image_tasks.execute_image_operation(operation_id, session_factory=image_factory,
+        provider_registry={"openai": adapter}, artifact_directory=tmp_path)
+    assert adapter.calls == 1 and list(tmp_path.rglob("*.png")) == []
 
 
 def test_corruption_after_provider_send_preserves_accounting(image_factory, image_configuration, tmp_path):

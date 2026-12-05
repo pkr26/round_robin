@@ -67,7 +67,7 @@ def main():
     processes, log_handles = [], []
     test_engine, schema, schema_created = None, None, False
 
-    def check(command, environment=None):
+    def check(command, environment=None, *, show_summary=False):
         nonlocal failed
         started = time.monotonic()
         result = subprocess.run(command, cwd=ROOT, env=environment or app_env, capture_output=True, text=True)
@@ -79,6 +79,8 @@ def main():
             print(output[-18000:], file=sys.stderr)
             failed = True
             raise RuntimeError('verification_failed')
+        if show_summary and result.stdout.strip():
+            print(clean(result.stdout).strip().splitlines()[-1], flush=True)
 
     def services_alive():
         if any(process.poll() is not None for process in processes):
@@ -88,11 +90,13 @@ def main():
         if args.services and (not free_port(8000) or not free_port(3000)):
             raise RuntimeError('Stop the dev supervisor before isolated verification; ports 8000 and 3000 must be free')
         # Credential/network guards run before any service or worker launch.
+        check(['uv', 'run', 'pytest', '-q'], show_summary=True)
+        check(['uv', 'run', '--frozen', 'python', '-m', 'backend.tests.tier0', '--check', '--samples', '100',
+               '--output', str(args.output.with_name(args.output.stem + '-tier0.json'))])
         for command in [
-            ['uv', 'run', 'pytest', '-q'],
             ['uv', 'run', 'python', '-m', 'round_robin.export_contracts', '--check'],
             ['node', 'scripts/check_client.mjs'],
-            ['node', '--test', 'scripts/frontend_coverage.test.mjs'],
+            ['node', '--test', 'scripts/frontend_coverage.test.mjs', 'scripts/verify_frontend.test.mjs'],
             ['uv', 'run', 'python', '-m', 'experiments.evaluation', 'validate'],
             ['uv', 'run', 'python', 'scripts/scenario_summary.py', '--check'],
             ['pnpm', 'typecheck'], ['pnpm', 'build'],

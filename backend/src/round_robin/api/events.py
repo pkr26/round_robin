@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 
 from round_robin.database.models import Attempt, BriefRevision, BudgetOperation, Event, EvidenceRecord, Meeting, PolicyBucket, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue, lock_policies, locked_run, new_id
-from round_robin.orchestration.policies import retryable_steps
+from round_robin.orchestration.policies import manual_final_role_recovery, retryable_steps
+from round_robin.providers.final_roles import final_role_failover_enabled
 from round_robin.schemas.application import Clarification, RetryStage, RunCommand
 from round_robin.schemas.views import EventPage, MessagePage, RunView, Snapshot
 from round_robin.schemas.runtime import RuntimeDecisionReport
@@ -82,8 +83,14 @@ def run_view(session: Session, run: Run, *, accounting=None):
     else:
         requests = max(0, run.configuration.get("limits", {}).get("max_requests", 24) - max(step_calls, accounting[1]))
         requests_unavailable_reason = None
-    active = run.active_seconds + (max(0, (utcnow() - aware(run.active_started_at)).total_seconds()) if run.active_started_at else 0)
-    return {"report_unavailable_reason": "saved_state_integrity_failed" if run.configuration.get("saved_state_unavailable") is True else None, "id": run.id, "meeting_id": run.meeting_id, "parent_run_id": run.parent_run_id, "status": run.status, "stage": run.stage, "version": run.version, "stop_reason": run.stop_reason, "created_at": aware(run.created_at).isoformat(), "initial_admission_expires_at": aware(run.initial_admission_expires_at).isoformat(), "first_admitted_at": aware(run.first_admitted_at).isoformat() if run.first_admitted_at else None, "active_seconds": active, "report_version": run.report_version, "execution_mode": run.configuration.get("mode", "simulated"), "remaining_limits": {"requests": requests, "requests_unavailable_reason": requests_unavailable_reason, "active_seconds": 0 if run.configuration.get("active_clock_invalid") else max(0, run.configuration.get("limits", {}).get("active_seconds", 600) - active)}, "readiness": readiness}
+    from round_robin.orchestration.budget import BudgetDenied
+    from round_robin.orchestration.pauses import effective_active_elapsed
+    clock_invalid = bool(run.configuration.get("active_clock_invalid"))
+    try:
+        active = effective_active_elapsed(session, run, now=utcnow())
+    except BudgetDenied:
+        active, clock_invalid = float(run.active_seconds or 0), True
+    return {"report_unavailable_reason": "saved_state_integrity_failed" if run.configuration.get("saved_state_unavailable") is True else None, "id": run.id, "meeting_id": run.meeting_id, "parent_run_id": run.parent_run_id, "status": run.status, "stage": run.stage, "version": run.version, "stop_reason": run.stop_reason, "created_at": aware(run.created_at).isoformat(), "initial_admission_expires_at": aware(run.initial_admission_expires_at).isoformat(), "first_admitted_at": aware(run.first_admitted_at).isoformat() if run.first_admitted_at else None, "active_seconds": active, "report_version": run.report_version, "execution_mode": run.configuration.get("mode", "simulated"), "remaining_limits": {"requests": requests, "requests_unavailable_reason": requests_unavailable_reason, "active_seconds": 0 if clock_invalid else max(0, run.configuration.get("limits", {}).get("active_seconds", 600) - active)}, "readiness": readiness}
 
 
 def event_view(event: Event):
@@ -277,6 +284,8 @@ def cancel(run_id: str, body: RunCommand, request: Request, owner=Depends(requir
         if run.version != body.expected_run_version:
             fail("run_conflict", "Run version changed; reload before cancelling", retry_scope="read")
         if run.status not in TERMINAL:
+            from round_robin.orchestration.pauses import freeze_for_durability
+            freeze_for_durability(session, run, now=utcnow())
             run.status, run.stop_reason = "cancel_requested", "user_cancellation"
             run.version += 1
             run.execution_fence += 1
@@ -313,7 +322,7 @@ def clarify(run_id: str, body: Clarification, request: Request, owner=Depends(re
             fail("input_scope_invalid", "Clarification cannot add attachments or change approved public scope")
         from .preflight import input_packet_error
         packet_error = input_packet_error(session, run.meeting_id, owner, body.brief.model_dump(mode="json"),
-            run.configuration.get("input_manifest", []), run.configuration.get("reuse_manifest", []))
+            run.configuration.get("input_manifest", []), run.configuration.get("reuse_manifest", []), run.configuration)
         if packet_error:
             fail(*packet_error)
         from round_robin.orchestration.admission import ensure_queue_capacity
@@ -351,6 +360,11 @@ def retry(run_id: str, body: RetryStage, request: Request, owner=Depends(require
         step = next((item for item in retryable_steps(session, run) if item.stage == body.stage), None)
         if step is None:
             fail("retry_ineligible", "Requested stage has no eligible failed execution")
+        recovery = None
+        if final_role_failover_enabled(run.configuration):
+            recovery = manual_final_role_recovery(session, run, step)
+            if not recovery.retry:
+                fail("retry_ineligible", "Requested stage has no eligible failed execution")
         from round_robin.orchestration.admission import ensure_queue_capacity
         from round_robin.orchestration.budget import BudgetDenied
         try:
@@ -364,7 +378,15 @@ def retry(run_id: str, body: RetryStage, request: Request, owner=Depends(require
         step.status, step.generation = "pending", run.recovery_generation
         step.lease_owner, step.lease_expires_at = None, None
         controls = dict(run.configuration.get("step_dispatch", {}))
-        control = controls.get(step.id, {})
+        control = dict(controls.get(step.id, {}))
+        if recovery is not None:
+            # Reuse the same cross-vendor selection as automatic recovery;
+            # Retry cannot reopen the paid path to a failed vendor.
+            control.pop("inference_retry", None)
+            original = step.provider
+            control["failed_providers"] = sorted(set(control.get("failed_providers", [])) | {original})
+            step.provider = recovery.fallback_provider
+            append_event(session, run, "role.reassigned", {"step_id": step.id, "original_provider": original, "provider": step.provider, "reason": step.error_code})
         controls[step.id] = {**control, "generation": control.get("generation", 0) + 1, "not_before": utcnow().isoformat()}
         run.configuration = {**run.configuration, "step_dispatch": controls}
         append_event(session, run, "stage.retry_requested", {"stage": body.stage, "recovery_generation": run.recovery_generation})

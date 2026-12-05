@@ -556,13 +556,22 @@ def test_finish_time_reserve_is_protected_at_the_exact_boundary(factory, monkeyp
             step.stage, step.role_slot_id = finish_role, finish_role
         monkeypatch.setattr("round_robin.orchestration.budget.remaining_active", lambda _: remaining)
         monkeypatch.setattr("round_robin.orchestration.protocol.mandatory_tail_seconds", lambda *_: 201)
-        if allowed:
+        # Keep every old boundary as an arithmetic assertion. Crossing the
+        # reserve alone does not fund a useful provider deadline.
+        protected_roles = 1 if finish_role else 2
+        assert (remaining > 201 * protected_roles / 2 + 25) is allowed
+        hold = session.get(BudgetOperation, f"finish_{run_id}")
+        hold_before = (hold.reserved_usd, dict(hold.metadata_json))
+        with pytest.raises(BudgetDenied, match="^finish_time_reserve$"):
             authorize_operation(session, run, "timed_request", "model", "0", step=step, finish_role=finish_role)
-            assert session.get(BudgetOperation, "timed_request") is not None
-        else:
-            with pytest.raises(BudgetDenied, match="^finish_time_reserve$"):
-                authorize_operation(session, run, "timed_request", "model", "0", step=step, finish_role=finish_role)
-            assert session.get(BudgetOperation, "timed_request") is None
+        assert session.get(BudgetOperation, "timed_request") is None
+        assert step.calls == 0
+        assert (hold.reserved_usd, hold.metadata_json) == hold_before
+        # This mocked tail returns 201 for each stage: 201 + 25 + 60 fits.
+        monkeypatch.setattr("round_robin.orchestration.budget.remaining_active", lambda _: 286)
+        authorize_operation(session, run, "timed_request", "model", "0", step=step, finish_role=finish_role)
+        assert session.get(BudgetOperation, "timed_request") is not None
+        assert step.calls == 1
 
 
 @pytest.mark.parametrize("legacy,tail,remaining,allowed", [
@@ -587,13 +596,23 @@ def test_finish_time_supports_legacy_and_current_policy_defaults(factory, monkey
         run.configuration = config
         step = session.scalar(select(Step).where(Step.run_id == run_id))
         monkeypatch.setattr("round_robin.orchestration.budget.remaining_active", lambda _: remaining)
-        if allowed:
+        # Preserve the historical raw/clamped reserve arithmetic, including
+        # legacy 100-second disclosures, while refusing each unusable window.
+        disclosed = 190 if tail is None else tail
+        old_reserve = disclosed if legacy else max(190, disclosed)
+        assert (remaining > old_reserve + 25) is allowed
+        hold = session.get(BudgetOperation, f"finish_{run_id}")
+        hold_before = (hold.reserved_usd, dict(hold.metadata_json))
+        with pytest.raises(BudgetDenied, match="^finish_time_reserve$"):
             authorize_operation(session, run, "legacy_timed_request", "model", "0", step=step)
-            assert session.get(BudgetOperation, "legacy_timed_request") is not None
-        else:
-            with pytest.raises(BudgetDenied, match="^finish_time_reserve$"):
-                authorize_operation(session, run, "legacy_timed_request", "model", "0", step=step)
-            assert session.get(BudgetOperation, "legacy_timed_request") is None
+        assert session.get(BudgetOperation, "legacy_timed_request") is None
+        assert step.calls == 0
+        assert (hold.reserved_usd, hold.metadata_json) == hold_before
+        # Both legacy and current text work need 190 + 25 + 60 seconds.
+        monkeypatch.setattr("round_robin.orchestration.budget.remaining_active", lambda _: 275)
+        authorize_operation(session, run, "legacy_timed_request", "model", "0", step=step)
+        assert session.get(BudgetOperation, "legacy_timed_request") is not None
+        assert step.calls == 1
 
 
 @pytest.mark.parametrize("funded,deployment_locked,owner_locked", [

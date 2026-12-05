@@ -43,7 +43,7 @@ def seed_steps(factory):
 
 
 def request(factory, run_id, stage, iteration=0):
-    step = SimpleNamespace(id="step_request", stage=stage, stage_iteration=iteration, role_slot_id=stage, calls=0, error_code=None)
+    step = SimpleNamespace(id="step_request", stage=stage, provider="openai", stage_iteration=iteration, role_slot_id=stage, calls=0, error_code=None)
     with factory() as session:
         return build_request(session, session.get(Run, run_id), step)
 

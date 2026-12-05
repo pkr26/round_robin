@@ -10,11 +10,12 @@ from round_robin.schemas.briefs import Option
 from round_robin.schemas.common import Contract, checked_decimal
 from round_robin.schemas.evidence import Calculation, CalculationInput
 from .currencies import minor_units
+from round_robin.errors import RoundRobinError
 
 MAX_INTERMEDIATE = Decimal("1e30")
 
 
-class CalculationError(ValueError):
+class CalculationError(RoundRobinError):
     pass
 
 

@@ -98,9 +98,49 @@ pnpm --filter @round-robin/web dev
 
 Live preflight also freezes the concrete request contract: the system instruction, strict output schema, request fields, output-token and packet bounds, and the correction policy. Each live dispatch checks this hash against the running code as well as the pinned operator configuration. A queued or resumed run with an absent or mismatched hash stops before a new send; a matching version label alone is insufficient. Preserve its original results and usage, then obtain a fresh preflight and explicit Start for the updated contract. Do not edit a saved hash or reset counters to resume old authority.
 
+New live preflights for supported reasoning models also freeze the stage effort, output limits and retry policy. The funded `billable_output_bound_tokens` value still caps each request. A provider-confirmed output-token limit can lead to one changed retry within the existing logical call budget. The worker lowers effort when the first receipt shows that reasoning dominated and a lower setting is available. Otherwise it tries a higher output cap within the original allowance. It skips the retry if neither change fits. Existing accepted runs keep their frozen request contract. [Supported model controls](../backend/src/round_robin/providers/inference.py)
+
+Profiled OpenAI attempts retain known incomplete reasons in the attempt receipt. Token-limit receipts retain reported output and reasoning counts when available. A confirmed output-cap stop with zero or missing billable output keeps spend unknown and retains the conservative reservation. An explicit content-filter response ends the step as a refusal and keeps any consistent usage receipt. Automatic retry, manual retry and provider fallback are unavailable for that refusal.
+
+Reasoning synthesis and audit can stream for up to 150 seconds within the original active time. Ordinary calls have a 90-second ceiling. Every text call carries its worker deadline through adapter preparation and response reading, within the original task and claim windows. The provider transport checks the original lease cutoff before writing request bytes, including after connection setup. The preflight reflects the protected finishing time, and the authorization records the finite execution lease used by the worker and recovery. Text execution tasks use 175-second soft and 200-second hard limits with a 1,800-second Redis visibility timeout. Restart the text worker and dispatcher together when deploying these timing settings. [Failure-handling limits](FAILURE_HANDLING.md#retry-and-timeout-policy)
+
+
+Text timing uses the optional operator `latency` object. Its `version` is `stage-latency-v1`; `basis` is `uncalibrated_assumption` or `measured_p50`; and `stage_p50_seconds` supplies exactly `intake`, `proposal`, `synthesis` and `audit`. Estimates must be finite and positive. Omission uses an explicitly uncalibrated 50 seconds per stage, not an empirical vendor measurement. For example:
+
+```json
+"latency": {
+  "version": "stage-latency-v1",
+  "basis": "uncalibrated_assumption",
+  "stage_p50_seconds": {"intake": 50, "proposal": 50, "synthesis": 50, "audit": 50}
+}
+```
+
+A useful deadline is `max(45 seconds, 1.2 × stage p50)`. It must fit inside the actual remaining active, task and claim windows. New preflight also requires the useful minimum to be strictly below each applicable 90/150-second provider ceiling, leaving preparation headroom. New preflight requires room for the intake and proposal useful windows, protected finishing time and 50 seconds of stage margins; with the default estimates that is 360 seconds for a 190-second tail or 480 seconds for a 310-second tail. It never extends the configured allowance. Preparation or commit delay can still close a window: the worker checks again before sending, and proven unsent work settles at zero without a provider request. Manual Retry uses the shared full-request recovery check, including the clamped reserve and other runs' capacity delay. Omitting the optional field preserves older operator serialization and hashes; the safety checks apply without the experimental flag, while existing paid receipts keep their original settlement authority.
+
 The UI exposes live mode when the service reports a configured live profile. The user must still inspect the exact draft, recipients, approved public terms, protocol, limits and expiry, then Start. A preflight expires after ten minutes and can create only one run. Initial admission expires thirty minutes after accepted Start. Replaying the original command UUID reconciles its existing outcome; it does not create a fresh allowance.
 
 Per-run, logical-step, owner and deployment limits all apply. Finishing money/calls/time are reserved before optional work. Caps constrain authorizations rather than guaranteeing an external bill. Lowering a policy can block remaining work; changing a frozen provider configuration requires a newly authorized comparison instead of silently substituting settings.
+
+Temporary Fix 12 applies to new live preflights with
+`ROUND_ROBIN_REAL_MODEL_V0=1`. They freeze
+`finish_reserve_policy=real-model-v0-finish-reserve-v1`, a `finish_cost_plan` and
+its hash. The protected synthesis/audit hold accounts for allowed retry and
+vendor fallback paths within their shared logical-call budgets. The calculation
+uses the saved operator prices and bounded packet/wire and billable output
+allowances; it does not fetch current prices or infer a calibrated token ratio.
+Preflight displays the conservative maximum USD and protected finish hold.
+`expected_usd` is null and the UI labels expected cost unavailable: these safe
+conservative overestimates are not measured expected costs.
+Public research must stay disabled for this temporary cost plan; enabled or malformed research settings refuse Start before any spending.
+
+An unbounded required path, unsupported context bound or worst-case plan that
+does not fit the original allowance blocks preflight/Start before paid
+authorization. This is a zero-spend refusal, not a paid provider probe. Fix 12
+never raises `per_run_usd`, owner/deployment caps or grants funding. Review the
+operator configuration and obtain a fresh preflight after an explicit change;
+do not edit saved hashes, reset counters or increase limits automatically.
+Saved runs accepted under earlier policies retain their original behavior, and
+unflagged and simulated preflights keep the existing policy.
 
 An audit response that fails its review or reports critical defects can trigger at most one corrective synthesis and a new audit by a provider different from the corrective synthesizer. This requires remaining original logical-role calls and infrastructure claims, request slots, active time and money for both stages. It reserves a new finish allocation against the existing run/owner/deployment caps. It does not reset any ceiling or replay intake and proposals. If the correction is unaffordable, unavailable or still defective, the saved report retains its limitations; this is not a guarantee that a model finds or fixes every defect.
 
@@ -112,15 +152,25 @@ Saving a follow-up draft does not stop its parent. To replace an active parent, 
 
 ### Public research
 
-Research remains disabled unless the text configuration's `research` block explicitly enables it with `pricing_version`, a conservative `per_request_usd` and an approved public region. Inject `BRAVE_SEARCH_API_KEY` only on the server/worker. The user approves public terms before Start. Private question text, quote contents and the private location field are not search fallbacks.
+Keep public research disabled during this audit. Its retained implementation requires an explicit `research` configuration with `pricing_version`, a conservative `per_request_usd` and an approved public region; enabling it still requires the registered research gates. Inject `BRAVE_SEARCH_API_KEY` only on the server/worker. The user approves public terms before Start. Private question text, quote contents and the private location field are not search fallbacks.
 
 The service constructs allowlisted templates from approved term IDs, allows at most six queries and eight page attempts, validates every public destination/redirect and stores bounded passages. Search transport credentials go only to the configured search endpoint. Retrieved text remains unverified until its support is assessed; a successful fetch does not establish freshness or factual correctness.
 
 ## Usage uncertainty and user deletion
 
-`usage-inspect` separates held/reserved, unknown and settled operations. An unknown request is not refunded by cancellation, worker expiry, a new run, calendar rollover or a conservative operator booking. Without a frozen supported cache tariff, nonzero Anthropic cache creation/read input or OpenAI cached input remains unknown rather than being settled at the ordinary input rate. Raw usage is retained for reconciliation.
+`usage-inspect` separates held/reserved, unknown and settled operations. Every non-released operation belongs to its original UTC authorization day and month, whether settled or unresolved. Daily/monthly caps count it in those periods; lifetime and per-run exposure retain it across rollover. Cancellation, worker expiry, a new run and a conservative operator booking do not settle an unknown request.
+
+A deployment-wide $5 open-liability gate counts committed reserved and unknown external operations across all owners and periods, excluding finishing holds. At $5 or above it refuses a new live Start under the deployment/owner policy locks, before creating a run, consuming its preflight, replacing an active parent or scheduling outbox work. The gate does not interrupt already-started work, Retry, resume or paid-receipt settlement. Existing per-run and period caps still apply.
+
+Finishing transfers are checked as their prospective ledger state. A new call adds its bound in its own authorization period; a consumed hold allocation gives credit only in the hold's period. A priced transfer also releases its unused allocation. One timestamp binds each policy check and its stored authorization row. Earlier-period holds cannot finance uncounted calls in a later period. See the [ledger attribution ADR](LEDGER_PERIOD_ATTRIBUTION_ADR.md).
+
+Validated OpenAI cached reads are included once in the reported input count; Anthropic cache-read counts are added to its cache-miss input count. Both are booked at the frozen ordinary input rate as a conservative accounting upper bound. This is not a provider invoice, measured price or claimed cache discount. Positive cache writes, unsupported TTL products and contradictory or malformed cache metadata remain unknown. Raw usage is retained for reconciliation.
+
+A complete, bounded recognized provider HTTP error envelope without usage or successful output can settle at zero. The request still consumed its actual call, and its retry/circuit handling remains visible. Malformed, truncated, timed-out, mixed-output or usage-bearing error responses retain uncertainty. A successful public search settles once at its original authorized fixed fee, including when a later content fence rejects its results. Missing outcomes after a lost search worker remain unknown.
 
 While a receipt remains nonfinal, exposure retains the greater of its reserved bound and the highest observed amount. A later lower unknown receipt cannot release that exposure. Only a valid final settlement or definitive proof that the request was not sent can lower it. An expired lease can free a concurrency slot while its uncertain monetary liability stays counted.
+
+If a dispatch pause or a temporary configuration or storage denial arrives during a text request, its verified receipt still records usage. The [storage recovery rules](#storage-or-backup-failure) explain when a response can still be saved during a durability pause. If an independent authority check denies the content, the worker discards it, fails the current authorized step and clears its lease. That step is never automatically sent again. Reconciliation can also settle an older stranded step when its completed discarded receipt matches the current authorization. Receipts without saved round and iteration identity can be recovered immediately only for the initial round and iteration. Other uncertain authorizations remain protected until their existing deadline. Missing or inconsistent receipt identity never authorizes a replacement send. Active deadlines are enforced before lease recovery, so an ambiguous step cannot hold the deployment's admission slot indefinitely. Unresolved charges remain counted.
 
 Set `RR_OPERATION_ID` from the protected usage inspector and `RR_CONSERVATIVE_USD` from a documented conservative bound:
 
@@ -147,9 +197,13 @@ The apply command reapplies the independent manifest and runs bounded retention 
 
 ## Storage or backup failure
 
-A filesystem write failure or failed backup records a persistent durability
+An `ENOSPC`, `EDQUOT`, `EIO`, `EROFS`, `EACCES` or `EPERM` at a protected
+artifact/deletion write or durability-proof boundary records a persistent durability
 gate: `/ready` returns 503, new application writes and dispatch stop, and spending
-is locked. Existing readable reports remain available, and Stop may still
+is locked. Descriptor exhaustion (`EMFILE`/`ENFILE`), rendering errors and
+read-only or unrelated route errors fail only the affected operation. A failed
+backup retains its existing gate and replacement-backup requirement.
+Existing readable reports remain available, and Stop may still
 commit its cancellation fence when the database is healthy. An export with failed
 storage never becomes ready. Alerts contain fixed failure codes rather than
 private file paths or report content. Before attempting the database gate, the
@@ -163,6 +217,29 @@ Never remove marker files manually. If both the database and independent control
 storage cannot persist the failure, external operator quarantine is required:
 stop dispatch/workers and close writes until both stores are checked. Software
 cannot promise persistence when every available persistence store has failed.
+
+Running meetings pause instead of failing because of this gate. Their active
+clock stops at the first recorded outage; repeated failures do not reset it.
+Owner reads and Stop use that same cutoff even before the reconciler observes
+an independent marker. The gate blocks new paid authorizations. A request whose
+authorization committed ahead of the failure in the durability lock order may
+still be sent once. Still-valid paid core meeting responses are saved once
+when the database is healthy. When a response
+arrives before the outage timestamp is available, the worker uses its receipt
+persistence window to await the cutoff. An earlier failure can still be pending
+when a later outage timestamp is visible. In that case, deadline finalization
+and response retention wait for the earlier timestamp to resolve. The original
+executor lease, the configuration expiry recorded at authorization, queue
+tickets and cancellation or restoration fences still apply. If the cutoff
+remains unavailable when the persistence window closes, the worker settles
+usage and withholds the response content. A deadline reached before the outage
+is still final.
+
+This core meeting guarantee does not change the optional visual workspace's
+receipt policy. An image response arriving under the gate retains its usage and
+request identifier, but its image output is fenced; clearing the gate does not
+retry that paid submission. The visual subsystem remains subject to its planned
+quarantine and removal.
 
 Restore capacity, inspect the underlying storage and preserve the original
 history. Then run the operator probe, which requires at least 64 MiB free, fsyncs
@@ -179,12 +256,20 @@ the fault, clear only the durability gate explicitly:
 uv run python -m round_robin.ops storage-check --clear
 ```
 
-The command removes markers only after the database clear commits; a marker from
-a failed backup still requires a newer verified backup even if its original
-database write failed. This does not unlock spending, clear restoration quarantine, end a drain or
-remove a dispatch lock that existed before the storage failure. Inspect those
-controls separately. A corrupt retained artifact prevents clearing the gate;
+The command keeps a committed database gate closed while it proves storage and
+durably removes markers, then confirms the database clear. Readers also treat an
+unfinished recovery interval as closed; a failed proof or unconfirmed clear
+restores the known gate and original checkpoints. A marker from a failed backup
+still requires a newer verified backup even if its original database write failed.
+This does not unlock spending, clear restoration quarantine, end a drain or remove
+a dispatch lock that existed before the storage failure. Inspect those controls
+separately. A corrupt retained artifact prevents clearing the gate;
 recover it or explicitly apply the relevant deletion/retention policy first.
+After those controls and applicable deployment/owner funding locks are cleared,
+reconciliation resumes the same meetings and remaining allowances. Storage clear
+alone does not resume a live meeting's active clock while spending is locked.
+Initial and resumption queue tickets keep their original 30-minute wall-clock
+expiry; an outage does not renew expired authorization.
 
 ## Backup and synthetic restoration
 
@@ -232,6 +317,8 @@ Verify two real staging identities across routes, streams, source downloads and 
 
 ## Optional raster and native outputs
 
+Keep visual features off during this audit. The retained implementation details below do not establish the required re-enablement gates.
+
 `ROUND_ROBIN_VISUAL_ENABLED=1` opens the optional visual workspace. Live generation/editing/vision additionally requires `ROUND_ROBIN_PAID_ACCESS=1` and a validated `ROUND_ROBIN_IMAGE_CONFIG_FILE`. Inspect [ImageProviderConfiguration](../backend/src/round_robin/providers/images.py) for the authoritative schema. It binds actual generator/critic models, capabilities, conservative whole-request image/vision bounds, reasoning exposure, expiry and owner/deployment caps. Two distinct actual critics outside the generator are required for complete generated-image review. Keys remain server-side.
 
 Use the same explicit `spend-lock --unlock --owner ...` workflow. Image-only funding is supported; if text and image files are both configured, their lower aggregate caps apply. Image funding does not authorize a user session or start inference by itself.
@@ -244,6 +331,8 @@ uv run celery -A round_robin.worker.image_tasks:image_app worker --concurrency=1
 ```
 
 Do not use the ordinary worker broker database for this worker. The image worker has a 630-second soft limit, 660-second hard limit, 900-second broker visibility, 720-second lease and ten-second heartbeat. OpenAI Images support is synchronous; no unsupported job lookup/cancellation endpoint is assumed. Valid pixels can still have unknown final billing.
+
+Text finishing-time checks use text executor leases only, so a healthy image's longer lease cannot discard text proposals. Request admission retains the application-wide maximum of three locally authorized/in-flight model attempts and two per provider. A new or requeued text run waits for one slot on every planned provider before its active interval begins; queued capacity waits do not consume its active allowance. Newly authorized image work yields while a text run holds executing admission, including the gap before its first worker starts. Already authorized image calls may finish while text runs, and capacity waits after text admission still consume active time. Text admission reads bounded noncontent executor authority from the core budget ledger; it does not import visual modules or query optional visual tables. Image admission also enforces its generation/provider limits. Trustworthy image completion records that its local executor finished even when billing remains unknown. Older records without completion evidence retain only the original authorization's 720-second bound, including after deletion; an unreadable provider conservatively occupies a slot for each provider until that same expiry. Deleted or malformed optional visual payloads cannot extend this bound or veto text admission on their own. Capacity expiry never settles or releases an uncertain charge, renews authorization, resends the old operation or restores deleted content.
 
 Optional design controls cap V1–V3, four image submissions, twenty-four shared inference calls, bounded polling and 1,800 active seconds. Demand, independent review and human improvement/regression evaluation remain required before a visual release.
 

@@ -170,7 +170,7 @@ def _horizon_comparison(brief, rows, as_of, chosen):
             identity = f"calc_horizon_{month}_{index + 1}"
             try:
                 calc = lifecycle_total(options[key], month, currency, as_of=as_of, calculation_id=identity)
-            except ValueError as error:
+            except (CalculationError, ValueError) as error:
                 reason = str(error) if isinstance(error, CalculationError) else "The total exceeds the calculation bounds."
                 calc = Calculation(id=identity, label=f"{_short(by_id[key]['label'])}: {month}-month cost",
                                    operation="lifecycle_total", unit=currency, currency=currency, horizon_months=month,

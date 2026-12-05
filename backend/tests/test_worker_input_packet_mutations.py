@@ -34,6 +34,7 @@ def step(stage):
     return SimpleNamespace(
         id="request_step",
         stage=stage,
+        provider="openai",
         stage_iteration=0,
         role_slot_id=stage,
         calls=0,

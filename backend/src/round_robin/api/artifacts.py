@@ -18,6 +18,7 @@ from round_robin.database.models import Command, Draft, Event, EvidenceRecord, E
 from round_robin.database.services import lock_policies, new_id, owner_lock
 from round_robin.reports.exports import ExportFailure, UnsupportedPdfText, render_saved_report
 from round_robin.reports.read_adapters import UnreadableReport, read_stored_evidence
+from round_robin.storage_failures import DurableStorageFailure, preserve_storage_failure
 from round_robin.reports.storage import ArtifactStore, StorageFailure
 from round_robin.schemas.common import Contract, Id
 from .auth import get_db, require_owner
@@ -115,7 +116,7 @@ def read_calculation(run_id: str, calculation_id: str, report_id: str | None = N
         from round_robin.reports.read_adapters import read_runtime_report
         try:
             report = read_runtime_report(session, row)
-        except ValueError:
+        except (UnreadableReport, ValueError):
             fail("report_invalid", "The saved report failed its version or reference checks", 409, "read")
         for calculation in report.get("calculations", []):
             if calculation.get("id") == calculation_id:
@@ -210,7 +211,7 @@ async def upload_text(meeting_id: str, request: Request, x_command_id: UUID = He
 
 @router.post("/api/runs/{run_id}/exports", response_model=ExportResult)
 def create_export(run_id: str, body: ExportRequest, request: Request, owner=Depends(require_owner), session: Session = Depends(get_db)):
-    with session.begin():
+    with preserve_storage_failure() as remember, session.begin():
         prior = command_begin(session, request, owner, body.command_id, "create_export", {"run_id": run_id, **body.model_dump(mode="json")})
         if prior:
             return prior.result
@@ -227,13 +228,14 @@ def create_export(run_id: str, body: ExportRequest, request: Request, owner=Depe
         from round_robin.reports.read_adapters import read_runtime_report
         try:
             report_payload = read_runtime_report(session, report)
-        except ValueError:
+        except (UnreadableReport, ValueError):
             fail('report_invalid', 'The saved report failed its version or reference checks; no export was created', 409, 'read')
         pending = list(session.scalars(select(ExportRecord).where(ExportRecord.status == "pending")))
         if len(pending) >= 5 or any(item.owner_id == owner for item in pending):
             fail("export_capacity", "An export is already running; retry the export later", 429, "export")
         exports = list(session.scalars(select(ExportRecord).where(ExportRecord.owner_id == owner, ExportRecord.status == "ready")))
-        store = ArtifactStore(request.app.state.settings.artifact_directory)
+        with remember():
+            store = ArtifactStore(request.app.state.settings.artifact_directory)
         stored_bytes = 0
         for item in exports:
             try:
@@ -255,45 +257,53 @@ def create_export(run_id: str, body: ExportRequest, request: Request, owner=Depe
     error = None
     try:
         content, _ = render_saved_report(report_payload, body.format, title=title, sources=source_records)
-        artifact_key, digest = store.put(content)
-    except OSError:
-        from round_robin.operations.durability import mark_failure
-        mark_failure(request.app.state.session_factory, "artifact_storage_failed", artifact_directory=request.app.state.settings.artifact_directory, control_directory=request.app.state.settings.durability_control_directory)
-        error = "export_storage_failed"
     except UnsupportedPdfText:
         error = "pdf_font_unsupported"
     except Exception:
         error = "export_render_failed"
-    committed = False
     try:
-        with session.begin():
-            owner_lock(session, owner)
-            row = session.get(ExportRecord, export_id, populate_existing=True)
-            run = session.get(Run, run_id, populate_existing=True)
-            meeting = session.get(Meeting, meeting_id, populate_existing=True)
-            if not meeting or meeting.deleted_at or run.execution_fence != accepted_fence:
-                error = "meeting_deleted_or_cancelled"
-            elif row.status != "pending":
-                error = "export_reservation_expired"
-            if error:
-                row.status, row.error_code = "failed", error
-                if artifact_key:
+        if error is None:
+            artifact_key, digest = store.put(content)
+    except DurableStorageFailure:
+        from round_robin.operations.durability import mark_failure
+        mark_failure(request.app.state.session_factory, "artifact_storage_failed", artifact_directory=request.app.state.settings.artifact_directory, control_directory=request.app.state.settings.durability_control_directory)
+        error = "export_storage_failed"
+    except OSError:
+        error = "export_storage_failed"
+    except Exception:
+        error = "export_render_failed"
+    with preserve_storage_failure() as remember:
+        committed = False
+        try:
+            with session.begin(), remember():
+                owner_lock(session, owner)
+                row = session.get(ExportRecord, export_id, populate_existing=True)
+                run = session.get(Run, run_id, populate_existing=True)
+                meeting = session.get(Meeting, meeting_id, populate_existing=True)
+                if not meeting or meeting.deleted_at or run.execution_fence != accepted_fence:
+                    error = "meeting_deleted_or_cancelled"
+                elif row.status != "pending":
+                    error = "export_reservation_expired"
+                if error:
+                    row.status, row.error_code = "failed", error
+                    if artifact_key:
+                        store.purge(artifact_key)
+                        artifact_key = None
+                else:
+                    row.status, row.path, row.sha256 = "ready", artifact_key, digest
+                # Deletion can remove the saved report while the renderer finishes.
+                result = {"id": row.id, "status": row.status, "report_id": report_identity, "report_version": row.report_version, "format": row.format, "download_url": f"/api/exports/{row.id}/download" if _export_available(row) else None, "error": row.error_code}
+                command = session.get(Command, (owner, str(body.command_id)), populate_existing=True)
+                if command and not command.gone:
+                    command.result = result
+            committed = True
+        finally:
+            # The renderer's opaque key is unique to this attempt. A failed DB
+            # finalization must not leave private bytes outside retention tracking.
+            # An ambiguous commit may need a new export; the saved report is intact.
+            if not committed and artifact_key:
+                with remember():
                     store.purge(artifact_key)
-                    artifact_key = None
-            else:
-                row.status, row.path, row.sha256 = "ready", artifact_key, digest
-            # Deletion can remove the saved report while the renderer finishes.
-            result = {"id": row.id, "status": row.status, "report_id": report_identity, "report_version": row.report_version, "format": row.format, "download_url": f"/api/exports/{row.id}/download" if _export_available(row) else None, "error": row.error_code}
-            command = session.get(Command, (owner, str(body.command_id)), populate_existing=True)
-            if command and not command.gone:
-                command.result = result
-        committed = True
-    finally:
-        # The renderer's opaque key is unique to this attempt. A failed DB
-        # finalization must not leave private bytes outside retention tracking.
-        # An ambiguous commit may need a new export; the saved report is intact.
-        if not committed and artifact_key:
-            store.purge(artifact_key)
     return result
 
 
@@ -318,7 +328,7 @@ def download_export(export_id: str, request: Request, owner=Depends(require_owne
     if not _export_available(row):
         fail("export_unavailable", "Export is not ready or has expired; create a new export from the saved report", 409, "export")
     try:
-        content = ArtifactStore(request.app.state.settings.artifact_directory).read(row.path, row.sha256)
+        content = ArtifactStore(request.app.state.settings.artifact_directory, create=False).read(row.path, row.sha256)
     except (OSError, StorageFailure):
         fail("storage_unavailable", "Artifact integrity or storage check failed; retry only the export", 503, "export")
     meeting_id, run_id, fence = run.meeting_id, run.id, run.execution_fence

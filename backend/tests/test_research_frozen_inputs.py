@@ -1,3 +1,4 @@
+from decimal import Decimal
 import pytest
 from round_robin.database.models import BudgetOperation, ReportVersion, Run
 from round_robin.reports.read_adapters import read_runtime_report
@@ -54,9 +55,12 @@ def test_corruption_during_search_prevents_subsequent_queries(research_run):
         run = session.get(Run, "run_local")
         operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.kind == "public_search")))
         assert run.status == "failed" and run.stop_reason == "invalid_frozen_inputs"
-        assert len(operations) == 1 and operations[0].status == "unknown"
+        assert len(operations) == 1 and operations[0].status == "settled"
+        assert Decimal(operations[0].settled_usd) == Decimal(operations[0].reserved_usd) == Decimal("0.01")
         report = read_runtime_report(session, session.scalar(select(ReportVersion).where(ReportVersion.run_id == run.id)))
-        assert report["usage"]["unknown_operation_ids"] == [operations[0].id]
+        assert report["usage"]["unknown_operation_ids"] == []
+        assert report["usage"]["status"] == "reported"
+        assert report["usage"]["actual_cost"] == "0.01"
         assert report["usage"]["conservative_exposure_usd"] == "0.01"
 
 
@@ -102,4 +106,5 @@ def test_corruption_during_name_resolution_stops_page_fetch_and_keeps_search_exp
         run = session.get(Run, "run_local")
         operation = session.scalar(select(BudgetOperation).where(BudgetOperation.kind == "public_search"))
         assert run.status == "failed" and run.stop_reason == "invalid_frozen_inputs"
-        assert operation.status == "unknown"
+        assert operation.status == "settled"
+        assert Decimal(operation.settled_usd) == Decimal(operation.reserved_usd) == Decimal("0.01")

@@ -8,6 +8,8 @@ import stat
 import warnings
 
 from PIL import Image, ImageOps, UnidentifiedImageError
+from round_robin.errors import RoundRobinError
+from round_robin.storage_failures import durable_storage_write, preserve_storage_failure, sync_storage_directory
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_PIXELS = 16_000_000
@@ -15,7 +17,7 @@ MAX_DIMENSION = 8192
 MAX_CANONICAL_BYTES = 64 * 1024 * 1024
 
 
-class UnsafeRaster(ValueError):
+class UnsafeRaster(RoundRobinError):
     pass
 
 
@@ -86,26 +88,36 @@ def store_raster(directory: Path, raster: Raster) -> Path:
     reject_linked_path(directory)
     if hashlib.sha256(raster.canonical_bytes).hexdigest() != raster.canonical_hash:
         raise UnsafeRaster("Canonical raster bytes differ from their immutable identity")
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with durable_storage_write():
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / f"{raster.canonical_hash}.png"
     reject_linked_path(path)
     if path.exists():
         verified_bytes(path, raster.canonical_hash)
         return path
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as target:
-            target.write(raster.canonical_bytes)
-            target.flush()
-            os.fsync(target.fileno())
-        parent = os.open(directory, os.O_RDONLY)
+    with preserve_storage_failure() as remember:
+        with remember(), durable_storage_write():
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            os.fsync(parent)
-        finally:
-            os.close(parent)
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
+            with remember(), durable_storage_write():
+                target = os.fdopen(descriptor, "wb")
+                descriptor = None  # Ownership transfers only after fdopen succeeds.
+                with target:
+                    with remember(), durable_storage_write():
+                        target.write(raster.canonical_bytes)
+                        target.flush()
+                        os.fsync(target.fileno())
+            with remember():
+                sync_storage_directory(directory)
+        except BaseException:
+            try:
+                if descriptor is not None:
+                    with remember(), durable_storage_write():
+                        os.close(descriptor)
+            finally:
+                with remember(), durable_storage_write():
+                    path.unlink(missing_ok=True)
+            raise
     return path
 
 

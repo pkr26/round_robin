@@ -16,6 +16,7 @@ from round_robin.database.models import utcnow
 from round_robin.providers import images
 from round_robin.providers.base import ProviderFailure
 from round_robin.providers.images import HTTPImageProvider, ImageFundingLocked, ImageProviderConfiguration
+from round_robin.visual.assets import UnsafeRaster
 from round_robin.visual.reviews import PixelView, independent_review_packet, issue_review_receipt
 from round_robin.visual.schemas import VisualBrief
 
@@ -74,11 +75,23 @@ def vision_packet(adapter):
     return {**independent_review_packet(VisualBrief(purpose='synthetic',audience='test'),receipt,[view]),'kind':'vision','owner_id':'owner_one','session_id':'session_one','step_id':'step_one'}
 
 
-@pytest.mark.parametrize('images_value', [[],None,{},['not bytes'],[b'not image'],[b'x']*5])
-def test_invalid_edit_pixels_never_reach_transport(image_configuration,images_value):
-    adapter=HTTPImageProvider('openai',image_configuration,api_key='synthetic')
-    packet=generation_packet('edit');packet['images']=images_value
-    with pytest.raises((ImageFundingLocked,ValueError)):adapter.preflight(packet,authorization('edit'))
+@pytest.mark.parametrize('images_value,expected_error', [
+    pytest.param([], ImageFundingLocked, id='images_value0'),
+    pytest.param(None, ImageFundingLocked, id='images_value1'),
+    pytest.param({}, ImageFundingLocked, id='images_value2'),
+    pytest.param(['not bytes'], ImageFundingLocked, id='images_value3'),
+    pytest.param([b'not image'], UnsafeRaster, id='images_value4'),
+    pytest.param([b'x'] * 5, ImageFundingLocked, id='images_value5'),
+])
+def test_invalid_edit_pixels_never_reach_transport(image_configuration,images_value,expected_error):
+    sent = []
+    adapter = HTTPImageProvider('openai', image_configuration, api_key='synthetic',
+                                transport=httpx.MockTransport(sent.append))
+    packet = generation_packet('edit')
+    packet['images'] = images_value
+    with pytest.raises(expected_error):
+        adapter.preflight(packet, authorization('edit'))
+    assert sent == []
 
 
 def test_capability_size_and_receipt_mismatch_prevent_review_and_edit(image_configuration):

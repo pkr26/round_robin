@@ -17,12 +17,13 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import HRFlowable, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 from .insights import comparison_blocker_note
+from round_robin.errors import RoundRobinError
 
 MAX_EXPORT_BYTES = 10 * 1024 * 1024
 _FONT_LOCK = threading.Lock()
 
 
-class ExportFailure(ValueError):
+class ExportFailure(RoundRobinError):
     pass
 
 

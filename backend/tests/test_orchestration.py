@@ -303,10 +303,35 @@ def test_aggregate_unknown_carry_and_finish_pool_conversion(factory, monkeypatch
         step = session.scalar(select(Step).where(Step.run_id == run_id))
         authorize_operation(session, run, "cost_unknown", "model", "0.20", step=step)
         reconcile_operation(session, "cost_unknown", None, "unknown")
-        session.get(BudgetOperation, "cost_unknown").authorized_at = utcnow() - timedelta(days=40)
-        assert operations_exposure(list(session.scalars(select(BudgetOperation))), period="daily") == Decimal("0.60")
+        unknown = session.get(BudgetOperation, "cost_unknown")
+        older = utcnow() - timedelta(days=40)
+        unknown.authorized_at = older
+        operations = list(session.scalars(select(BudgetOperation)))
+        assert operations_exposure(operations) == Decimal("0.60")
+        assert operations_exposure(operations, period="daily") == Decimal("0.40")
+        assert operations_exposure(operations, period="monthly") == Decimal("0.40")
+        # Retain the original0.01 denial with genuinely exhausted current
+        # funding, rather than charging an earlier period again.
+        for policy in (deployment, owner):
+            policy.metadata_json = {**policy.metadata_json, "daily_usd": "0.40", "monthly_usd": "0.40"}
         with pytest.raises(BudgetDenied, match="budget_exhausted"):
             authorize_operation(session, run, "excess", "model", "0.01", step=step)
+        assert session.get(BudgetOperation, "excess") is None
+        assert step.calls == 1 and hold.reserved_usd == "0.40"
+        for policy in (deployment, owner):
+            policy.metadata_json = {**policy.metadata_json, "daily_usd": "0.60", "monthly_usd": "0.60"}
+        unknown.authorized_at = utcnow()
+        assert operations_exposure(operations, period="daily") == Decimal("0.60")
+        assert operations_exposure(operations, period="monthly") == Decimal("0.60")
+        with pytest.raises(BudgetDenied, match="budget_exhausted"):
+            authorize_operation(session, run, "excess", "model", "0.01", step=step)
+        assert session.get(BudgetOperation, "excess") is None and step.calls == 1
+        unknown.authorized_at = older
+        current = authorize_operation(session, run, "current_window", "model", "0.01", step=step)
+        assert current.status == "reserved" and step.calls == 2
+        assert unknown.status == "unknown" and unknown.settled_usd is None
+        assert operations_exposure(list(session.scalars(select(BudgetOperation)))) == Decimal("0.61")
+        assert operations_exposure(list(session.scalars(select(BudgetOperation))), period="daily") == Decimal("0.41")
 
 
 def test_new_stage_iteration_cannot_reset_same_logical_role_call_allowance(factory):

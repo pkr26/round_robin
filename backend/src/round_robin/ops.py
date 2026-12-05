@@ -108,6 +108,8 @@ def main(argv=None):
                     deployment, owner = lock_policies(session, args.owner)
                     if deployment.metadata_json.get("restore_quarantine") or deployment.metadata_json.get("durability_compromised"):
                         raise OperationError("Restore or storage durability quarantine must be reconciled before funding is enabled")
+                    if marker_pending(settings.artifact_directory, control_directory=settings.durability_control_directory):
+                        raise OperationError("Independent storage recovery must complete before funding is enabled")
                     funding = configuration["caps"]
                     for policy, prefix in ((deployment, "deployment"), (owner, "owner")):
                         policy.limit_usd = funding[f"{prefix}_daily_usd"]

@@ -22,7 +22,9 @@ def test_tampering_an_actual_committed_obligation_fences_later_provider(factory,
         def generate(self, request):
             result = super().generate(request)
             source = request.evidence[0]["id"]
-            output = result.output.model_copy(update={"objections": [DiscussionObjection(
+            # This scripted opening isolates the obligation's provenance;
+            # it makes no requirement assessments of its own.
+            output = result.output.model_copy(update={"constraints": [], "objections": [DiscussionObjection(
                 alias="new_objection_1", concern="Real recorded concern", severity="material",
                 target_reference_id=source, reference_ids=[source],
             )]})

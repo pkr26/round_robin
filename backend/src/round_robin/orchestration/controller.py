@@ -1,20 +1,24 @@
 """Transactional barriers and deterministic finalization from committed work."""
 
 from copy import deepcopy
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
 import json
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from round_robin.database.models import Attempt, BudgetOperation, EvidenceRecord, Meeting, ReportVersion, Run, Step, Upload, utcnow
 from round_robin.database.services import append_event, enqueue, new_id
 from round_robin.providers.base import PROVIDERS
-from round_robin.reports.read_adapters import read_stored_evidence
+from round_robin.reports.read_adapters import UnreadableReport, read_stored_evidence
+from round_robin.research.claims import ClaimRejected
 from round_robin.schemas.briefs import DraftBrief, deadline_requirement_description
 from .admission import TERMINAL, admit_run, capacity_delay_seconds, check_eligible
-from .budget import BudgetDenied, _exact_money, _policy_checks, amount, aware, checked_finish_hold, freeze_active, validate_run_ledger, operations_exposure, release_unused_finish, remaining_active
+from .budget import PAUSE_REASONS, BudgetDenied, _exact_money, _policy_checks, amount, aware, checked_finish_hold, freeze_active, validate_run_ledger, operations_exposure, release_unused_finish, remaining_active
+from .pauses import freeze_active_for_finalization
 from .reporting import build_invalid_brief_report, build_report
 from .protocol import correction_required, next_stage, optional_cutoff_reached
 
@@ -27,7 +31,7 @@ def validated_evidence(session, run):
     try:
         records = list(session.scalars(select(EvidenceRecord).where(EvidenceRecord.run_id == run.id)))
         return [read_stored_evidence(record, run_id=run.id, owner_id=run.owner_id, meeting_id=run.meeting_id) for record in records]
-    except (ValueError, RecursionError):
+    except (UnreadableReport, ValueError, RecursionError):
         raise BudgetDenied("evidence_integrity_failed") from None
 
 
@@ -76,7 +80,7 @@ def _parent_context(session, run):
             if row is None:
                 raise ValueError("Prior report no longer exists")
             parent_report = read_runtime_report(session, row)
-        except (ValueError, TypeError, RecursionError):
+        except (UnreadableReport, ValueError, TypeError, RecursionError):
             report_unavailable = True
     if parent_report_id is not None:
         confirmed = session.scalar(select(ReportVersion.id).join(
@@ -281,14 +285,53 @@ def _ensure_steps(session, run):
     return steps
 
 
+def _ordered_progress_time(session, run):
+    """Observe active time after taking the marker lock under the SQL locks."""
+    from round_robin.operations.durability import hold_marker_observation
+    from .pauses import sync_durability_pause_state
+
+    with hold_marker_observation(session) as (directory, _):
+        if directory is None:
+            raise BudgetDenied("durability_compromised")
+        observed_at = utcnow()
+        # An earlier writer may have sampled its cutoff while it is still
+        # waiting for the main marker lock. Confirm the phase after sampling.
+        pause = sync_durability_pause_state(session, run, now=observed_at)
+        if pause.paused or pause.cutoff_pending:
+            raise BudgetDenied("durability_compromised")
+        if run.configuration.get("active_clock_invalid"):
+            raise BudgetDenied("clock_regression")
+    return observed_at
+
+
+def _proposal_cutoff_reached(session, run):
+    reserved_finish = run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
+    if not optional_cutoff_reached(
+        remaining_seconds=remaining_active(run), reserved_finish_seconds=reserved_finish,
+        capacity_delay_seconds=capacity_delay_seconds(session, exclude_run_id=run.id),
+    ):
+        return False
+    observed_at = _ordered_progress_time(session, run)
+    return optional_cutoff_reached(
+        remaining_seconds=remaining_active(run, now=observed_at), reserved_finish_seconds=reserved_finish,
+        capacity_delay_seconds=capacity_delay_seconds(session, exclude_run_id=run.id),
+    )
+
+
+def _unsettled_authorized_step_ids(session, run):
+    # Calls include completed failures. Only a current authorization means a
+    # pending/claimed step may already have been sent despite its saved status.
+    return set(session.scalars(select(Attempt.step_id).where(
+        Attempt.run_id == run.id, Attempt.status == "authorized", Attempt.completed_at.is_(None))))
+
+
 @_exact_money
 def _reserve_correction(session, run):
     """Fund one additional synthesis/audit pair without renewing any limit.
 
-    The declared finish envelope is an upper bound, not a promise to spend it:
-    each executor must still prove its actual request fits its allocated half.
-    A second pair counts against the original run, owner and deployment budgets,
-    original deadline, and the same logical-role call/claim ceilings.
+    Priced preflights already hold the remaining logical calls. Historical
+    configurations retain their original additional-pair allocation. Every
+    pair uses the original deadline and logical-role call/claim ceilings.
     """
     if run.configuration.get("stage_iteration", 0) != 0:
         return False
@@ -304,7 +347,9 @@ def _reserve_correction(session, run):
     if sum(operation.metadata_json.get("model_call") is True for operation in operations) + 2 > min(24, limits.get("max_requests", 24)):
         return False
     finish = run.configuration.get("finish_policy", {})
-    if remaining_active(run) <= max(190, int(finish.get("reserved_active_seconds", 190))) + capacity_delay_seconds(session) + 25:
+    observed_at = _ordered_progress_time(session, run)
+    capacity_delay = capacity_delay_seconds(session, exclude_run_id=run.id)
+    if remaining_active(run, now=observed_at) <= max(190, int(finish.get("reserved_active_seconds", 190))) + capacity_delay + 25:
         return False
     try:
         hold = checked_finish_hold(session, run, lock=True)
@@ -312,10 +357,28 @@ def _reserve_correction(session, run):
         return False
     if hold is None or hold.status != "held" or hold.metadata_json.get("roles_remaining"):
         return False
+    if "finish_reserve_policy" in hold.metadata_json:
+        if any(hold.metadata_json["remaining_calls"][role] < 1 for role in ("synthesis", "audit")):
+            return False
+        try:
+            _policy_checks(session, run, Decimal("0"))
+        except BudgetDenied as error:
+            if str(error) in PAUSE_REASONS:
+                raise
+            return False
+        hold.metadata_json = {**hold.metadata_json, "roles_remaining": ["synthesis", "audit"], "iteration": 1}
+        run.configuration = {**run.configuration, "stage_iteration": 1}
+        run.stage = next_stage("audit", correction_admitted=True)
+        append_event(session, run, "audit.correction_scheduled", {
+            "stage_iteration": 1, "reserved_usd": hold.reserved_usd,
+        })
+        return True
     reserved = amount("0" if run.configuration.get("mode", "simulated") == "simulated" else finish.get("reserved_usd", "0.40"))
     try:
         _policy_checks(session, run, reserved)
-    except BudgetDenied:
+    except BudgetDenied as error:
+        if str(error) in PAUSE_REASONS:
+            raise
         return False
     hold.reserved_usd = str(amount(hold.reserved_usd) + reserved)
     hold.metadata_json = {**hold.metadata_json, "roles_remaining": ["synthesis", "audit"], "initial_reserved_usd": str(reserved), "correction_reserved_usd": str(reserved)}
@@ -331,7 +394,7 @@ def finalize_run(session, run, *, reason=None, status=None):
     if not meeting or meeting.deleted_at:
         # A deletion reconciler owns purging. No late report materialization.
         return
-    if run.status in TERMINAL and (run.report_version or run.configuration.get("ledger_integrity_failed") or run.configuration.get("saved_state_unavailable")) and status is None:
+    if run.status in TERMINAL and (run.report_version or run.configuration.get("ledger_integrity_failed") or run.configuration.get("saved_state_unavailable") or run.configuration.get("report_publication_blocked")) and status is None:
         return
     operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id)))
     try:
@@ -342,7 +405,7 @@ def finalize_run(session, run, *, reason=None, status=None):
         # work while retaining every hold and any previously saved reports.
         cancelled = run.status in {"cancel_requested", "cancelled"}
         try:
-            freeze_active(run)
+            freeze_active_for_finalization(session, run, now=utcnow(), defer_pending=False)
         except BudgetDenied:
             run.active_started_at = None
             run.configuration = {**run.configuration, "active_clock_invalid": True}
@@ -353,9 +416,11 @@ def finalize_run(session, run, *, reason=None, status=None):
         run.version += 1
         run.execution_fence += 1
         from .saved_state import read_saved_steps
+        unsettled = _unsettled_authorized_step_ids(session, run)
         for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id)):
             if step.status in {"pending", "claimed", "authorized"}:
-                step.status, step.error_code = "skipped", "ledger_integrity_failed"
+                step.status = "failed" if step.status == "authorized" or step.id in unsettled else "skipped"
+                step.error_code = "ledger_integrity_failed"
                 step.lease_owner, step.lease_expires_at = None, None
         append_event(session, run, "run.accounting_unavailable", {"message": "The current report and usage are unavailable because saved accounting records could not be verified.", "status": run.status})
         return
@@ -377,7 +442,7 @@ def finalize_run(session, run, *, reason=None, status=None):
     if not invalid_saved and not run.configuration.get("evidence_prepared"):
         try:
             prepare_evidence(session, run)
-        except (BudgetDenied, ValueError):
+        except BudgetDenied:
             # Failed intake/context validation still gets an honest status
             # report. Never create references to unstored hypothetical evidence.
             pass
@@ -393,7 +458,7 @@ def finalize_run(session, run, *, reason=None, status=None):
     elif status is None:
         status = "completed_with_limitations" if substantive else "failed"
     try:
-        freeze_active(run)
+        freeze_active_for_finalization(session, run, now=utcnow())
     except BudgetDenied as failure:
         if str(failure) != "clock_regression":
             raise
@@ -408,9 +473,10 @@ def finalize_run(session, run, *, reason=None, status=None):
     run.status, run.stop_reason = status, reason or "protocol_complete"
     run.stage = "finished"
     run.version += 1
+    unsettled = _unsettled_authorized_step_ids(session, run)
     for step in steps:
         if step.status in {"pending", "claimed", "authorized"}:
-            step.status = "skipped"
+            step.status = "failed" if step.status == "authorized" or step.id in unsettled else "skipped"
             step.error_code = run.stop_reason
             step.lease_owner, step.lease_expires_at = None, None
     operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id)))
@@ -423,6 +489,7 @@ def finalize_run(session, run, *, reason=None, status=None):
     version = run.report_version + 1
     usage = {"simulated": run.configuration.get("mode", "simulated") == "simulated", "status": "unknown" if unknown else "reported", "actual_cost": None if unknown else format(sum((Decimal(operation.settled_usd or "0") for operation in operations if operation.kind != "finish_hold"), Decimal("0")), "f"), "conservative_exposure_usd": format(operations_exposure(operations), "f"), "unknown_operation_ids": unknown, "request_count": sum(operation.metadata_json.get("model_call") is True for operation in operations), "currency": "USD"}
     parent_report_id, parent_report, parent_brief, parent_report_unavailable, parent_brief_unavailable = _parent_context(session, run)
+    invalid_evidence = False
     try:
         evidence = validated_evidence(session, run)
         if invalid_saved:
@@ -430,7 +497,8 @@ def finalize_run(session, run, *, reason=None, status=None):
         else:
             from round_robin.research.reuse import claim_packet
             claims = claim_packet(session, run)
-    except (BudgetDenied, ValueError):
+    except (BudgetDenied, ClaimRejected):
+        invalid_evidence = True
         evidence = []
         claims = []
         run.configuration = {**run.configuration, "comparison_unavailable_reason": "evidence_integrity_failed"}
@@ -439,8 +507,8 @@ def finalize_run(session, run, *, reason=None, status=None):
             status = "completed_with_limitations" if substantive and not invalid_saved else "failed"
             run.status = status
     published_at = utcnow()
-    if invalid_saved:
-        report = build_invalid_brief_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, parent_report=parent_report, parent_report_id=parent_report_id, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, invalid_brief=invalid_brief, invalid_discussion=invalid_discussion, published_at=published_at)
+    if invalid_saved or invalid_evidence:
+        report = build_invalid_brief_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, parent_report=parent_report, parent_report_id=parent_report_id, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, invalid_brief=invalid_brief, invalid_discussion=invalid_discussion, invalid_evidence=invalid_evidence, published_at=published_at)
     else:
         report = build_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, claims=claims, parent_report=parent_report, parent_report_id=parent_report_id, parent_brief=parent_brief, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, published_at=published_at)
     session.add(ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=report, created_at=published_at))
@@ -454,32 +522,92 @@ def finalize_run(session, run, *, reason=None, status=None):
 
 def fence_unreadable_saved_state(session, run):
     """Stop without creating a report or changing unknown/held operations."""
+    configuration = run.configuration if isinstance(run.configuration, dict) else {}
     cancelled = run.status in {"cancel_requested", "cancelled"}
     try:
-        freeze_active(run)
+        freeze_active_for_finalization(session, run, now=utcnow(), defer_pending=False)
     except BudgetDenied:
         run.active_started_at = None
-        run.configuration = {**run.configuration, "active_clock_invalid": True}
+        configuration = {**configuration, "active_clock_invalid": True}
     run.status = "cancelled" if cancelled else "failed"
     run.stop_reason = (run.stop_reason or "user_cancellation") if cancelled else "saved_state_integrity_failed"
     run.stage = "finished"
     run.version += 1
     run.execution_fence += 1
-    run.configuration = {**run.configuration, "saved_state_unavailable": True}
+    run.configuration = {**configuration, "saved_state_unavailable": True}
     append_event(session, run, "run.saved_state_unavailable", {"message": "The current report is unavailable because saved state could not be verified."})
+
+
+def quarantine_publication(session, run):
+    """Fence failed progress without altering contributions or paid liabilities."""
+    meeting = session.get(Meeting, run.meeting_id)
+    if not meeting or meeting.deleted_at:
+        return
+    configuration = run.configuration if isinstance(run.configuration, dict) else {}
+    if run.status in TERMINAL and configuration.get("report_publication_blocked"):
+        return
+    cancelled = run.status in {"cancel_requested", "cancelled"}
+    try:
+        freeze_active_for_finalization(session, run, now=utcnow(), defer_pending=False)
+    except BudgetDenied:
+        run.active_started_at = None
+        configuration = {**configuration, "active_clock_invalid": True}
+    run.status = "cancelled" if cancelled else "failed"
+    run.stop_reason = (run.stop_reason or "user_cancellation") if cancelled else "report_publication_blocked"
+    run.stage = "finished"
+    run.version += 1
+    run.execution_fence += 1
+    run.configuration = {**configuration, "report_publication_blocked": True}
+    # Authorized attempts retain their leases and conservative money exposure;
+    # terminal reconciliation owns their eventual unknown outcome.
+    session.execute(update(Step).where(Step.run_id == run.id, Step.status == "pending").values(
+        status="skipped", error_code="report_publication_blocked", lease_owner=None, lease_expires_at=None))
+    append_event(session, run, "run.report_publication_blocked", {"message": "The current report is unavailable because publication could not be completed."})
+
+
+@contextmanager
+def guard_run_progress(session, run):
+    """Roll back failed progress independently of already committed receipts."""
+    from .saved_state import SavedStateUnreadable
+    try:
+        with session.begin_nested():
+            yield
+    except SavedStateUnreadable:
+        fence_unreadable_saved_state(session, run)
+    except (SQLAlchemyError, BudgetDenied):
+        raise
+    except Exception:
+        quarantine_publication(session, run)
 
 
 def finalize_cancelled_safely(session, run):
     """Finish an already committed cancellation without rewriting corrupt steps."""
-    from .saved_state import SavedStateUnreadable
-    try:
-        with session.begin_nested():
-            finalize_run(session, run)
-    except SavedStateUnreadable:
-        fence_unreadable_saved_state(session, run)
+    with guard_run_progress(session, run):
+        finalize_run(session, run)
 
 
 def advance_run(session, run):
+    from .pauses import sync_durability_pause, sync_durability_pause_state
+    if run.status in {"queued", "running"}:
+        pause = sync_durability_pause_state(session, run)
+        if pause.paused or (pause.cutoff_pending and run.status == "running"):
+            if run.configuration.get("active_clock_invalid"):
+                finalize_run(session, run, reason="clock_regression")
+            elif not pause.cutoff_pending and run.first_admitted_at and remaining_active(run) <= 0:
+                finalize_run(session, run, reason="active_deadline_exceeded")
+            return
+    try:
+        # A pause arising during admission or correction funding must not
+        # commit a half-admitted run or advance past its paid audit barrier.
+        with session.begin_nested():
+            _advance_run(session, run)
+    except BudgetDenied as error:
+        if str(error) not in PAUSE_REASONS:
+            raise
+        sync_durability_pause(session, run)
+
+
+def _advance_run(session, run):
     if run.status == "cancel_requested":
         finalize_cancelled_safely(session, run)
         return
@@ -496,11 +624,12 @@ def advance_run(session, run):
                 raise BudgetDenied("confirmed_brief_incomplete")
             prepare_evidence(session, run)
         steps = _ensure_steps(session, run)
-        if run.stage == "proposals" and optional_cutoff_reached(remaining_seconds=remaining_active(run),
-                reserved_finish_seconds=run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190),
-                capacity_delay_seconds=capacity_delay_seconds(session)):
+        if (run.stage == "proposals"
+                and len({step.provider for step in steps if step.status == "succeeded"}) >= 2
+                and _proposal_cutoff_reached(session, run)):
+            unsettled = _unsettled_authorized_step_ids(session, run)
             for step in steps:
-                if step.status in {"pending", "claimed", "authorized"}:
+                if step.status in {"pending", "claimed"} and step.id not in unsettled:
                     step.status, step.error_code = "skipped", "mandatory_finish_cutoff"
                     step.lease_owner, step.lease_expires_at = None, None
                     append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage,
@@ -528,9 +657,10 @@ def advance_run(session, run):
                 waiting = list(session.scalars(select(Run.id).where(Run.owner_id == run.owner_id, Run.status == "awaiting_input", Run.id != run.id)))
                 if len(waiting) >= 3:
                     raise BudgetDenied("awaiting_input_quota_exceeded")
-                freeze_active(run)
+                observed_at = _ordered_progress_time(session, run)
+                freeze_active(run, now=observed_at)
                 run.status = "awaiting_input"
-                run.input_expires_at = utcnow() + timedelta(hours=24)
+                run.input_expires_at = observed_at + timedelta(hours=24)
                 run.version += 1
                 append_event(session, run, "brief.confirmation_required", {"questions": questions, "expires_at": run.input_expires_at.isoformat(), "active_seconds": run.active_seconds})
                 return
@@ -568,11 +698,13 @@ def advance_run(session, run):
             raise BudgetDenied("unsupported_stage")
         run.version += 1
         _ensure_steps(session, run)
-    except (BudgetDenied, ValueError) as exc:
-        code = str(exc) if isinstance(exc, BudgetDenied) else "invalid_frozen_inputs"
+    except BudgetDenied as exc:
+        code = str(exc)
         if code == "clock_regression":
             run.active_started_at = None
             run.configuration = {**run.configuration, "active_clock_invalid": True}
-        if code == "dispatch_paused":
-            return
+        if code in PAUSE_REASONS:
+            raise
+        if code == "active_deadline_exceeded" and run.first_admitted_at:
+            _ordered_progress_time(session, run)
         finalize_run(session, run, reason=code)
