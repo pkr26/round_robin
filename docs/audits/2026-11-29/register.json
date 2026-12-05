@@ -180,9 +180,10 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 16,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/prior-audit-recheck-b-3/probe_worker_persistence.py",
-      "test": "backend/tests/test_audit_provider_behavior.py::test_prior_audit_recheck_b_3"
+      "test": "backend/tests/test_audit_provider_behavior.py::test_prior_audit_recheck_b_3",
+      "resolution_scope": "Requested and provider-reported model identities are distinct in HTTP results, durable worker receipts, saved report coverage/exports and private study artifacts. Missing or contradictory identity remains unknown; reported reasoning counts and request/response identity sources are retained separately. Study outputs annotate missing identity or drift, without claiming returned names prove pinned deployments. Cache accounting is covered by accepted Fix 15; M1 paid calibration remains a separate owner-authorized milestone."
     },
     {
       "id": "exports-read-adapters-3",

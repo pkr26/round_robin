@@ -44,7 +44,7 @@ from experiments.cases import substantive_fingerprint, reject_development_overla
 from experiments.journal import Journal, JournalError, canonical
 from experiments.runner import JournalBudget, Policy, PolicyError, _exact_money, money
 from round_robin.database.models import utcnow
-from round_robin.providers.base import OUTPUT_TOKENS, PROVIDERS, ProviderFailure, ProviderRequest, ProviderResult
+from round_robin.providers.base import OUTPUT_TOKENS, PROVIDERS, ProviderFailure, ProviderRequest, ProviderResult, receipt_provenance
 from round_robin.providers.http import HTTPProvider, request_contract_hash
 from round_robin.orchestration.protocol import correction_required, policy_descriptor, recovery_fits, next_stage
 from round_robin.research.calculator import lifecycle_total
@@ -449,6 +449,32 @@ class FundedStudyRunner:
                     if Path(relative).is_absolute() or path.is_symlink() or not path.resolve().is_relative_to(self.journal.path) or not path.is_file() or path.stat().st_size > 4 * 1024 * 1024 or hashlib.sha256(path.read_bytes()).hexdigest() != metadata.get(f"{prefix}_sha256"):
                         raise StudyBlocked("retained_provider_artifact_missing_or_corrupt")
 
+    def _model_comparability(self, state, *, run_id=None):
+        """Annotate observed identity consistency without changing saved outcomes."""
+        bindings = {}
+        missing = []
+        for attempt in state["attempts"].values():
+            if attempt["batch_id"] != self.approval.batch_id or (run_id is not None and attempt["run_id"] != run_id):
+                continue
+            authorized = attempt.get("metadata") or {}
+            settlement = attempt.get("settlement") or {}
+            receipt = settlement.get("metadata") or {}
+            provider = authorized.get("provider")
+            requested = authorized.get("requested_model")
+            reported = receipt.get("reported_model")
+            if not provider or not requested or not reported:
+                missing.append(attempt["attempt_id"])
+            if provider and requested:
+                bindings.setdefault((provider, requested), set())
+                if reported:
+                    bindings[(provider, requested)].add(reported)
+        rows = [{"provider": provider, "requested_model": requested, "reported_models": sorted(models)}
+                for (provider, requested), models in sorted(bindings.items())]
+        drift = [row for row in rows if len(row["reported_models"]) > 1]
+        return {"status": "model_drift" if drift else "unverified" if missing or not rows else "verified",
+                "bindings": rows, "missing_attempt_ids": sorted(missing),
+                "scope": "Consistency of provider-reported names only; these names do not prove a pinned deployment."}
+
     def _call(self, trial, step_id, stage, provider_name, peers, *, finish_role=None, fallbacks=(), discussion_snapshot=None):
         case, run_id = self.cases[trial.task_id], self._run_id(trial)
         with self.mutex:
@@ -495,17 +521,18 @@ class FundedStudyRunner:
                     bound = adapter.conservative_bound(request)
                     request_path = self._trial_directory(trial) / f"{attempt_id}.request.json"
                     packet_hash = private_write(request_path, {"trial_id": trial.trial_id, "input_hash": fingerprint(case.model_dump(mode="json")), "configuration_hash": self.configuration_hash, "provider": current_provider, "packet": packet})
-                    self.ledger.authorize(run_id=run_id, step_id=step_id, attempt_id=attempt_id, bound_usd=str(bound), timeout_seconds=timeout, finish_role=role, metadata={"request_artifact": str(request_path.relative_to(self.journal.path)), "request_sha256": packet_hash, "provider": current_provider, "configuration_hash": self.configuration_hash})
+                    self.ledger.authorize(run_id=run_id, step_id=step_id, attempt_id=attempt_id, bound_usd=str(bound), timeout_seconds=timeout, finish_role=role, metadata={"request_artifact": str(request_path.relative_to(self.journal.path)), "request_sha256": packet_hash, "provider": current_provider, "requested_model": self.configuration["models"][current_provider], "configuration_hash": self.configuration_hash})
                     attempts.append(attempt_id)
                 # Every send follows a confirmed durable journal authorization.
                 result = adapter.generate(request)
-                record = {"status": "succeeded", "provider": result.actual_provider, "model": result.actual_model, "provider_request_id": result.provider_request_id, "output": result.output.model_dump(mode="json"), "raw_text": result.raw_text or result.output.model_dump_json(), "usage": result.usage, "cost_usd": str(result.cost_usd) if result.cost_usd is not None else None, "active_seconds": self._elapsed(run_id), "simulated": result.simulated}
+                provenance = receipt_provenance(result, requested_model=self.configuration["models"][current_provider])
+                record = {**provenance, "status": "succeeded", "provider": result.actual_provider, "model": result.actual_model, "provider_request_id": result.provider_request_id, "output": result.output.model_dump(mode="json"), "raw_text": result.raw_text or result.output.model_dump_json(), "usage": result.usage, "cost_usd": str(result.cost_usd) if result.cost_usd is not None else None, "active_seconds": self._elapsed(run_id), "simulated": result.simulated}
                 if result.simulated:
                     raise StudyBlocked("a_simulated_adapter_cannot_supply_live_study_evidence")
                 with self.mutex:
                     path = self._trial_directory(trial) / f"{attempt_id}.response.json"
                     digest = private_write(path, record)
-                    self.ledger.settle(attempt_id, reported_usd=str(result.cost_usd) if result.cost_usd is not None else None, trusted_final=result.cost_usd is not None, outcome="succeeded", metadata={"response_artifact": str(path.relative_to(self.journal.path)), "response_sha256": digest, "provider_request_id": result.provider_request_id})
+                    self.ledger.settle(attempt_id, reported_usd=str(result.cost_usd) if result.cost_usd is not None else None, trusted_final=result.cost_usd is not None, outcome="succeeded", metadata={**provenance, "response_artifact": str(path.relative_to(self.journal.path)), "response_sha256": digest, "provider_request_id": result.provider_request_id})
                 from round_robin.research.claims import assign_claim_ids
                 claim_index = iter(range(1, 21))
                 scoped_output, _ = assign_claim_ids(record["output"], allowed_reference_ids=allowed,
@@ -519,18 +546,19 @@ class FundedStudyRunner:
                     self.ledger._append("discussion_recorded", run_id=run_id, issues=issue_values)
                     self._discussion_runs[run_id].configuration = {**self._discussion_runs[run_id].configuration,
                         "discussion_policy_version": "scoped_obligations_v1", "discussion_issues": issue_values}
-                return {"id": step_id, "provider": result.actual_provider, "stage": stage, "output": scoped_output, "attempt_ids": attempts, "active_seconds": record["active_seconds"], "failures": failures}
+                return {**provenance, "id": step_id, "provider": result.actual_provider, "stage": stage, "output": scoped_output, "attempt_ids": attempts, "active_seconds": record["active_seconds"], "failures": failures}
             except ProviderFailure as failure:
                 repair_diagnostics = tuple(getattr(failure, "diagnostics", ())) if failure.code in {"schema_invalid", "invalid_reference", "malformed_response"} else ()
                 with self.mutex:
-                    failure_record = {"status": "refused" if failure.code == "refusal" else "failed", "error_code": failure.code, "provider": current_provider, "provider_request_id": failure.provider_request_id, "raw_text": failure.raw_text, "may_have_sent": failure.may_have_sent, "active_seconds": self._elapsed(run_id)}
+                    provenance = receipt_provenance(failure, requested_model=self.configuration["models"][current_provider])
+                    failure_record = {**provenance, "status": "refused" if failure.code == "refusal" else "failed", "error_code": failure.code, "provider": current_provider, "provider_request_id": failure.provider_request_id, "raw_text": failure.raw_text, "may_have_sent": failure.may_have_sent, "active_seconds": self._elapsed(run_id)}
                     path = self._trial_directory(trial) / f"{attempt_id}.response.json"
                     digest = private_write(path, failure_record)
                     authorized = attempt_id in self.ledger._state()["attempts"]
                     if authorized:
                         known = failure.cost_usd is not None or not failure.may_have_sent
-                        self.ledger.settle(attempt_id, reported_usd=str(failure.cost_usd) if failure.cost_usd is not None else "0" if not failure.may_have_sent else None, trusted_final=known, outcome="refused" if failure.code == "refusal" else "unknown" if failure.may_have_sent else "failed", metadata={"response_artifact": str(path.relative_to(self.journal.path)), "response_sha256": digest, "provider_request_id": failure.provider_request_id})
-                    failures.append({"error_code": failure.code, "response_artifact": str(path.relative_to(self.journal.path)), "response_sha256": digest, "may_have_sent": failure.may_have_sent, "provider_request_id": failure.provider_request_id})
+                        self.ledger.settle(attempt_id, reported_usd=str(failure.cost_usd) if failure.cost_usd is not None else "0" if not failure.may_have_sent else None, trusted_final=known, outcome="refused" if failure.code == "refusal" else "unknown" if failure.may_have_sent else "failed", metadata={**provenance, "response_artifact": str(path.relative_to(self.journal.path)), "response_sha256": digest, "provider_request_id": failure.provider_request_id})
+                    failures.append({**provenance, "error_code": failure.code, "response_artifact": str(path.relative_to(self.journal.path)), "response_sha256": digest, "may_have_sent": failure.may_have_sent, "provider_request_id": failure.provider_request_id})
                 if ordinal or failure.code == "refusal":
                     break
                 unavailable = failure.code in {"authentication", "credit_exhausted", "model_unavailable", "provider_configuration_invalid"}
@@ -687,7 +715,7 @@ class FundedStudyRunner:
             state = self.ledger._state()
             attempts = [attempt for attempt in state["attempts"].values() if attempt["run_id"] == run_id]
             unknown = [attempt["attempt_id"] for attempt in attempts if not attempt["settlement"] or not attempt["settlement"]["trusted_final"]]
-            outcome = {**asdict(trial), "run_id": run_id, "status": status, "admitted": True, "configuration_hash": self.configuration_hash, "input_hash": fingerprint(self.cases[trial.task_id].model_dump(mode="json")), "stage_records": records, "public_reference_map": reference_map, "attempt_ids": [attempt["attempt_id"] for attempt in attempts], "request_count": len(attempts), "unknown_attempt_ids": unknown, "active_seconds": self._elapsed(run_id), "first_useful_active_seconds": min((record["active_seconds"] for record in successful if record["stage"] == "proposal" and any(constraint["basis_refs"] for constraint in record["output"]["constraints"])), default=None), "mandatory_work_complete": status == "completed", "public_text": json.dumps(public, ensure_ascii=False), "simulated": False, "phase_passed": False}
+            outcome = {**asdict(trial), "model_comparability": self._model_comparability(state, run_id=run_id), "run_id": run_id, "status": status, "admitted": True, "configuration_hash": self.configuration_hash, "input_hash": fingerprint(self.cases[trial.task_id].model_dump(mode="json")), "stage_records": records, "public_reference_map": reference_map, "attempt_ids": [attempt["attempt_id"] for attempt in attempts], "request_count": len(attempts), "unknown_attempt_ids": unknown, "active_seconds": self._elapsed(run_id), "first_useful_active_seconds": min((record["active_seconds"] for record in successful if record["stage"] == "proposal" and any(constraint["basis_refs"] for constraint in record["output"]["constraints"])), default=None), "mandatory_work_complete": status == "completed", "public_text": json.dumps(public, ensure_ascii=False), "simulated": False, "phase_passed": False}
             reported = sum((money(attempt["settlement"]["reported_usd"]) for attempt in attempts if attempt.get("settlement") and attempt["settlement"].get("reported_usd") is not None), Decimal(0))
             conservative = self.ledger._exposure(state, self.ledger._now(), scope="run_id", value=run_id)
             unused_holds = sum(state["runs"][run_id]["holds"].values(), Decimal(0))
@@ -719,10 +747,11 @@ class FundedStudyRunner:
                 raise StudyBlocked("review_bundle_incomplete_or_changed")
             private_write(folder / "private_trial_outputs.json", [asdict(output) for output in trial_outputs])
             measurement_fields = ("trial_id", "workflow", "dataset_fingerprint", "configuration_hash", "status", "admitted", "mandatory_work_complete", "active_seconds", "first_useful_active_seconds", "reported_usd", "unknown_exposure_usd", "conservative_actual_exposure_usd")
-            private_write(folder / "private_trial_measurements.json", [{key: row.get(key) for key in measurement_fields} for row in outputs])
+            comparability = self._model_comparability(self.ledger._state())
+            private_write(folder / "private_trial_measurements.json", [{**{key: row.get(key) for key in measurement_fields}, "model_comparability": row.get("model_comparability", {"status": "unverified"}), "study_model_comparability": comparability} for row in outputs])
         state = self.ledger._state()
         attempts = [attempt for attempt in state["attempts"].values() if attempt["batch_id"] == self.approval.batch_id]
-        summary = {"mode": "explicit_live_study", "simulated": False, "phase_passed": False, "manifest_hash": self.manifest_hash, "planned_trials": 78, "primary_tasks_per_workflow": 16, "repeat_denominator_contribution": 0, "retained_outputs": len(outputs), "not_executed_trial_ids": [trial.trial_id for trial in self.plan if trial.trial_id not in {row["trial_id"] for row in outputs}], "authorized_requests_in_batch": len(attempts), "smoke_requests": 0, "unknown_attempt_ids": [attempt["attempt_id"] for attempt in attempts if not attempt["settlement"] or not attempt["settlement"]["trusted_final"]], "deployment_daily_exposure_usd": str(self.ledger._exposure(state, self.ledger._now(), scope="deployment", period="daily")), "deployment_monthly_exposure_usd": str(self.ledger._exposure(state, self.ledger._now(), scope="deployment", period="monthly")), "blocked": blocked, "pending_gates": ["blinded human grades and adjudication", "user-valued benefit over strong baseline", "explicit protocol decision", "held-out release confirmation"]}
+        summary = {"model_comparability": self._model_comparability(state), "mode": "explicit_live_study", "simulated": False, "phase_passed": False, "manifest_hash": self.manifest_hash, "planned_trials": 78, "primary_tasks_per_workflow": 16, "repeat_denominator_contribution": 0, "retained_outputs": len(outputs), "not_executed_trial_ids": [trial.trial_id for trial in self.plan if trial.trial_id not in {row["trial_id"] for row in outputs}], "authorized_requests_in_batch": len(attempts), "smoke_requests": 0, "unknown_attempt_ids": [attempt["attempt_id"] for attempt in attempts if not attempt["settlement"] or not attempt["settlement"]["trusted_final"]], "deployment_daily_exposure_usd": str(self.ledger._exposure(state, self.ledger._now(), scope="deployment", period="daily")), "deployment_monthly_exposure_usd": str(self.ledger._exposure(state, self.ledger._now(), scope="deployment", period="monthly")), "blocked": blocked, "pending_gates": ["blinded human grades and adjudication", "user-valued benefit over strong baseline", "explicit protocol decision", "held-out release confirmation"]}
         private_write(self.artifacts / ("invocation_" + hashlib.sha256(canonical(summary)).hexdigest()[:24] + ".json"), summary)
         return summary
 

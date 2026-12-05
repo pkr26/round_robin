@@ -118,7 +118,12 @@ def test_post_send_denial_settles_receipt_without_retry(factory, tmp_path, monke
             assert attempt.response_json == step.result_json
             assert attempt.response_json["output"]["summary"] and attempt.response_json["simulated"] is False
         elif durability_receipt:
-            assert attempt.response_json == {"error_code": "timeout"}
+            assert attempt.response_json == {
+                "error_code": "timeout", "requested_model": "simulated-openai-v1",
+                "reported_model": None, "reasoning_tokens": None,
+                "provider_request_id": "synthetic_receipt", "provider_response_id": None,
+                "provider_request_id_source": None,
+            }
         else:
             assert attempt.response_json["content_discarded"] is True
         assert attempt.usage_certainty == ("reported" if known else "unknown")

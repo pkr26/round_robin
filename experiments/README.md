@@ -75,6 +75,8 @@ on separate development cases, and the preregistered independent reviewer plan.
 The source files must exist and pass validation. The bundled fictional draft
 does not pass these funded-entry requirements.
 
+Private response artifacts, settlement metadata and stage records retain the requested model separately from the nullable provider-reported model, plus available reasoning counts and request/response identifiers. Outcomes and private batch measurements annotate missing identities and model drift; provider metadata stays out of blinded reviewer text. Consistent returned names alone do not establish a pinned deployment. Existing saved outcomes remain immutable on restart. See [Provider provenance](../docs/PROVIDER_PROVENANCE_ADR.md).
+
 After preparing and inspecting those actual records, the operator can invoke:
 
 ```sh

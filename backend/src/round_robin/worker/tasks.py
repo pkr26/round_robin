@@ -23,7 +23,7 @@ from round_robin.orchestration.controller import advance_run, finalize_run, guar
 from round_robin.orchestration.circuits import before_attempt, record_outcome
 from round_robin.orchestration.policies import final_role_recovery_inputs, plan_recovery
 from round_robin.orchestration.deadline_policy import request_timeout_seconds, useful_deadline_seconds
-from round_robin.providers.base import ProviderFailure, ProviderRequest
+from round_robin.providers.base import ProviderFailure, ProviderRequest, receipt_provenance
 from round_robin.providers.advisory import configured_advisory_policy
 from round_robin.providers.context import configured_context_policy
 from round_robin.providers.http import configured_provider
@@ -498,6 +498,10 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
             heartbeat.join(timeout=1)
     persistence_deadline = time.monotonic() + 18
     persistence_failures = 0
+    # Receipt evidence survives content admission, rejection and SAVEPOINT
+    # rollback. The authorized alias never supplies a reported model.
+    provenance = receipt_provenance(result if result else failure,
+                                    requested_model=authorized_configuration.get("model"))
     while True:
         # A failed transaction must not leak a rolled-back intention into a
         # later successful attempt that follows a different receipt path.
@@ -535,10 +539,40 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                 certainty = "reported" if cost is not None else "proven_not_sent" if failure and not failure.may_have_sent else "unknown"
                 if attempt.completed_at:
                     _recover_progress(session, run, progress)
+                    retained_request_id = attempt.provider_request_id or provenance.get("provider_request_id")
+                    # Never rewrite an accepted contribution independently of
+                    # its matching Step or backfill an immutable saved report.
+                    # A late receipt can enrich a non-content settlement only.
+                    if not deleted_redacted and (attempt.response_json is None
+                            or isinstance(attempt.response_json, dict) and "output" not in attempt.response_json):
+                        previous = receipt_provenance(attempt.response_json,
+                            requested_model=authorized_configuration.get("model"))
+                        # Preserve the first valid observation, including zero;
+                        # a later missing or different value cannot replace it.
+                        enrichment = {key: previous.get(key) if previous.get(key) is not None else value
+                                      for key, value in provenance.items()}
+                        column_request_id = receipt_provenance(
+                            {"provider_request_id": attempt.provider_request_id},
+                            requested_model=authorized_configuration.get("model"),
+                        ).get("provider_request_id")
+                        previous_request_id = previous.get("provider_request_id")
+                        retained_request_id = column_request_id or previous_request_id or provenance.get("provider_request_id")
+                        # A source describes its request ID, not another late
+                        # receipt. A legacy column can supply the saved ID.
+                        previous_source_id = previous_request_id or column_request_id
+                        request_id_source = (previous.get("provider_request_id_source")
+                            if previous_source_id is not None and previous_source_id == retained_request_id else None)
+                        if (request_id_source is None and provenance.get("provider_request_id") is not None
+                                and provenance.get("provider_request_id") == retained_request_id):
+                            request_id_source = provenance.get("provider_request_id_source")
+                        enrichment.update(provider_request_id=retained_request_id,
+                                          provider_request_id_source=request_id_source)
+                        retained_response = {"content_discarded": True} if attempt.response_json is None else attempt.response_json
+                        attempt.response_json = {**retained_response, **enrichment}
                     if attempt.usage_certainty == "unknown" and certainty != "unknown":
                         reconcile_operation(session, attempt_id, cost, certainty)
                         attempt.settled_usd, attempt.usage_certainty = str(cost) if cost is not None else "0", certainty
-                        attempt.provider_request_id = result.provider_request_id if result else failure.provider_request_id
+                        attempt.provider_request_id = retained_request_id
                         return {"status": "late_usage_reconciled"}
                     return {"status": "already_persisted"}
                 reconcile_operation(session, attempt_id, cost, certainty)
@@ -614,13 +648,13 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                             run.configuration = {**run.configuration, "active_clock_invalid": True}
                             step.status, step.error_code = "failed", failure.code if failure else "clock_regression"
                             step.lease_owner, step.lease_expires_at = None, None
-                            attempt.response_json = {"error_code": failure.code} if failure else {"content_discarded": True, "usage": result.usage}
+                            attempt.response_json = {**({"error_code": failure.code} if failure else {"content_discarded": True, "usage": result.usage}), **provenance}
                             append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": step.error_code})
                             _queue_progress(session, run, kind="finalize", reason=None if run.status == "cancel_requested" else "clock_regression", progress=progress)
                             return {"status": "persisted", "attempt_id": attempt_id}
                         if not eligible:
                             # Late content is not retained on a deleted or fenced run.
-                            attempt.response_json = {"content_discarded": True, "usage": result.usage if result and meeting and not meeting.deleted_at else {}}
+                            attempt.response_json = {"content_discarded": True, "usage": result.usage if result and meeting and not meeting.deleted_at else {}, **provenance}
                             # A receipt may finish while new dispatch is paused or
                             # briefly unverifiable. Settle only the original live
                             # authorization; a denied receipt never schedules a retry.
@@ -644,13 +678,14 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                                     from round_robin.research.discussion import persist_discussion
                                     committed_output = persist_discussion(session, run, step, committed_output, allowed_reference_ids=set(request.allowed_reference_ids))
                             except ClaimRejected:
-                                failure = ProviderFailure("claim_integrity_failed", cost_usd=result.cost_usd, provider_request_id=result.provider_request_id)
+                                failure = ProviderFailure("claim_integrity_failed", cost_usd=result.cost_usd,
+                                    usage=result.usage, **provenance)
                                 result = None
                                 attempt.status = "unknown" if certainty == "unknown" else "failed"
                         if result:
                             record_outcome(session, run, step.provider)
                             step.status, step.error_code = "succeeded", None
-                            step.result_json = {"output": committed_output, "usage": result.usage, "simulated": result.simulated, "actual_provider": result.actual_provider, "actual_model": result.actual_model, "attempt_id": attempt_id}
+                            step.result_json = {"output": committed_output, "usage": result.usage, "simulated": result.simulated, "actual_provider": result.actual_provider, "actual_model": result.actual_model, "attempt_id": attempt_id, **provenance}
                             if result.advisories:
                                 step.result_json = {**step.result_json, "advisories": list(result.advisories)}
                                 append_event(session, run, "content.advisories_retained", {
@@ -664,7 +699,7 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                             _queue_progress(session, run, progress=progress)
                         else:
                             record_outcome(session, run, step.provider, failure)
-                            response = {"error_code": failure.code}
+                            response = {"error_code": failure.code, **provenance}
                             if failure.token_limit and inference_enabled(run.configuration):
                                 response["token_limit"] = True
                                 response["usage"] = {
@@ -683,7 +718,7 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                     fence_unreadable_saved_state(session, run)
                     safe_codes = {"refusal", "authentication", "credit_exhausted", "model_unavailable", "rate_limit", "transient", "provider_rejected_request", "connection_failure", "timeout", "transport_failure", "malformed_response", "schema_invalid", "invalid_reference", "response_limit", "truncated", "unclassified_provider_failure"}
                     provider_code = failure.code if failure and failure.code in safe_codes else "provider_failure" if failure else None
-                    attempt.response_json = {"content_discarded": True, "error_code": "saved_state_integrity_failed", "provider_error_code": provider_code}
+                    attempt.response_json = {"content_discarded": True, "error_code": "saved_state_integrity_failed", "provider_error_code": provider_code, **provenance}
                     return {"status": "receipt_persisted_state_unavailable", "attempt_id": attempt_id}
             return {"status": "persisted", "attempt_id": attempt_id}
         except _StepIdentityChanged:

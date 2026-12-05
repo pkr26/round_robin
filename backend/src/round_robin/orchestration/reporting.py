@@ -7,6 +7,7 @@ import json
 from zoneinfo import ZoneInfo
 
 from round_robin.database.models import utcnow
+from round_robin.providers.base import receipt_provenance
 from round_robin.reports.readiness import derive_readiness
 from round_robin.reports.insights import comparison_blocker_note, decision_insights
 from round_robin.reports.questions import STANDARD_COST_KINDS, rank_question_worklist
@@ -120,7 +121,22 @@ def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
     return comparisons, calculations
 
 
-def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, version, usage, evidence, parent_report=None, parent_report_id=None, parent_report_unavailable=False, parent_brief_unavailable=False, invalid_brief=True, invalid_discussion=False, invalid_evidence=False, published_at=None):
+def _coverage(steps, simulated, attempt_receipts=None):
+    """Snapshot the selected receipt without hydrating older saved reports."""
+    records = []
+    for step in steps:
+        record = {"provider": step.provider, "role": step.stage,
+                  "status": "simulated" if simulated and step.status == "succeeded" else step.status,
+                  "notes": step.error_code or "Actual saved stage coverage."}
+        selected = step.result_json if step.status == "succeeded" else (attempt_receipts or {}).get(step.id)
+        provenance = receipt_provenance(selected)
+        if provenance:
+            record["provenance"] = provenance
+        records.append(record)
+    return records
+
+
+def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, version, usage, evidence, parent_report=None, parent_report_id=None, parent_report_unavailable=False, parent_brief_unavailable=False, invalid_brief=True, invalid_discussion=False, invalid_evidence=False, published_at=None, attempt_receipts=None):
     """Publish a partial record without interpreting corrupt saved inputs or obligations."""
     simulated = usage["simulated"]
     # Use UTC for a partial report whose underlying brief cannot be interpreted.
@@ -158,8 +174,7 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         "comparison": [], "calculations": [], "hard_requirement_ids": [],
         "evidence_ids": sorted(item["id"] for item in evidence), "contribution_ids": [step.id for step in succeeded],
         "claim_ids": [], "essential_dependencies": [], "dissent": [], "next_evidence": [],
-        "coverage": [{"provider": step.provider, "role": step.stage, "status": "simulated" if simulated and step.status == "succeeded" else step.status,
-                      "notes": step.error_code or "Actual saved stage coverage."} for step in steps],
+        "coverage": _coverage(steps, simulated, attempt_receipts),
         "assessment": {"synthesis_valid": False, "audit_succeeded": False, "unresolved_critical_defect": unresolved},
         "usage": usage, "stop_reason": stop_reason, "change_summary": (["The prior report is unavailable; its recommendation and readiness were not compared."] if parent_report_unavailable else []) + (["The prior decision inputs are unavailable; input changes were not compared."] if parent_brief_unavailable else []),
         "research_summary": run.configuration.get("research_summary", {"status": "not_requested", "queries": 0, "pages": 0}),
@@ -169,7 +184,7 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         "parent_report_id": body["parent_report_id"]}).model_dump(mode="json")
 
 
-def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, version: int, usage: dict, evidence=None, claims=None, parent_report=None, parent_report_id=None, parent_brief=None, parent_report_unavailable=False, parent_brief_unavailable=False, published_at=None):
+def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, version: int, usage: dict, evidence=None, claims=None, parent_report=None, parent_report_id=None, parent_brief=None, parent_report_unavailable=False, parent_brief_unavailable=False, published_at=None, attempt_receipts=None):
     saved_brief = run.configuration.get("resolved_brief", run.input_snapshot)
     brief = DraftBrief.model_validate(saved_brief)
     published_at = published_at or utcnow()
@@ -335,7 +350,7 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
             "material_objections_resolved": not unresolved, "basis_scope": "Exact supplied inputs and explicit owner attestations; model review is attributed and is not independent factual certification."},
         "decision_insights": insights,
         "next_evidence_count": len(next_evidence) if comparisons or next_evidence else None,
-        "next_evidence": next_evidence[:20], "coverage": [{"provider": step.provider, "role": step.stage, "status": "simulated" if simulated and step.status == "succeeded" else step.status, "notes": step.error_code or "Actual saved stage coverage."} for step in steps],
+        "next_evidence": next_evidence[:20], "coverage": _coverage(steps, simulated, attempt_receipts),
         "assessment": assessment.model_dump(mode="json"), "usage": usage, "stop_reason": stop_reason, "change_summary": changes[:20],
         "research_summary": run.configuration.get("research_summary", {"status": "not_requested", "queries": 0, "pages": 0}),
     }

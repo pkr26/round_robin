@@ -6,7 +6,7 @@ import time
 
 import httpx
 
-from .base import ProviderFailure
+from .base import ProviderFailure, _receipt_identifier
 
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -98,17 +98,40 @@ def _events(chunks):
         raise ValueError("Incomplete provider stream event")
 
 
+def _observe_model(snapshot, field, observed, invalid):
+    if field not in snapshot:
+        return observed, invalid
+    candidate = _receipt_identifier(snapshot[field])
+    conflict = candidate is None or observed not in (None, candidate)
+    return observed or candidate, invalid or conflict
+
+
+def _observe_bound_model(snapshot, field, response_id, models):
+    if response_id is not None:
+        models[response_id] = _observe_model(snapshot, field, *models.get(response_id, (None, False)))
+
+
+def _bound_model(models, response_id, local, field):
+    model, invalid = (models.get(response_id, (None, False)) if response_id is not None
+                      else _observe_model(local, field, None, False))
+    return None if invalid else model
+
+
 def _openai_response(events):
     terminals = {"response.completed": "completed", "response.incomplete": "incomplete", "response.failed": "failed"}
+    models = {}
     for event in events:
         kind = event.get("type")
         if kind == "error":
             raise ValueError("Provider stream error")
+        response = event.get("response")
+        if isinstance(response, dict):
+            response_id = _receipt_identifier(response.get("id"))
+            _observe_bound_model(response, "model", response_id, models)
         if kind in terminals:
-            response = event["response"]
             if not isinstance(response, dict) or response.get("status") != terminals[kind]:
                 raise ValueError("Invalid provider terminal event")
-            return response
+            return {**response, "model": _bound_model(models, response_id, response, "model")}
     raise ValueError("Incomplete provider stream")
 
 
@@ -124,6 +147,11 @@ def _record_cumulative_counts(snapshot, observed, fields):
     return True
 
 
+def _reasoning_count(snapshot, field):
+    count = snapshot.get(field) if isinstance(snapshot, dict) else None
+    return count if valid_token_count(count) else None
+
+
 def _anthropic_response(events):
     message = None
     text_blocks = {}
@@ -133,6 +161,7 @@ def _anthropic_response(events):
     usage = {}
     observed_counts = {}
     trusted_usage = True
+    reasoning_tokens = None
     for event in events:
         kind = event.get("type")
         if kind == "error":
@@ -180,13 +209,16 @@ def _anthropic_response(events):
                                  and anthropic_usage_allows_standard_rates(snapshot))
                 if stop_reason is not None and isinstance(snapshot, dict):
                     usage.update(snapshot)
+                    reasoning_tokens = _reasoning_count(snapshot.get("output_tokens_details"), "thinking_tokens")
         elif kind == "message_stop":
             if message is None or open_blocks or stop_reason is None:
                 raise ValueError("Invalid provider terminal event")
             content = [{"type": "text", "text": "".join(text_blocks[index])} for index in sorted(text_blocks)]
             if not trusted_usage or any(usage.get(field, 0) < count for field, count in observed_counts.items()):
                 usage = {}
-            return {"id": message.get("id"), "stop_reason": stop_reason, "content": content, "usage": usage}
+            return {"id": message.get("id"), "model": message.get("model"),
+                    "stop_reason": stop_reason, "content": content, "usage": usage,
+                    "_round_robin_reasoning_tokens": reasoning_tokens}
     raise ValueError("Incomplete provider stream")
 
 
@@ -198,6 +230,32 @@ def _google_response(events):
     trusted_usage = True
     response_id = None
     usage_response_id = None
+    content_identity = None
+    models = {}
+    reasoning = {}
+    terminal_id = None
+
+    def observe_reasoning(snapshot, identity, present):
+        if identity is not None and present:
+            state = reasoning.setdefault(identity, {"counts": {}, "trusted": True, "current": None})
+            state["trusted"] = state["trusted"] and _record_cumulative_counts(snapshot, state["counts"], ("thoughtsTokenCount",))
+            state["current"] = _reasoning_count(snapshot, "thoughtsTokenCount") if state["trusted"] else None
+
+    def bound_reasoning(snapshot, identity):
+        if identity is None:
+            return _reasoning_count(snapshot, "thoughtsTokenCount")
+        state = reasoning.get(identity)
+        return state["current"] if state is not None and state["trusted"] else None
+
+    def content_metadata(event, usage):
+        identity = content_identity
+        # Metadata on accepted terminal content is local to that response,
+        # including when its ID appeared on an earlier content chunk.
+        _observe_bound_model(event, "modelVersion", identity, models)
+        observe_reasoning(usage, identity, "usageMetadata" in event)
+        return {"modelVersion": _bound_model(models, identity, event, "modelVersion"),
+                "_round_robin_reasoning_tokens": bound_reasoning(usage, identity)}
+
     events = iter(events)
     while True:
         try:
@@ -214,7 +272,12 @@ def _google_response(events):
             raise ValueError("Provider stream error")
         usage = event.get("usageMetadata")
         event_id = event.get("responseId")
+        metadata_id = _receipt_identifier(event_id)
+        _observe_bound_model(event, "modelVersion", metadata_id, models)
+        observe_reasoning(usage, metadata_id, "usageMetadata" in event)
         has_content = bool(event.get("candidates") or event.get("promptFeedback"))
+        if terminal is None and has_content and metadata_id is not None:
+            content_identity = metadata_id
         if usage is not None:
             trusted_usage = trusted_usage and _record_cumulative_counts(usage, observed_counts, _GOOGLE_TOKEN_FIELDS)
             if event_id is not None:
@@ -227,13 +290,19 @@ def _google_response(events):
                 raise ValueError("Provider sent content after final candidate")
             if "usageMetadata" in event:
                 terminal_usage = usage
+            if terminal_id is not None and metadata_id == terminal_id:
+                terminal["modelVersion"] = _bound_model(models, terminal_id, {}, "modelVersion")
+                if "usageMetadata" in event:
+                    terminal["_round_robin_reasoning_tokens"] = bound_reasoning(usage, terminal_id)
             continue
         if (has_content or usage is None) and isinstance(event_id, str) and event_id:
             if response_id not in (None, event_id):
                 raise ValueError("Provider sent conflicting response content")
             response_id = event_id
         if (event.get("promptFeedback") or {}).get("blockReason"):
-            terminal = {"promptFeedback": event["promptFeedback"], "responseId": response_id}
+            terminal = {"promptFeedback": event["promptFeedback"], "responseId": response_id,
+                        **content_metadata(event, usage)}
+            terminal_id = content_identity
             terminal_usage = usage
             continue
         candidates = event.get("candidates") or []
@@ -251,8 +320,10 @@ def _google_response(events):
         if isinstance(reason, str) and reason not in {"", "FINISH_REASON_UNSPECIFIED"}:
             terminal = {
                 "responseId": response_id,
+                **content_metadata(event, usage),
                 "candidates": [{"finishReason": reason, "content": {"parts": parts}}],
             }
+            terminal_id = content_identity
             terminal_usage = usage
     if terminal is None:
         raise ValueError("Incomplete provider stream")

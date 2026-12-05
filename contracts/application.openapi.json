@@ -9063,6 +9063,16 @@
             "maxLength": 500,
             "minLength": 1,
             "title": "Notes"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuntimeProviderProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -9672,6 +9682,103 @@
           "caveat"
         ],
         "title": "RuntimeOptionComparison"
+      },
+      "RuntimeProviderProvenance": {
+        "properties": {
+          "requested_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Model"
+          },
+          "reported_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Model"
+          },
+          "reasoning_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Tokens"
+          },
+          "provider_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Request Id"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Response Id"
+          },
+          "provider_request_id_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "x-request-id",
+                  "request-id",
+                  "response.id",
+                  "response.responseId"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Request Id Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "requested_model",
+          "reported_model",
+          "reasoning_tokens",
+          "provider_request_id",
+          "provider_response_id",
+          "provider_request_id_source"
+        ],
+        "title": "RuntimeProviderProvenance"
       },
       "RuntimeRecommendation": {
         "properties": {

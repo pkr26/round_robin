@@ -62,6 +62,8 @@ For an upgrade, drain, wait for admitted work to settle, stop application proces
 
 The operator must supply actual pinned models, supported capabilities, conservative prices, funding and provider credentials. No prices or model identifiers are inferred from the presence of a key. The authoritative nonsecret file contract is [ProviderConfiguration](../backend/src/round_robin/schemas/provider_configuration.py).
 
+New receipts distinguish the requested model from the provider-reported model and retain optional reasoning counts and request/response identifiers. Missing reported metadata stays unknown. Saved report coverage and exports retain the selected receipt; old reports are not backfilled. A returned alias does not prove a pinned deployment. See [Provider provenance](PROVIDER_PROVENANCE_ADR.md) for the field meanings and study comparison annotations.
+
 The file requires all three provider models; versioned input/output prices and a bounded billable output/reasoning allowance; capability evidence and dates; prompt/schema/configuration versions; expiry; limits and protected finishing resources; an ordered moderator fallback policy; the Anthropic API version; and explicit owner/deployment daily and monthly caps. Unsupported, expired or changed configurations fail closed. The implemented text protocol is `independent_review_provisional`; deeper debate is not silently enabled.
 
 Inspect the schema without supplying credentials:

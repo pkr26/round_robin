@@ -397,7 +397,12 @@ def test_unknown_stop_cannot_enter_worker_or_manual_recovery(provider, profiled,
                     assert step.calls == 1 and retryable_steps(session, run) == []
                     assert attempts[0].usage_certainty == "reported" and operations[0].status == "settled"
                     assert Decimal(operations[0].settled_usd) == STOP_COST
-                    assert attempts[0].response_json == {"error_code": "provider_rejected_request"}
+                    assert attempts[0].response_json == {
+                        "error_code": "provider_rejected_request", "requested_model": config["models"][provider],
+                        "reported_model": None, "reasoning_tokens": None,
+                        "provider_request_id": RECEIPT_ID, "provider_response_id": RECEIPT_ID,
+                        "provider_request_id_source": "x-request-id",
+                    }
                     assert session.scalars(select(Event).where(
                         Event.run_id == run_id, Event.event_type.in_(["step.retry_scheduled", "role.reassigned"]),
                     )).all() == []

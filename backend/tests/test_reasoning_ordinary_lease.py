@@ -158,7 +158,12 @@ def test_ordinary_worker_observes_send_deadline_and_live_authorization(
         if stall == "postcommit":
             assert posts == []
             assert attempt.status == "failed" and attempt.usage_certainty == "proven_not_sent"
-            assert attempt.response_json == {"error_code": "timeout"}
+            assert attempt.response_json == {
+                "error_code": "timeout", "requested_model": operator["models"][provider],
+                "reported_model": None, "reasoning_tokens": None,
+                "provider_request_id": None, "provider_response_id": None,
+                "provider_request_id_source": None,
+            }
             assert Decimal(operation.settled_usd) == 0
         else:
             assert posts == [("POST", 0, authorized)]

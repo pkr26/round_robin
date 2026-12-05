@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 import json
 import math
+import re
 from typing import Literal
 
 from pydantic import ConfigDict, Field
@@ -167,10 +168,15 @@ class ProviderResult:
     usage: dict
     simulated: bool
     actual_provider: str
-    actual_model: str
+    actual_model: str | None
     provider_request_id: str | None = None
     raw_text: str | None = None
     advisories: tuple[dict, ...] = ()
+    requested_model: str | None = None
+    reported_model: str | None = None
+    reasoning_tokens: int | None = None
+    provider_response_id: str | None = None
+    provider_request_id_source: str | None = None
 
 
 class ProviderFailure(RoundRobinError, RuntimeError):
@@ -178,7 +184,10 @@ class ProviderFailure(RoundRobinError, RuntimeError):
                  retry_after: float | None = None, cost_usd: Decimal | None = None,
                  provider_request_id: str | None = None, raw_text: str | None = None,
                  diagnostics: tuple[dict, ...] = (), usage: dict | None = None,
-                 token_limit: bool = False, incomplete_reason: str | None = None):
+                 token_limit: bool = False, incomplete_reason: str | None = None,
+                 requested_model: str | None = None, reported_model: str | None = None,
+                 reasoning_tokens: int | None = None, provider_response_id: str | None = None,
+                 provider_request_id_source: str | None = None):
         # Exception text is deliberately content/credential free.
         super().__init__(code)
         self.code = code
@@ -192,6 +201,44 @@ class ProviderFailure(RoundRobinError, RuntimeError):
         self.usage = usage or {}
         self.token_limit = token_limit
         self.incomplete_reason = incomplete_reason
+        self.requested_model = requested_model
+        self.reported_model = reported_model
+        self.reasoning_tokens = reasoning_tokens
+        self.provider_response_id = provider_response_id
+        self.provider_request_id_source = provider_request_id_source
+
+
+def _receipt_identifier(value: object) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", value) else None
+
+
+def receipt_provenance(value, *, requested_model=None) -> dict:
+    """Bound saved receipt metadata without inferring a served model from an alias.
+
+    Legacy adapters and saved rows have no provenance fields. A caller may supply
+    the authorized request model, but that never establishes a reported model.
+    The historical request-ID field also accepts response IDs; its source keeps
+    that receipt compatibility explicit.
+    """
+    def read(key):
+        return value.get(key) if isinstance(value, dict) else getattr(value, key, None)
+
+    fields = ("requested_model", "reported_model", "reasoning_tokens", "provider_response_id",
+              "provider_request_id_source")
+    if requested_model is None and all(read(key) is None for key in fields):
+        return {}
+    reasoning = read("reasoning_tokens")
+    source = read("provider_request_id_source")
+    return {
+        "requested_model": _receipt_identifier(read("requested_model")) or _receipt_identifier(requested_model),
+        "reported_model": _receipt_identifier(read("reported_model")),
+        "reasoning_tokens": reasoning if type(reasoning) is int and 0 <= reasoning <= 2 ** 63 - 1 else None,
+        "provider_request_id": _receipt_identifier(read("provider_request_id")),
+        "provider_response_id": _receipt_identifier(read("provider_response_id")),
+        "provider_request_id_source": source if isinstance(source, str) and source in {
+            "x-request-id", "request-id", "response.id", "response.responseId",
+        } else None,
+    }
 
 
 def normalize_advisories(output: ProviderOutput, request: ProviderRequest) -> tuple[ProviderOutput, tuple[dict, ...]]:

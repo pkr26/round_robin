@@ -257,7 +257,12 @@ def test_lease_window_at_socket_write_controls_usage_certainty(factory, funded_t
                 assert step.error_code == "worker_lost_after_authorization"
             else:
                 assert outcome["status"] == "persisted"
-                assert attempt.status == "failed" and attempt.response_json == {"error_code": "timeout"}
+                assert attempt.status == "failed" and attempt.response_json == {
+                    "error_code": "timeout", "requested_model": config["models"]["openai"],
+                    "reported_model": None, "reasoning_tokens": None,
+                    "provider_request_id": None, "provider_response_id": None,
+                    "provider_request_id_source": None,
+                }
         elif not may_write_body or history.fail_body:
             assert connection.write_failed is history.fail_body
             assert step.result_json is None and attempt.status == attempt.usage_certainty == operation.status == "unknown"

@@ -85,7 +85,16 @@ def describe(value) -> str:
         if "description" in value:
             return f"{value['description']}\nAssessment: {value.get('status', 'not assessed')}. Basis: {', '.join(value.get('reference_ids', [])) or 'no supporting record supplied'}."
         if "provider" in value:
-            return f"{value['provider']} - {value.get('role', '')}: {value.get('status', 'unknown')}. {value.get('notes', '')}"
+            text = f"{value['provider']} - {value.get('role', '')}: {value.get('status', 'unknown')}. {value.get('notes', '')}"
+            provenance = value.get("provenance")
+            if all(key in value for key in ("role", "status", "notes")) and isinstance(provenance, dict):
+                text += (f" Requested model: {plain(provenance.get('requested_model'))}."
+                         f" Reported model: {plain(provenance.get('reported_model'))}."
+                         f" Reasoning tokens: {plain(provenance.get('reasoning_tokens'))}."
+                         f" Request ID: {plain(provenance.get('provider_request_id'))}."
+                         f" Request ID source: {plain(provenance.get('provider_request_id_source'))}."
+                         f" Response ID: {plain(provenance.get('provider_response_id'))}.")
+            return text
         if "request_count" in value or "actual_cost" in value:
             usage = f"Usage: {value.get('status', 'unknown')}. Provider requests: {value.get('request_count', 'unknown')}. Confirmed cost: {value.get('actual_cost') if value.get('actual_cost') is not None else 'unknown'} {value.get('currency', 'USD')}."
             if "conservative_exposure_usd" in value:

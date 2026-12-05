@@ -99,7 +99,12 @@ def test_provider_boundary_and_result_persistence_faults_never_resend(factory,mo
             with factory() as session:
                 attempt=session.scalar(select(Attempt))
                 assert attempt.status=='unknown' and attempt.usage_certainty=='unknown'
-                assert attempt.response_json=={'error_code':'unclassified_provider_failure'}
+                assert attempt.response_json == {
+                    'error_code': 'unclassified_provider_failure', 'requested_model': 'simulated-openai-v1',
+                    'reported_model': None, 'reasoning_tokens': None,
+                    'provider_request_id': None, 'provider_response_id': None,
+                    'provider_request_id_source': None,
+                }
     assert adapter.calls==1
 
 
@@ -319,5 +324,10 @@ def test_claim_persistence_failure_does_not_drop_completed_receipt_or_authorize_
     with factory() as session:
         attempt=session.scalar(select(Attempt))
         assert attempt.status=='failed' and attempt.usage_certainty=='reported'
-        assert attempt.response_json=={'error_code':'claim_integrity_failed'}
+        assert attempt.response_json == {
+            'error_code': 'claim_integrity_failed', 'requested_model': 'simulated-openai-v1',
+            'reported_model': None, 'reasoning_tokens': None,
+            'provider_request_id': None, 'provider_response_id': None,
+            'provider_request_id_source': None,
+        }
         assert session.get(BudgetOperation,attempt.id).status=='settled'

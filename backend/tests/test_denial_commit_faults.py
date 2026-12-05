@@ -114,7 +114,12 @@ def _paused_receipt_commit_fault(factory, monkeypatch, tmp_path, usage, boundary
             assert attempt.response_json["output"]["summary"]
             assert attempt.response_json["simulated"] is False
         elif durability:
-            assert attempt.response_json == {"error_code": "independent_timeout"}
+            assert attempt.response_json == {
+                "error_code": "independent_timeout", "requested_model": "simulated-openai-v1",
+                "reported_model": None, "reasoning_tokens": None,
+                "provider_request_id": None, "provider_response_id": None,
+                "provider_request_id_source": None,
+            }
         else:
             assert attempt.response_json["content_discarded"] is True
         assert ledger.status == ("settled" if usage == "reported" else "unknown")

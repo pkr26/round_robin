@@ -148,7 +148,12 @@ def test_final_wire_deadline_survives_adapter_preparation(factory, tmp_path, mon
 
         if certainty == "proven_not_sent":
             assert endpoint.sends == []
-            assert attempt.status == "failed" and attempt.response_json == {"error_code": "timeout"}
+            assert attempt.status == "failed" and attempt.response_json == {
+                "error_code": "timeout", "requested_model": operator["models"]["openai"],
+                "reported_model": None, "reasoning_tokens": None,
+                "provider_request_id": None, "provider_response_id": None,
+                "provider_request_id_source": None,
+            }
             assert operation.status == "settled" and Decimal(operation.settled_usd) == 0
         else:
             (sent_at, wire_request), = endpoint.sends

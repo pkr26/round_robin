@@ -153,7 +153,12 @@ def test_worker_keeps_openai_receipt_exposure_and_honors_terminal_filter(factory
         if receipt == "filter":
             assert step.calls == len(sends) == len(attempts) == 1
             assert step.status == "failed" and step.error_code == "refusal"
-            assert first.response_json == {"error_code": "refusal", "incomplete_reason": "content_filter"}
+            assert first.response_json == {
+                "error_code": "refusal", "incomplete_reason": "content_filter",
+                "requested_model": "gpt-5-mini", "reported_model": None,
+                "reasoning_tokens": 16_384, "provider_request_id": None,
+                "provider_response_id": None, "provider_request_id_source": None,
+            }
             assert first.usage_certainty == "reported"
             assert ledger.status == "settled" and Decimal(ledger.settled_usd) == known_cost
             assert run.status == "completed_with_limitations" and run.stop_reason == "synthesis_unavailable"

@@ -507,10 +507,21 @@ def finalize_run(session, run, *, reason=None, status=None):
             status = "completed_with_limitations" if substantive and not invalid_saved else "failed"
             run.status = status
     published_at = utcnow()
+    # Reports retain their own selected receipt snapshot. Subsequent reads do
+    # not consult later attempts or rewrite model provenance at a new cutoff.
+    from round_robin.providers.base import receipt_provenance
+    step_providers = {step.id: step.provider for step in steps}
+    attempt_receipts = {}
+    for attempt in session.scalars(select(Attempt).where(Attempt.run_id == run.id,
+            Attempt.completed_at.is_not(None)).order_by(Attempt.authorized_at, Attempt.id)):
+        if step_providers.get(attempt.step_id) == attempt.provider:
+            attempt_receipts[attempt.step_id] = receipt_provenance(
+                attempt.response_json, requested_model=attempt.configuration.get("model")
+                if isinstance(attempt.configuration, dict) else None)
     if invalid_saved or invalid_evidence:
-        report = build_invalid_brief_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, parent_report=parent_report, parent_report_id=parent_report_id, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, invalid_brief=invalid_brief, invalid_discussion=invalid_discussion, invalid_evidence=invalid_evidence, published_at=published_at)
+        report = build_invalid_brief_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, parent_report=parent_report, parent_report_id=parent_report_id, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, invalid_brief=invalid_brief, invalid_discussion=invalid_discussion, invalid_evidence=invalid_evidence, published_at=published_at, attempt_receipts=attempt_receipts)
     else:
-        report = build_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, claims=claims, parent_report=parent_report, parent_report_id=parent_report_id, parent_brief=parent_brief, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, published_at=published_at)
+        report = build_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, claims=claims, parent_report=parent_report, parent_report_id=parent_report_id, parent_brief=parent_brief, parent_brief_unavailable=parent_brief_unavailable, parent_report_unavailable=parent_report_unavailable, published_at=published_at, attempt_receipts=attempt_receipts)
     session.add(ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=report, created_at=published_at))
     run.report_version = version
     synthesis = next((step for step in reversed(steps) if step.stage == "synthesis" and step.status == "succeeded"), None)

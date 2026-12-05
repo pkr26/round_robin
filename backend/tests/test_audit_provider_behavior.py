@@ -312,7 +312,7 @@ def test_real_llm_robustness_5(funded_factory, monkeypatch):
     assert configured.get("final_role_policy") == "real-model-v0-final-role-failover-v1"
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="prior-audit-recheck-b-3")
+@pytest.mark.audit_case("prior-audit-recheck-b-3")
 def test_prior_audit_recheck_b_3(funded_factory):
     served = {provider: f"{provider}-concrete-snapshot" for provider in PROVIDERS}
     registry = {provider: WireAdviser(provider, served_model=served[provider]) for provider in PROVIDERS}

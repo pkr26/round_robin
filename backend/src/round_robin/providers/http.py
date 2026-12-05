@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from round_robin.schemas.common import Contract
 
 from .advisory import ADVISORY_OUTPUT_INSTRUCTIONS, advisory_enabled, advisory_policy_descriptor, configured_advisory_policy
-from .base import MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES, MAX_CONTRIBUTION_FOOTPRINT, OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, normalize_advisories, validate_output
+from .base import MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES, MAX_CONTRIBUTION_FOOTPRINT, OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, _receipt_identifier, normalize_advisories, receipt_provenance, validate_output
 from .inference import inference_enabled, inference_policy_descriptor, reasoning_controls
 from .context import (
     REAL_MODEL_OUTPUT_INSTRUCTIONS, configured_context_policy, context_policy_descriptor, real_model_enabled,
@@ -393,6 +393,16 @@ class HTTPProvider:
             return (Decimal(input_bound) * _decimal(self.pricing["input_usd_per_million"]) + Decimal(output_bound) * _decimal(self.pricing["output_usd_per_million"])) / Decimal(1_000_000)
 
     def generate(self, request: ProviderRequest) -> ProviderResult:
+        try:
+            return self._generate(request)
+        except ProviderFailure as failure:
+            # Configuration and pre-send failures still identify what was
+            # requested, without claiming that any model served the request.
+            for key, value in receipt_provenance(failure, requested_model=self.model).items():
+                setattr(failure, key, value)
+            raise
+
+    def _generate(self, request: ProviderRequest) -> ProviderResult:
         self.conservative_bound(request)
         url, headers, payload = self._payload(request)
         deadline = time.monotonic() + request.timeout_seconds
@@ -420,6 +430,7 @@ class HTTPProvider:
         usage = {}
         reported_cost = None
         validated_output = False
+        provenance = receipt_provenance({}, requested_model=self.model)
         try:
             transport = self.transport or DeadlineHTTPTransport(deadline)
             headers = {**headers, "Accept-Encoding": "identity"}
@@ -433,6 +444,10 @@ class HTTPProvider:
                     candidate_identity = response.headers.get("x-request-id") or response.headers.get("request-id")
                     if candidate_identity and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", candidate_identity):
                         request_identity = candidate_identity
+                        provenance["provider_request_id"] = request_identity
+                        provenance["provider_request_id_source"] = (
+                            "x-request-id" if response.headers.get("x-request-id") else "request-id"
+                        )
                     if response.status_code >= 300:
                         if _well_formed_unbilled_error(self.provider, response, deadline):
                             reported_cost = Decimal("0")
@@ -441,9 +456,14 @@ class HTTPProvider:
                         raise ProviderFailure("unsupported_response_encoding")
                     chunks = bounded_response_chunks(response, deadline)
                     raw = read_stream_response(self.provider, chunks) if request.stream else json.loads(b"".join(chunks))
+                    provenance["reported_model"] = _receipt_identifier(raw.get("modelVersion" if self.provider == "google" else "model"))
+                    provenance["provider_response_id"] = _receipt_identifier(raw.get("responseId" if self.provider == "google" else "id"))
+                    provenance["reasoning_tokens"] = self._reported_reasoning_tokens(raw, stream=request.stream)
                     candidate_identity = raw.get("id") or raw.get("responseId")
                     if request_identity is None and isinstance(candidate_identity, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", candidate_identity):
                         request_identity = candidate_identity
+                        provenance["provider_request_id"] = request_identity
+                        provenance["provider_request_id_source"] = "response.id" if raw.get("id") else "response.responseId"
                     # Usage and request identity are accounting evidence even when the
                     # model refuses, truncates, or returns an unusable content envelope.
                     usage = self._usage(raw, google_inference=google_inference, profiled=profiled)
@@ -459,9 +479,13 @@ class HTTPProvider:
                         errors = exc.errors(include_input=False, include_context=False) if isinstance(exc, ValidationError) else []
                         diagnostics = tuple({"code": str(error.get("type", "schema_invalid"))[:80], "path": ".".join(str(part) for part in error.get("loc", ()))[:200]} for error in errors[:8])
                         raise ProviderFailure("schema_invalid", retryable=True, diagnostics=diagnostics or ({"code": "schema_invalid", "path": "$"},)) from exc
-            return ProviderResult(output, reported_cost, usage, False, self.provider, self.model, request_identity, public_text, advisories)
+            return ProviderResult(output, reported_cost, usage, False, self.provider, provenance["reported_model"],
+                                  raw_text=public_text, advisories=advisories, **receipt_provenance(provenance))
         except ProviderFailure as failure:
             failure.provider_request_id = failure.provider_request_id or request_identity
+            for key, value in receipt_provenance(provenance).items():
+                if getattr(failure, key, None) is None:
+                    setattr(failure, key, value)
             failure.raw_text = failure.raw_text or public_text
             if failure.token_limit:
                 failure.usage = self._token_limit_usage(usage, google_inference=google_inference)
@@ -473,15 +497,33 @@ class HTTPProvider:
                 failure.cost_usd = reported_cost
             raise
         except (ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:
-            raise ProviderFailure("malformed_response", retryable=True, cost_usd=reported_cost, provider_request_id=request_identity, raw_text=public_text) from exc
+            raise ProviderFailure("malformed_response", retryable=True, cost_usd=reported_cost,
+                                  raw_text=public_text, **receipt_provenance(provenance)) from exc
         except httpx.HTTPError as exc:
             if validated_output:
                 # The entire body and its scoped output were accepted before
                 # cleanup failed; repeating a paid inference would lose that result.
                 logging.getLogger(__name__).warning("Provider response completed; connection cleanup was unavailable.")
-                return ProviderResult(output, reported_cost, usage, False, self.provider, self.model, request_identity, public_text, advisories)
+                return ProviderResult(output, reported_cost, usage, False, self.provider, provenance["reported_model"],
+                                      raw_text=public_text, advisories=advisories, **receipt_provenance(provenance))
             code = "connection_failure" if isinstance(exc, httpx.ConnectError) else "timeout" if isinstance(exc, httpx.TimeoutException) else "transport_failure"
-            raise ProviderFailure(code, retryable=True, cost_usd=reported_cost, provider_request_id=request_identity, raw_text=public_text) from exc
+            raise ProviderFailure(code, retryable=True, cost_usd=reported_cost,
+                                  raw_text=public_text, **receipt_provenance(provenance)) from exc
+
+    def _reported_reasoning_tokens(self, raw: dict, *, stream: bool = False) -> int | None:
+        """Read optional provider metadata independently of settlement policy."""
+        if stream and self.provider in {"anthropic", "google"}:
+            count = raw.get("_round_robin_reasoning_tokens")
+            return count if valid_token_count(count) else None
+        usage = raw.get("usageMetadata" if self.provider == "google" else "usage")
+        if not isinstance(usage, dict):
+            return None
+        if self.provider == "google":
+            count = usage.get("thoughtsTokenCount")
+        else:
+            details = usage.get("output_tokens_details")
+            count = details.get("thinking_tokens" if self.provider == "anthropic" else "reasoning_tokens") if isinstance(details, dict) else None
+        return count if valid_token_count(count) else None
 
     def _http_failure(self, response: httpx.Response) -> None:
         status = response.status_code

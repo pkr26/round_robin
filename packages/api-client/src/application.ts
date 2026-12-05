@@ -3002,6 +3002,7 @@ export interface components {
             status: "pending" | "claimed" | "authorized" | "succeeded" | "failed" | "skipped" | "simulated" | "missing" | "unavailable";
             /** Notes */
             notes: string;
+            provenance?: components["schemas"]["RuntimeProviderProvenance"] | null;
         };
         /** RuntimeDecisionReport */
         RuntimeDecisionReport: {
@@ -3147,6 +3148,21 @@ export interface components {
             calculation_id: string;
             /** Caveat */
             caveat: string;
+        };
+        /** RuntimeProviderProvenance */
+        RuntimeProviderProvenance: {
+            /** Requested Model */
+            requested_model: string | null;
+            /** Reported Model */
+            reported_model: string | null;
+            /** Reasoning Tokens */
+            reasoning_tokens: number | null;
+            /** Provider Request Id */
+            provider_request_id: string | null;
+            /** Provider Response Id */
+            provider_response_id: string | null;
+            /** Provider Request Id Source */
+            provider_request_id_source: ("x-request-id" | "request-id" | "response.id" | "response.responseId") | null;
         };
         /** RuntimeRecommendation */
         RuntimeRecommendation: {

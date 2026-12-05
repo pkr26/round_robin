@@ -124,7 +124,12 @@ def test_worker_uses_frozen_run_policy_for_older_mixed_portfolio_model(
             assert usage["unknown_operation_ids"] == [first.id]
         else:
             assert caps == [4096]
-            expected_receipt = {"error_code": "refusal"}
+            expected_receipt = {
+                "error_code": "refusal", "requested_model": "gpt-4.1-mini",
+                "reported_model": None, "reasoning_tokens": 0,
+                "provider_request_id": None, "provider_response_id": None,
+                "provider_request_id_source": None,
+            }
             if not legacy_contract:
                 expected_receipt["incomplete_reason"] = reason
             assert first.response_json == expected_receipt

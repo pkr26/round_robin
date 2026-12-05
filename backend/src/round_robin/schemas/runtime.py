@@ -45,11 +45,21 @@ class RuntimeUsage(Contract):
         return self
 
 
+class RuntimeProviderProvenance(Contract):
+    requested_model: str | None = Field(default=None, max_length=256, pattern=r"^[A-Za-z0-9._:/-]{1,256}$")
+    reported_model: str | None = Field(default=None, max_length=256, pattern=r"^[A-Za-z0-9._:/-]{1,256}$")
+    reasoning_tokens: int | None = Field(default=None, ge=0, le=2 ** 63 - 1, strict=True)
+    provider_request_id: str | None = Field(default=None, max_length=256, pattern=r"^[A-Za-z0-9._:/-]{1,256}$")
+    provider_response_id: str | None = Field(default=None, max_length=256, pattern=r"^[A-Za-z0-9._:/-]{1,256}$")
+    provider_request_id_source: Literal["x-request-id", "request-id", "response.id", "response.responseId"] | None = None
+
+
 class RuntimeCoverage(Contract):
     provider: Literal["openai", "anthropic", "google"]
     role: ShortText
     status: Literal["pending", "claimed", "authorized", "succeeded", "failed", "skipped", "simulated", "missing", "unavailable"]
     notes: ShortText
+    provenance: RuntimeProviderProvenance | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RuntimeRecommendation(Contract):

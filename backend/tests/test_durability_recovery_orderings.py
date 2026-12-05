@@ -287,7 +287,12 @@ def test_transient_receipt_retains_one_bounded_retry(rig, monkeypatch, receipt_g
     assert original["attempt"][:2] == ("failed", "proven_not_sent")
     assert original["attempt"][3] == "0"
     assert original["ledger"] == ("settled", "0")
-    assert original["response"] == {"error_code": "transient"}
+    assert original["response"] == {
+        "error_code": "transient", "requested_model": rig.configuration["models"][rig.provider],
+        "reported_model": None, "reasoning_tokens": None,
+        "provider_request_id": None, "provider_response_id": None,
+        "provider_request_id_source": None,
+    }
     assert original["step"] == ("pending", 1, 1, None)
     with rig.factory() as session:
         step, run = session.get(Step, rig.step_id), session.get(Run, rig.run_id)
