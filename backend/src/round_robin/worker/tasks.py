@@ -204,7 +204,7 @@ def _settle_failure(session, run, step, failure, *, request=None, progress=None)
             "logical_claims": sum(prior.infrastructure_claims for prior in logical_steps),
         }
     recovery = plan_recovery(run, step, recovery_failure, **inputs,
-        capacity_delay_seconds=capacity_delay_seconds(session))
+        capacity_delay_seconds=capacity_delay_seconds(session, exclude_run_id=run.id))
     step.lease_owner, step.lease_expires_at = None, None
     if recovery.retry:
         step.status = "pending"

@@ -56,5 +56,9 @@ def test_deadline_tie_precedes_receipt_recovery_and_preserves_receipt(factory, m
             assert step.status == "failed" and step.lease_owner is None
         else:
             assert run.status == "failed" and run.stop_reason == "active_deadline_exceeded"
-            assert step.status == "skipped"
+            # Terminal fencing discards content, but a sent authorization is a
+            # failed paid contribution, never an unsent skipped contribution.
+            assert step.status == "failed" and step.error_code == "active_deadline_exceeded"
+            assert step.lease_owner is None and step.lease_expires_at is None
+            assert step.result_json is None
     assert adapter.calls == 1

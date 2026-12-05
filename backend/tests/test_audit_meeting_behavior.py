@@ -81,7 +81,7 @@ def test_orchestration_control_8(client, application, monkeypatch):
     assert result["status"] == "completed", result
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="orchestration-control-2")
+@pytest.mark.audit_case("orchestration-control-2")
 def test_orchestration_control_2(factory):
     run_id = seed(factory)
     with factory.begin() as session:
@@ -108,14 +108,27 @@ def test_orchestration_control_2(factory):
     with factory() as session:
         run = session.get(Run, run_id)
         step = session.get(Step, proposal_id)
-        if run.stop_reason == "insufficient_independent_proposals" and step.status == "skipped":
+        if run.stop_reason == "insufficient_independent_proposals" and step.status in {"failed", "skipped"}:
             raise AuditBehaviorFailure(
                 "orchestration-control-2", "The run's own authorized proposal triggered a cutoff that discarded its result",
             )
         assert step.status == "succeeded" and result["status"] == "persisted", result
     drain(factory)
     with factory() as session:
-        assert session.get(Run, run_id).status == "completed"
+        run = session.get(Run, run_id)
+        assert run.status == "completed" and run.report_version == 1
+        steps = list(session.scalars(select(Step).where(Step.run_id == run_id)))
+        proposals = [step for step in steps if step.stage == "proposal"]
+        assert len(proposals) == 3 and len({step.provider for step in proposals}) == 3
+        assert all(step.status == "succeeded" and step.calls == 1 for step in proposals)
+        final_steps = [step for step in steps if step.stage in {"synthesis", "audit"}]
+        assert len(final_steps) == 2 and {step.stage for step in final_steps} == {"synthesis", "audit"}
+        assert all(step.status == "succeeded" and step.calls == 1 for step in final_steps)
+        assert len({step.provider for step in final_steps}) == 2
+        receipts = list(session.scalars(select(Attempt).where(Attempt.run_id == run_id)))
+        assert len(receipts) == 6 and {receipt.step_id for receipt in receipts} == {step.id for step in steps}
+        assert all(receipt.status == "succeeded" and receipt.completed_at is not None for receipt in receipts)
+        assert all(not receipt.response_json.get("content_discarded") for receipt in receipts)
 
 
 @pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="worker-dispatch-5")

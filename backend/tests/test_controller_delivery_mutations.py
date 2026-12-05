@@ -13,6 +13,7 @@ from round_robin.database.services import lock_policies
 from round_robin.orchestration.admission import lock_work_run
 from round_robin.orchestration.budget import aware
 from round_robin.orchestration.controller import advance_run
+from round_robin.orchestration.protocol import optional_cutoff_reached
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.worker.tasks import execute_step
 
@@ -71,6 +72,12 @@ def test_draining_admission_schedules_a_five_second_retry(factory, monkeypatch):
     (None, 0, 215, True), (None, 0, 215.1, False),
 ])
 def test_optional_cutoff_preserves_configured_finish_tail_and_capacity(factory, monkeypatch, tail, delay, remaining, cutoff):
+    # The envelope still reaches the same four boundaries. Retirement also
+    # requires independent proposal quorum and must preserve paid authority.
+    assert optional_cutoff_reached(
+        remaining_seconds=remaining, reserved_finish_seconds=190 if tail is None else tail,
+        capacity_delay_seconds=delay,
+    ) is cutoff
     run_id, steps = proposals(factory)
     with factory.begin() as session:
         run = lock_work_run(session, run_id)
@@ -86,26 +93,16 @@ def test_optional_cutoff_preserves_configured_finish_tail_and_capacity(factory, 
             configuration["finish_policy"] = {**configuration["finish_policy"], "reserved_active_seconds": tail}
         run.configuration = configuration
         monkeypatch.setattr("round_robin.orchestration.controller.remaining_active", lambda _, now=None: remaining)
-        monkeypatch.setattr("round_robin.orchestration.controller.capacity_delay_seconds", lambda _: delay)
+        monkeypatch.setattr("round_robin.orchestration.controller.capacity_delay_seconds", lambda _, exclude_run_id=None: delay)
 
         advance_run(session, run)
 
-        assert all(
-            (session.get(Step, step_id).error_code == "mandatory_finish_cutoff") is cutoff
-            for step_id in steps.values()
-        )
-        if cutoff:
-            assert all(session.get(Step, step_id).status == "skipped" for step_id in steps.values())
-            assert claimed.lease_owner is None and claimed.lease_expires_at is None
-            assert authorized.lease_owner is None and authorized.lease_expires_at is None
-            events = list(session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "step.skipped")))
-            assert {event.payload["step_id"] for event in events} == set(steps.values())
-            for event in events:
-                step = session.get(Step, event.payload["step_id"])
-                assert event.payload == {
-                    "step_id": step.id, "stage": step.stage, "provider": step.provider,
-                    "error_code": "mandatory_finish_cutoff",
-                }
+        assert run.status == "running" and run.stage == "proposals" and run.stop_reason is None
+        assert {session.get(Step, step_id).status for step_id in steps.values()} == {"pending", "claimed", "authorized"}
+        assert all(session.get(Step, step_id).error_code is None for step_id in steps.values())
+        assert claimed.lease_owner == "worker-claimed" and claimed.lease_expires_at is not None
+        assert authorized.lease_owner == "worker-authorized" and authorized.lease_expires_at is not None
+        assert not list(session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "step.skipped")))
 
 
 def test_new_iteration_is_not_blocked_by_prior_closed_barrier(factory):

@@ -37,6 +37,8 @@ Open **http://127.0.0.1:3000/live**. The supervisor starts PostgreSQL and Redis,
 - Authlib OIDC/invitations, opaque sessions, CSRF/expiry/revocation, private artifact access, retention cleanup, operator commands, coherent backups and quarantined synthetic restore.
 - Gated raster versions, pixel-bound review contracts, bounded image jobs and native-source rendering. Actual provider/image quality and improvement need their own funded evaluation.
 
+Across core meetings, optional proposal cutoff requires two successful distinct providers and skips only provably unsent work. The cutoff preserves authorized proposals and their leases through settlement. Finish and retry planning exclude the meeting's own Attempts from estimated capacity delay while actual global/provider slot limits and paid exposure remain enforced. This behavior also applies without the experimental real-model flag.
+
 ## Verify
 
 The [findings register](docs/audits/2026-11-29/register.json) carries findings

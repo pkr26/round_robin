@@ -339,7 +339,13 @@ def test_denied_receipt_preserves_terminal_deleted_and_saved_state_fences(factor
         attempt = session.scalar(select(Attempt).where(Attempt.step_id == step_id))
         assert attempt.completed_at and attempt.usage_certainty == "unknown"
         assert session.get(BudgetOperation, attempt.id).status == "unknown"
-        assert session.scalar(select(Step.status).where(Step.id == step_id)) == ("authorized" if state in {"unreadable", "cancel_requested"} else "skipped")
+        # A published terminal fence must classify already sent work as failed
+        # while retaining its authenticated receipt and immutable saved report.
+        assert session.scalar(select(Step.status).where(Step.id == step_id)) == ("authorized" if state in {"unreadable", "cancel_requested"} else "failed")
+        if state in {"cancelled", "deleted"}:
+            step = session.get(Step, step_id)
+            assert step.error_code == "user_cancellation" and step.result_json is None
+            assert step.lease_owner is None and step.lease_expires_at is None
         assert not list(session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type.in_(["step.failed", "content.committed", "step.retry_scheduled"]))))
         assert [json.dumps(report.content, sort_keys=True) for report in session.scalars(select(ReportVersion).where(ReportVersion.run_id == run_id))] == saved_reports
     tasks.execute_step(step_id, session_factory=factory, adapter_registry={"openai": provider})

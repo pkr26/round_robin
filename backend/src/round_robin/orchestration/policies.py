@@ -53,7 +53,7 @@ def manual_final_role_recovery(session, run, step, *, steps=None):
 
     return plan_recovery(run, step, ProviderFailure(step.error_code, retryable=True),
                          **final_role_recovery_inputs(session, run, step, steps=steps),
-                         capacity_delay_seconds=capacity_delay_seconds(session))
+                         capacity_delay_seconds=capacity_delay_seconds(session, exclude_run_id=run.id))
 
 
 def retryable_steps(session, run, *, steps=None):

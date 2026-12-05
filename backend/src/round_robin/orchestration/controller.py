@@ -308,14 +308,21 @@ def _proposal_cutoff_reached(session, run):
     reserved_finish = run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
     if not optional_cutoff_reached(
         remaining_seconds=remaining_active(run), reserved_finish_seconds=reserved_finish,
-        capacity_delay_seconds=capacity_delay_seconds(session),
+        capacity_delay_seconds=capacity_delay_seconds(session, exclude_run_id=run.id),
     ):
         return False
     observed_at = _ordered_progress_time(session, run)
     return optional_cutoff_reached(
         remaining_seconds=remaining_active(run, now=observed_at), reserved_finish_seconds=reserved_finish,
-        capacity_delay_seconds=capacity_delay_seconds(session),
+        capacity_delay_seconds=capacity_delay_seconds(session, exclude_run_id=run.id),
     )
+
+
+def _unsettled_authorized_step_ids(session, run):
+    # Calls include completed failures. Only a current authorization means a
+    # pending/claimed step may already have been sent despite its saved status.
+    return set(session.scalars(select(Attempt.step_id).where(
+        Attempt.run_id == run.id, Attempt.status == "authorized", Attempt.completed_at.is_(None))))
 
 
 @_exact_money
@@ -341,7 +348,8 @@ def _reserve_correction(session, run):
         return False
     finish = run.configuration.get("finish_policy", {})
     observed_at = _ordered_progress_time(session, run)
-    if remaining_active(run, now=observed_at) <= max(190, int(finish.get("reserved_active_seconds", 190))) + capacity_delay_seconds(session) + 25:
+    capacity_delay = capacity_delay_seconds(session, exclude_run_id=run.id)
+    if remaining_active(run, now=observed_at) <= max(190, int(finish.get("reserved_active_seconds", 190))) + capacity_delay + 25:
         return False
     try:
         hold = checked_finish_hold(session, run, lock=True)
@@ -408,9 +416,11 @@ def finalize_run(session, run, *, reason=None, status=None):
         run.version += 1
         run.execution_fence += 1
         from .saved_state import read_saved_steps
+        unsettled = _unsettled_authorized_step_ids(session, run)
         for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id)):
             if step.status in {"pending", "claimed", "authorized"}:
-                step.status, step.error_code = "skipped", "ledger_integrity_failed"
+                step.status = "failed" if step.status == "authorized" or step.id in unsettled else "skipped"
+                step.error_code = "ledger_integrity_failed"
                 step.lease_owner, step.lease_expires_at = None, None
         append_event(session, run, "run.accounting_unavailable", {"message": "The current report and usage are unavailable because saved accounting records could not be verified.", "status": run.status})
         return
@@ -463,9 +473,10 @@ def finalize_run(session, run, *, reason=None, status=None):
     run.status, run.stop_reason = status, reason or "protocol_complete"
     run.stage = "finished"
     run.version += 1
+    unsettled = _unsettled_authorized_step_ids(session, run)
     for step in steps:
         if step.status in {"pending", "claimed", "authorized"}:
-            step.status = "skipped"
+            step.status = "failed" if step.status == "authorized" or step.id in unsettled else "skipped"
             step.error_code = run.stop_reason
             step.lease_owner, step.lease_expires_at = None, None
     operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id)))
@@ -613,9 +624,12 @@ def _advance_run(session, run):
                 raise BudgetDenied("confirmed_brief_incomplete")
             prepare_evidence(session, run)
         steps = _ensure_steps(session, run)
-        if run.stage == "proposals" and _proposal_cutoff_reached(session, run):
+        if (run.stage == "proposals"
+                and len({step.provider for step in steps if step.status == "succeeded"}) >= 2
+                and _proposal_cutoff_reached(session, run)):
+            unsettled = _unsettled_authorized_step_ids(session, run)
             for step in steps:
-                if step.status in {"pending", "claimed", "authorized"}:
+                if step.status in {"pending", "claimed"} and step.id not in unsettled:
                     step.status, step.error_code = "skipped", "mandatory_finish_cutoff"
                     step.lease_owner, step.lease_expires_at = None, None
                     append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage,

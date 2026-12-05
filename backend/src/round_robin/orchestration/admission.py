@@ -146,11 +146,13 @@ def ensure_queue_capacity(session, owner_id, *, owner_limit=3, run_id=None):
         raise BudgetDenied("deployment_queue_limit")
 
 
-def capacity_delay_seconds(session):
-    """Estimate text finishing time independently of optional executor leases."""
+def capacity_delay_seconds(session, exclude_run_id=None):
+    """Estimate text finishing delay, excluding the supplied run's own work."""
     now = utcnow()
     delays = [0.0]
     for attempt in session.scalars(select(Attempt).where(Attempt.status == "authorized", Attempt.completed_at.is_(None))):
+        if exclude_run_id is not None and attempt.run_id == exclude_run_id:
+            continue
         try:
             expiry = _attempt_capacity_expiry(session, attempt)
         except BudgetDenied:

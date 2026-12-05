@@ -149,7 +149,8 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 13,
-      "verification": "expected-failure",
+      "verification": "passing",
+      "resolution_scope": "Ordered Fix 13 applies to all core runs without a feature flag. Optional proposal cutoff requires at least two successful distinct providers and skips only provably unsent pending or claimed work; the cutoff preserves current paid authorization and its lease until settlement. Finish and recovery planners exclude this run's Attempts from estimated capacity delay while actual provider/global capacity limits still count them. Terminal finalization labels unresolved authorized work failed with the terminal fence reason, preserves paid exposure and rejects late content without changing saved reports. The registered offline simulated-provider witness uses real Attempt authorization and reconciliation during a proposal call, then requires all three proposal receipts and a successful distinct synthesis/audit pair with exactly six completed receipts. Historical visual-delay pollution was already addressed by Fix 5; archived cutoff arithmetic and model labels are not current deadline or price claims. Minimum-useful-deadline gating and policy registry work remain separate ordered findings.",
       "source_probe": "probes/audit/side/units/orchestration-control/probe_cutoff_inflight.py",
       "test": "backend/tests/test_audit_meeting_behavior.py::test_orchestration_control_2"
     },
