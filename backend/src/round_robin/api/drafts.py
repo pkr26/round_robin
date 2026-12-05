@@ -221,7 +221,7 @@ def delete_meeting(meeting_id: str, body: DeleteMeeting, request: Request, owner
             for row in session.scalars(select(PreflightRecord).where(PreflightRecord.meeting_id == meeting_id)):
                 row.payload = {}
             for step in session.scalars(select(Step).where(Step.run_id.in_(run_ids))):
-                step.result_json = None
+                step.result_json, step.result_sha256, step.result_mac = None, None, None
             for attempt in session.scalars(select(Attempt).where(Attempt.run_id.in_(run_ids))):
                 attempt.request_json, attempt.response_json, attempt.configuration = {}, None, {}
             session.execute(update(Command).where(Command.owner_id == owner, Command.meeting_id == meeting_id).values(gone=True, result={}))

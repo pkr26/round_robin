@@ -89,6 +89,9 @@ class Run(Base):
     input_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resumption_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     event_sequence: Mapped[int] = mapped_column(Integer, default=0)
+    integrity_start_sequence: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    integrity_legacy_report_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    integrity_start_mac: Mapped[str | None] = mapped_column(String(64), nullable=True)
     report_version: Mapped[int] = mapped_column(Integer, default=0)
     stop_reason: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -112,6 +115,8 @@ class Step(Base):
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     generation: Mapped[int] = mapped_column(Integer, default=0)
     result_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    result_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    result_mac: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -182,6 +187,8 @@ class ReportVersion(Base):
     version: Mapped[int] = mapped_column(Integer)
     event_cutoff: Mapped[int] = mapped_column(Integer)
     content: Mapped[dict] = mapped_column(JSON)
+    content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    content_mac: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

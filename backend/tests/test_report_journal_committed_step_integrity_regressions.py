@@ -4,6 +4,7 @@ import pytest
 from round_robin.database.models import Event, ReportVersion, Step
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 from backend.tests.test_report_journal_selection_mutation_regressions import (
     _read_current_report,
@@ -28,6 +29,7 @@ def test_journal_backed_report_rejects_invalid_committed_step(factory, tmp_path,
     assert before.status_code == 200, before.text
     with factory.begin() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+        mark_report_pre_cutover(session, report)
         # Corrupt persisted history; the normal writer commits only a succeeded
         # step with a dictionary result and dictionary output.
         session.add(Step(
@@ -54,6 +56,8 @@ def test_pre_journal_report_remains_readable(factory, tmp_path):
     run_id = _saved_with_journal(factory)
     with factory.begin() as session:
         # Model an old saved report without a discussion event journal.
+        report = session.scalars(select(ReportVersion).where(ReportVersion.run_id == run_id)).one()
+        mark_report_pre_cutover(session, report)
         journal = list(session.scalars(select(Event).where(
             Event.run_id == run_id, Event.event_type == "discussion.obligation_recorded"
         )))

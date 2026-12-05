@@ -13,18 +13,19 @@ def test_parent_moved_out_of_scope_before_brief_read_cannot_inform_comparison(
 ):
     parent = seed(factory)
     drain(factory)
+    with factory() as session:
+        meeting_id = session.get(Run, parent).meeting_id
     child = seed(
         factory,
         suffix="child",
         brief=sample_brief().model_copy(update={"budget": "2000"}),
+        meeting_id=meeting_id,
     )
     outside = seed(factory, suffix="outside")
     with factory.begin() as session:
-        parent_row = session.get(Run, parent)
         child_row = session.get(Run, child)
         other = session.get(Run, outside)
         child_row.parent_run_id = parent
-        child_row.meeting_id = parent_row.meeting_id
         foreign_meeting = other.meeting_id
     with factory.begin() as session:
         run = lock_work_run(session, child)

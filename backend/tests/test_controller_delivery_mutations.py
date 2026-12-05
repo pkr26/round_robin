@@ -106,8 +106,7 @@ def test_optional_cutoff_preserves_configured_finish_tail_and_capacity(factory, 
 
 
 def test_new_iteration_is_not_blocked_by_prior_closed_barrier(factory):
-    run_id, steps = proposals(factory)
-    execute_step(steps["openai"], session_factory=factory, adapter_registry={"openai": SimulatedProvider("openai")})
+    run_id, prior_steps = proposals(factory)
     with factory.begin() as session:
         run = lock_work_run(session, run_id)
         generation = run.recovery_generation
@@ -115,15 +114,19 @@ def test_new_iteration_is_not_blocked_by_prior_closed_barrier(factory):
             **run.configuration, "stage_iteration": 1,
             "closed_barriers": [f"proposals:{generation}:0"],
         }
-        for step_id in steps.values():
-            step = session.get(Step, step_id)
-            step.stage_iteration = 1
-            if step_id != steps["openai"]:
-                step.status = "failed"
-        session.flush()
-
         advance_run(session, run)
+        current = list(session.scalars(select(Step).where(
+            Step.run_id == run_id, Step.stage == "proposal", Step.stage_iteration == 1,
+        )))
+        steps = {step.provider: step.id for step in current}
+        assert set(steps) == set(prior_steps)
+        for step in current:
+            if step.provider != "openai":
+                step.status = "failed"
 
+    execute_step(steps["openai"], session_factory=factory, adapter_registry={"openai": SimulatedProvider("openai")})
+    with factory() as session:
+        run = session.get(Run, run_id)
         assert run.status == "completed_with_limitations"
         assert f"proposals:{generation}:1" in run.configuration["closed_barriers"]
         settled = session.scalar(select(Event).where(Event.run_id == run_id, Event.event_type == "stage.settled"))

@@ -10,6 +10,7 @@ from round_robin.reports.read_adapters import read_runtime_report
 from round_robin.worker.tasks import execute_step
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_existing_records_pre_cutover
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 from backend.tests.test_orchestration import seed
 
@@ -49,9 +50,15 @@ def test_legacy_missing_journal_never_silently_loses_a_committed_defect(factory,
         run.configuration = configuration
         for event in session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "discussion.obligation_recorded")):
             session.delete(event)
+        for event in session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "content.committed")):
+            step = session.get(Step, event.payload["step_id"])
+            assert event.payload["result_sha256"] == step.result_sha256
+            event.payload = {key: value for key, value in event.payload.items() if key != "result_sha256"}
+            step.result_sha256 = step.result_mac = None
         # A historical committed contribution may predate the attempt ID key.
         opening = session.get(Step, opening_id)
         opening.result_json = {key: value for key, value in opening.result_json.items() if key != "attempt_id"}
+        mark_existing_records_pre_cutover(session, run)
         next_id = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "proposal", Step.status == "pending").limit(1))
 
     execute_step(next_id, session_factory=factory, adapter_registry={name: Spy(name) for name in ("openai", "anthropic", "google")})

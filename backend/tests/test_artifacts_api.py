@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_existing_records_pre_cutover
 from round_robin.api.auth import require_owner
 from round_robin.app import create_app
 from round_robin.configuration import Settings
@@ -33,12 +34,14 @@ def artifacts(tmp_path, request):
         with app.state.session_factory.begin() as session:
             row = session.get(Run, run_id)
             row.status, row.report_version = "completed", 1
+            row.event_sequence = max(row.event_sequence, saved["event_cutoff"])
             session.add(ReportVersion(id=saved["id"], run_id=run_id, version=1, event_cutoff=saved["event_cutoff"], content=saved))
             for source in bundle.evidence[:3]:
                 content = {key: value for key, value in source.model_dump(mode="json").items() if key in StoredEvidence.model_fields}
                 content.update(run_id=run_id, owner_id="owner_local", origin="user_supplied", verification_status="user_supplied")
                 content = StoredEvidence.model_validate(content).model_dump(mode="json", exclude_unset=True)
                 session.add(EvidenceRecord(id=content["id"], run_id=run_id, meeting_id=meeting_id, owner_id="owner_local", sha256=content["sha256"], content=content))
+            mark_existing_records_pre_cutover(session, row)
         yield app, client, meeting_id, run_id, saved
 
 

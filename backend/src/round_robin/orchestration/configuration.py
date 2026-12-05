@@ -41,13 +41,15 @@ def verify_frozen_briefs(run):
         raise BudgetDenied("invalid_frozen_inputs") from None
 
 
-def verify_saved_discussion(session, run):
+def verify_saved_discussion(session, run, *, published_report=None, permit_pre_journal=False):
     """Fence work if the persisted objection ledger cannot be trusted."""
+    from round_robin.database.record_integrity import verify_committed_steps
     from round_robin.research.claims import ClaimRejected
     from round_robin.research.discussion import verify_discussion_provenance
     try:
-        verify_discussion_provenance(session, run)
-    except ClaimRejected:
+        verify_committed_steps(session, run)
+        return verify_discussion_provenance(session, run, published_report=published_report, permit_pre_journal=permit_pre_journal)
+    except (ClaimRejected, ValueError, RecursionError):
         raise BudgetDenied("discussion_integrity_failed") from None
 
 

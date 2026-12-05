@@ -10,6 +10,7 @@ from sqlalchemy.exc import OperationalError
 from backend.tests.test_orchestration import drain, factory, seed
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
+from round_robin.database import record_integrity
 from round_robin.database.models import Attempt, BudgetOperation, Event, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import lock_policies
 from round_robin.dispatcher import service
@@ -52,7 +53,7 @@ def assert_sequences(session, run_id):
 
 def test_late_publication_event_fault_rolls_back_report_only(factory, monkeypatch, caplog):
     run_id = funded(factory, monkeypatch, "late_event")
-    original = controller.append_event
+    original = record_integrity.append_event
     rejected = []
 
     def reject_published_event(session, run, kind, payload):
@@ -63,7 +64,7 @@ def test_late_publication_event_fault_rolls_back_report_only(factory, monkeypatc
             raise LookupError(PRIVATE)
         return original(session, run, kind, payload)
 
-    monkeypatch.setattr(controller, "append_event", reject_published_event)
+    monkeypatch.setattr(record_integrity, "append_event", reject_published_event)
     registry = {p: MeteredAdapter(p) for p in ("google", "anthropic", "openai")}
     drain(factory, registry)
     with factory() as session:
@@ -142,7 +143,7 @@ def test_quarantine_during_inflight_call_retains_exposure_and_fences_content(fac
         intake = session.scalars(select(Step).where(Step.run_id == run_id, Step.stage == "intake")).one()
         step_id, provider = intake.id, intake.provider
     monkeypatch.setattr(tasks, "SessionLocal", factory)
-    original = controller.append_event
+    original = record_integrity.append_event
     raised = []
 
     def reject_publication(session, run, kind, payload):
@@ -151,7 +152,7 @@ def test_quarantine_during_inflight_call_retains_exposure_and_fences_content(fac
             raise ArithmeticError(PRIVATE)
         return original(session, run, kind, payload)
 
-    monkeypatch.setattr(controller, "append_event", reject_publication)
+    monkeypatch.setattr(record_integrity, "append_event", reject_publication)
 
     class Inflight(MeteredAdapter):
         def generate(self, request):

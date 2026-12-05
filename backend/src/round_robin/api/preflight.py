@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from round_robin.database.models import BriefRevision, Draft, PreflightRecord, Run, Upload, utcnow
+from round_robin.database.record_integrity import set_integrity_start
 from round_robin.database.services import append_event, canonical_hash, enqueue, lock_policies, new_id
 from round_robin.schemas.application import PreflightRequest, StartRun
 from round_robin.schemas.provider_configuration import ProviderConfiguration
@@ -293,6 +294,7 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
         configuration = dict(row.payload["configuration"])
         configuration["input_manifest"] = row.payload["input_manifest"]
         run = Run(id=new_id("run"), meeting_id=meeting_id, owner_id=owner, parent_run_id=draft.parent_run_id, preflight_id=row.id, input_snapshot=draft.payload, configuration=configuration, initial_admission_expires_at=now + timedelta(minutes=30), deployment_epoch=request.app.state.settings.deployment_epoch, execution_fence=meeting.execution_fence)
+        set_integrity_start(session, run, 1, legacy_report_version=0)
         session.add(run)
         session.flush()
         try:

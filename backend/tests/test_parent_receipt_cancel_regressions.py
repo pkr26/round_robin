@@ -48,15 +48,16 @@ def test_parent_damage_preserves_receipt_and_cancellation(
     )
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
-    child = seed(factory, suffix="child", config=config)
+    with factory() as session:
+        meeting_id = session.get(Run, parent).meeting_id
+    child = seed(factory, suffix="child", config=config, meeting_id=meeting_id)
     with factory.begin() as session:
         for policy in lock_policies(session, "owner_test"):
             policy.spending_locked = False
             policy.limit_usd = "10"
             policy.metadata_json = {"daily_usd": "10", "monthly_usd": "50"}
-        parent_row, child_row = session.get(Run, parent), session.get(Run, child)
+        child_row = session.get(Run, child)
         child_row.parent_run_id = parent
-        child_row.meeting_id = parent_row.meeting_id
         advance_run(session, lock_work_run(session, child))
         sid = session.scalar(
             select(Step.id).where(Step.run_id == child, Step.stage == "intake")

@@ -15,6 +15,7 @@ from round_robin.schemas.contributions import DiscussionObjection
 from round_robin.schemas.runtime import RuntimeDecisionReport
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from backend.tests.test_orchestration import drain, seed
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 
@@ -82,6 +83,7 @@ def test_legacy_partial_without_insights_remains_readable(factory, tmp_path):
         legacy.pop('decision_insights', None)
         RuntimeDecisionReport.model_validate(legacy)
         row.content = legacy
+        mark_report_pre_cutover(session, row)
     response = _read_current_report(factory, tmp_path, run_id)
     assert response.status_code == 200, response.text
     assert response.json()['decision_insights']['cost_frontier_option_ids'] == []

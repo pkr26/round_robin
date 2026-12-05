@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.tests.saved_report_fixtures import mark_existing_records_pre_cutover
 from backend.tests.test_api import application,client,command,create,preflight,start
 from backend.tests.test_provider_configuration import synthetic_configuration
 from round_robin.api import events
@@ -107,6 +108,9 @@ def test_messages_are_owner_scoped_bounded_and_cursor_stable(application,client)
             session.add(Step(id=f'message_{n:03}',run_id=run['id'],stage='proposal',role_slot_id=f'role_{n}',provider='openai',status='succeeded',result_json={'output':{'summary':f'Owned message {n}'}}))
         session.add(Step(id='message_pending',run_id=run['id'],stage='proposal',role_slot_id='pending',provider='google',status='pending'))
         session.add(Step(id='message_foreign',run_id=foreign['id'],stage='proposal',role_slot_id='foreign',provider='google',status='succeeded',result_json={'private':'foreign sentinel'}))
+        # Simulate historical message rows carried forward at migration.
+        for run_id in (run['id'], foreign['id']):
+            mark_existing_records_pre_cutover(session, session.get(Run, run_id))
     path=f"/api/runs/{run['id']}/messages"
     first=client.get(path,params={'limit':500}).json()
     assert len(first['items'])==50 and first['next_cursor']=='message_049'

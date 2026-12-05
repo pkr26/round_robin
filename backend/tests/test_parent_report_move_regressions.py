@@ -14,13 +14,13 @@ def test_prior_report_identity_is_cleared_when_row_changes_scope(
 ):
     parent = seed(factory)
     drain(factory)
-    child = seed(factory, suffix="child")
+    with factory() as session:
+        meeting_id = session.get(Run, parent).meeting_id
+    child = seed(factory, suffix="child", meeting_id=meeting_id)
     other = seed(factory, suffix="outside")
     with factory.begin() as session:
-        p = session.get(Run, parent)
         c = session.get(Run, child)
         c.parent_run_id = parent
-        c.meeting_id = p.meeting_id
         parent_id = session.scalar(
             select(ReportVersion.id).where(ReportVersion.run_id == parent)
         )

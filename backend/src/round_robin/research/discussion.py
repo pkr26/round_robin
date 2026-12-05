@@ -7,6 +7,7 @@ import hashlib
 from sqlalchemy import select
 
 from round_robin.database.models import Attempt, Event, EvidenceRecord, Step, utcnow
+from round_robin.database.record_integrity import validate_event_sequence
 from round_robin.database.services import append_event, canonical_hash
 from round_robin.reports.read_adapters import UnreadableReport, read_stored_evidence
 from round_robin.schemas.discussion import DiscussionIssue, ScopedAssessment
@@ -52,13 +53,26 @@ def saved_discussion_issues(run):
     return result
 
 
-def verify_discussion_provenance(session, run):
+def verify_discussion_provenance(session, run, *, published_report=None, permit_pre_journal=False):
     """Bind each saved obligation to its committed contribution and packet."""
     saved = saved_discussion_issues(run)
     try:
+        cutoff = run.event_sequence
+        if published_report is not None:
+            from round_robin.orchestration.admission import TERMINAL
+
+            cutoff = published_report["event_cutoff"]
+            if (run.status not in TERMINAL or published_report["execution_status"] != run.status
+                    or published_report["run_id"] != run.id or published_report["version"] != run.report_version
+                    or type(cutoff) is not int or not 0 <= cutoff <= run.event_sequence):
+                raise ValueError
+            published = {issue["id"]: issue for issue in published_report["issues"]}
+            if len(published) != len(published_report["issues"]):
+                raise ValueError
         events = list(session.scalars(select(Event).where(Event.run_id == run.id, Event.event_type.in_(["content.committed", "discussion.obligation_recorded"]))))
         committed = set()
         for event in events:
+            validate_event_sequence(event.sequence, cutoff)
             if event.event_type == "content.committed":
                 step_id = event.payload.get("step_id")
                 if step_id is not None:
@@ -73,7 +87,18 @@ def verify_discussion_provenance(session, run):
                 if key in journal:
                     raise ValueError
                 journal[key] = (event.sequence, payload["event"])
-        steps = {step.id: step for step in session.scalars(select(Step).where(Step.run_id == run.id, Step.id.in_(committed)))}
+        pre_journal = False
+        if published_report is not None:
+            pre_journal = (permit_pre_journal and bool(published) and not journal
+                and not {"discussion_issues", "discussion_policy_version"}.intersection(run.configuration))
+            if pre_journal:
+                saved = published
+            elif published != {issue["id"]: issue for issue in discussion_issues(run)}:
+                raise ValueError
+        if published_report is not None and committed != set(published_report["contribution_ids"]):
+            raise ValueError
+        selected = Step.id.in_(committed) if published_report is None else Step.status == "succeeded"
+        steps = {step.id: step for step in session.scalars(select(Step).where(Step.run_id == run.id, selected))}
         if set(steps) != committed:
             raise ValueError
         if any(
@@ -82,6 +107,8 @@ def verify_discussion_provenance(session, run):
             or not isinstance(step.result_json.get("output"), dict)
             for step in steps.values()
         ):
+            raise ValueError
+        if pre_journal and any(step.result_sha256 is not None or step.result_mac is None for step in steps.values()):
             raise ValueError
         attempt_ids = {step.result_json.get("attempt_id") for step in steps.values() if isinstance(step.result_json, dict) and step.result_json.get("attempt_id")}
         attempts = {attempt.id: attempt for attempt in session.scalars(select(Attempt).where(Attempt.run_id == run.id, Attempt.id.in_(attempt_ids)))}
@@ -134,23 +161,33 @@ def verify_discussion_provenance(session, run):
             step_cache[key] = step, output, allowed | local_claims
             return step_cache[key]
 
+        legacy_input_hash = input_hash(run) if pre_journal else None
         for issue in saved.values():
             step, output, allowed = step_and_scope(issue["source_step_id"], issue["source_provider"], issue["source_stage"])
-            opening = next((item for item in _openings(run, step, output) if item["id"] == issue["id"]), None)
-            if opening is None:
-                raise ValueError
-            for key in ("concern", "severity", "origin", "target_reference_id", "option_id", "requirement_id", "reference_ids"):
-                if opening.get(key, [] if key == "reference_ids" else None) != issue.get(key):
+            if published_report is None:
+                opening = next((item for item in _openings(run, step, output) if item["id"] == issue["id"]), None)
+                if opening is None:
                     raise ValueError
+                for key in ("concern", "severity", "origin", "target_reference_id", "option_id", "requirement_id", "reference_ids"):
+                    if opening.get(key, [] if key == "reference_ids" else None) != issue.get(key):
+                        raise ValueError
             references = set(issue["reference_ids"]) | ({issue["target_reference_id"]} if issue["target_reference_id"] is not None else set())
             if not references <= allowed or issue["option_id"] is not None and issue["option_id"] not in option_ids or issue["requirement_id"] is not None and issue["requirement_id"] not in requirement_ids:
+                raise ValueError
+            if pre_journal and (issue["status"] != "open" or len(issue["events"]) > 1):
                 raise ValueError
             previous_sequence = -1
             for item in issue["events"]:
                 _, _, event_scope = step_and_scope(item["step_id"], item["provider"], item["stage"])
+                if not set(item["reference_ids"]) <= event_scope:
+                    raise ValueError
+                if pre_journal:
+                    if (item["step_id"] != step.id or item["disposition"] != "opened" or item["response"] != issue["concern"]
+                            or item["reference_ids"] != issue["reference_ids"] or item["input_hash"] != legacy_input_hash):
+                        raise ValueError
+                    continue
                 recorded = journal.get((issue["id"], item["id"]))
-                if (not set(item["reference_ids"]) <= event_scope or recorded is None
-                    or recorded[1] != item or recorded[0] <= previous_sequence):
+                if recorded is None or recorded[1] != item or recorded[0] <= previous_sequence:
                     raise ValueError
                 previous_sequence = recorded[0]
         if journal or run.configuration.get("discussion_policy_version") == "scoped_obligations_v1":
@@ -158,10 +195,11 @@ def verify_discussion_provenance(session, run):
             represented = {(issue["id"], event["id"]) for issue in saved.values() for event in issue["events"]}
             if recorded != represented:
                 raise ValueError
-        expected = {opening["id"] for step in steps.values() if step.status == "succeeded" and step.result_json for opening in _openings(run, step, step.result_json["output"])}
-        if expected != set(saved):
-            raise ValueError
-        if journal or run.configuration.get("discussion_policy_version") == "scoped_obligations_v1":
+        if published_report is None:
+            expected = {opening["id"] for step in steps.values() if step.status == "succeeded" and step.result_json for opening in _openings(run, step, step.result_json["output"])}
+            if expected != set(saved):
+                raise ValueError
+        if pre_journal or journal or run.configuration.get("discussion_policy_version") == "scoped_obligations_v1":
             responses = defaultdict(Counter)
             for step in steps.values():
                 if step.status == "succeeded" and step.result_json:
@@ -184,20 +222,24 @@ def verify_discussion_provenance(session, run):
                     or actual["resolved"] > requested["resolved"]
                     or actual["withdrawn"] > requested["withdrawn"]):
                     raise ValueError
+        return pre_journal
     except (ClaimRejected, UnreadableReport, AttributeError, KeyError, TypeError, ValueError, RecursionError):
         raise ClaimRejected("Invalid saved discussion provenance") from None
 
 
-def discussion_issues(run, steps=()):
+def discussion_issues(run, steps=(), *, published_issues=None):
     """Return a full bounded ledger, including old contributions without a ledger."""
     current_hash = input_hash(run)
-    issues = saved_discussion_issues(run)
-    for step in steps:
-        if step.status != "succeeded" or not step.result_json:
-            continue
-        for item in _openings(run, step, step.result_json["output"]):
-            if item["id"] not in issues:
-                issues[item["id"]] = _new_issue(item, step, current_hash)
+    if published_issues is not None:
+        issues = {item["id"]: deepcopy(item) for item in published_issues}
+    else:
+        issues = saved_discussion_issues(run)
+        for step in steps:
+            if step.status != "succeeded" or not step.result_json:
+                continue
+            for item in _openings(run, step, step.result_json["output"]):
+                if item["id"] not in issues:
+                    issues[item["id"]] = _new_issue(item, step, current_hash)
     if len(issues) > MAX_ISSUES:
         raise ClaimRejected("Discussion obligations exceed the bounded ledger")
     for item in issues.values():

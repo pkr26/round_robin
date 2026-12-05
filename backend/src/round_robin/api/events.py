@@ -6,17 +6,18 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from round_robin.database.models import Attempt, BriefRevision, BudgetOperation, Event, EvidenceRecord, Meeting, PolicyBucket, ReportVersion, Run, Step, utcnow
+from round_robin.database.record_integrity import verify_steps_integrity
 from round_robin.database.services import append_event, enqueue, lock_policies, locked_run, new_id
 from round_robin.orchestration.policies import manual_final_role_recovery, retryable_steps
 from round_robin.providers.final_roles import final_role_failover_enabled
 from round_robin.schemas.application import Clarification, RetryStage, RunCommand
 from round_robin.schemas.views import EventPage, MessagePage, RunView, Snapshot
 from round_robin.schemas.runtime import RuntimeDecisionReport
-from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report, read_stored_evidence
+from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report_model, read_stored_evidence
 from .auth import get_db, require_owner
 from .commands import aware, command_begin, command_commit, fail, owned_meeting
 
@@ -67,11 +68,11 @@ def run_view(session: Session, run: Run, *, accounting=None):
     readiness = None
     if report is not None:
         try:
-            saved = read_runtime_report(session, report)
-            readiness = saved["readiness"]
+            saved = read_runtime_report_model(session, report)
+            readiness = saved.readiness
             if readiness in {"ready_to_choose", "no_feasible_option"}:
-                zone, expiry = saved.get("valuation_timezone"), saved.get("evidence_valid_through")
-                if not zone or expiry and expiry < utcnow().astimezone(ZoneInfo(zone)).date().isoformat():
+                zone, expiry = saved.valuation_timezone, saved.evidence_valid_through
+                if not zone or expiry and expiry < utcnow().astimezone(ZoneInfo(zone)).date():
                     readiness = None
         except UnreadableReport:
             # Keep run state and Stop inspectable, but never certify damaged
@@ -116,18 +117,18 @@ def snapshot(run_id: str, owner=Depends(require_owner), session: Session = Depen
     except BudgetDenied:
         brief = None
     retry_stages = sorted({step.stage for step in retryable_steps(session, run)}) if brief is not None else []
-    saved_report = read_runtime_report(session, report) if report else None
+    saved_report = read_runtime_report_model(session, report) if report else None
     evidence_unavailable = bool(
         saved_report
         and run.configuration.get("comparison_unavailable_reason") == "evidence_integrity_failed"
-        and saved_report["execution_status"] in {"failed", "cancelled", "completed_with_limitations"}
-        and run.status == saved_report["execution_status"]
-        and run.stop_reason == saved_report["stop_reason"]
+        and saved_report.execution_status in {"failed", "cancelled", "completed_with_limitations"}
+        and run.status == saved_report.execution_status
+        and run.stop_reason == saved_report.stop_reason
         and report.version == run.report_version
-        and saved_report["readiness"] is None
-        and not saved_report["comparison"]
-        and not saved_report["evidence_ids"]
-        and "Stored evidence could not be validated and is unavailable in this report." in saved_report["main_reasons"]
+        and saved_report.readiness is None
+        and not saved_report.comparison
+        and not saved_report.evidence_ids
+        and "Stored evidence could not be validated and is unavailable in this report." in saved_report.main_reasons
     )
     evidence = None
     if not evidence_unavailable:
@@ -143,7 +144,7 @@ def snapshot(run_id: str, owner=Depends(require_owner), session: Session = Depen
             raise
         # Keep the stopped run readable without presenting damaged evidence.
         evidence_view = None
-    return {"run": run_view(session, run, accounting=accounting), "brief": brief, "report": saved_report, "evidence": evidence_view, "events": [event_view(item) for item in events], "event_cutoff": run.event_sequence, "next_event_cursor": events[-1].sequence if len(events) == 100 else None, "questions": run.configuration.get("questions", []), "proposed_changes": run.configuration.get("proposed_changes", []), "retry_eligible": bool(retry_stages), "retryable_stages": retry_stages, "change_summary": report.content.get("change_summary", []) if report else []}
+    return {"run": run_view(session, run, accounting=accounting), "brief": brief, "report": saved_report, "evidence": evidence_view, "events": [event_view(item) for item in events], "event_cutoff": run.event_sequence, "next_event_cursor": events[-1].sequence if len(events) == 100 else None, "questions": run.configuration.get("questions", []), "proposed_changes": run.configuration.get("proposed_changes", []), "retry_eligible": bool(retry_stages), "retryable_stages": retry_stages, "change_summary": saved_report.change_summary if saved_report else []}
 
 
 @router.get("/api/runs/{run_id}/events", response_model=EventPage)
@@ -227,13 +228,21 @@ async def stream_events(run_id: str, request: Request, after: int = 0, last_even
 
 @router.get("/api/runs/{run_id}/messages", response_model=MessagePage)
 def messages(run_id: str, cursor: str | None = None, limit: int = 20, owner=Depends(require_owner), session: Session = Depends(get_db)):
-    owned_run(session, run_id, owner)
+    run = owned_run(session, run_id, owner, lock=True)
     limit = min(50, max(1, limit))
-    query = select(Step).where(Step.run_id == run_id, Step.result_json.is_not(None))
+    query = select(Step).where(Step.run_id == run_id, or_(
+        Step.result_json.is_not(None), Step.result_sha256.is_not(None), Step.result_mac.is_not(None),
+    ))
     if cursor:
         query = query.where(Step.id > cursor)
-    rows = list(session.scalars(query.order_by(Step.id).limit(limit + 1)))
-    visible = rows[:limit]
+    try:
+        rows = list(session.scalars(query.order_by(Step.id).limit(limit + 1)))
+        visible = rows[:limit]
+        if any(not isinstance(row.result_json, dict) for row in visible):
+            raise ValueError
+        verify_steps_integrity(session, visible, run)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise UnreadableReport("Saved contributions could not be safely read in their original run") from None
     return {"items": [{"id": row.id, "stage": row.stage, "provider": row.provider, "role": row.role_slot_id, "contribution": row.result_json} for row in visible], "next_cursor": visible[-1].id if len(rows) > limit else None}
 
 
@@ -246,7 +255,7 @@ def report(run_id: str, version: int, owner=Depends(require_owner), session: Ses
         raise UnreadableReport("Stored report could not be decoded") from None
     if row is None:
         fail("report_pending", "Saved report version not found", 404, "read")
-    return read_runtime_report(session, row)
+    return read_runtime_report_model(session, row)
 
 
 @router.get("/api/runs/{run_id}/report", response_model=RuntimeDecisionReport)
@@ -259,7 +268,7 @@ def current_report(run_id: str, owner=Depends(require_owner), session: Session =
         if run.configuration.get("saved_state_unavailable") is True:
             fail("saved_state_integrity_failed", "The current report is unavailable because saved state could not be verified.", 503, "read")
         fail("report_pending", "A saved report is not available yet", 404, "read")
-    return read_runtime_report(session, row)
+    return read_runtime_report_model(session, row)
 
 
 def retry_eligibility(session: Session, run: Run) -> bool:

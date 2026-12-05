@@ -1,5 +1,6 @@
 from copy import deepcopy
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from round_robin.database.models import Attempt, Draft, ReportVersion, Run
 from round_robin.fixtures import sample_brief
 from round_robin.providers.base import ProviderRequest
@@ -53,6 +54,7 @@ def test_worker_packet_and_new_report_preserve_unknown_and_old_report_bytes(fact
         assert content["calculations"][index]["output"] is None
         content["calculations"][index]["formula"] = "Explicit zero cost"
         report.content = content
+        mark_report_pre_cutover(session, report)
     with factory() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
         before = deepcopy(report.content)

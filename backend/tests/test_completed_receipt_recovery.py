@@ -12,7 +12,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from backend.tests.test_orchestration import drain, factory, seed
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
-from round_robin.database.models import Attempt, BudgetOperation, Event, Meeting, Outbox, Owner, PreflightRecord, ReportVersion, Run, Step, utcnow
+from round_robin.database.models import Attempt, BudgetOperation, Event, Outbox, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import lock_policies
 from round_robin.dispatcher.service import reconcile_once
 from round_robin.operations.durability import mark_failure, storage_check
@@ -175,12 +175,7 @@ def test_deadline_releases_admission_despite_ambiguous_expired_authorization(fac
                                 lease_owner="foreign_lease", reserved_usd="0.12", authorized_at=utcnow() - timedelta(seconds=151)))
             session.add(BudgetOperation(id="ambiguous_attempt", run_id=run_id, owner_id=run.owner_id, kind="model", status="reserved",
                                         reserved_usd="0.12", metadata_json={"model_call": True}))
-    waiting = seed(factory, suffix="waiting_owner")
-    with factory.begin() as session:
-        session.add(Owner(id="different_owner"))
-        session.get(Run, waiting).owner_id = "different_owner"
-        session.get(Meeting, "meeting_waiting_owner").owner_id = "different_owner"
-        session.get(PreflightRecord, "preflight_waiting_owner").owner_id = "different_owner"
+    waiting = seed(factory, suffix="waiting_owner", owner_id="different_owner")
     for _ in range(3):
         reconcile_once(session_factory=factory)
     with factory() as session:

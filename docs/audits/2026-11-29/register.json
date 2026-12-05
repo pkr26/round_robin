@@ -191,9 +191,10 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 17,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/exports-read-adapters-3/probe_policy_drift.py",
-      "test": "backend/tests/test_audit_saved_report_behavior.py::test_exports_read_adapters_3"
+      "test": "backend/tests/test_audit_saved_report_behavior.py::test_exports_read_adapters_3",
+      "resolution_scope": "Saved reports use their recorded decisions and verify original scope and journal references. Historical reports use frozen legacy policy rules. The archived report fixture exercises report, history, snapshot, evidence and export reads through a policy change."
     },
     {
       "id": "persistence-schema-5",
@@ -201,9 +202,10 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 17,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/batch-persistence-schema-4/f5_integrity_probe.py",
-      "test": "backend/tests/test_audit_saved_report_behavior.py::test_persistence_schema_5"
+      "test": "backend/tests/test_audit_saved_report_behavior.py::test_persistence_schema_5",
+      "resolution_scope": "New reports, reassessments and contributions are authenticated at publication or commitment with a run-scoped journal receipt. An authenticated migration boundary preserves legacy reads and rejects missing seals on newer records."
     },
     {
       "id": "orchestration-control-8",

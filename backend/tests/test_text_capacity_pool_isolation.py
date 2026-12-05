@@ -10,7 +10,7 @@ from sqlalchemy import select, text
 from backend.tests.test_image_provider import synthetic_image_configuration
 from backend.tests.test_image_worker import seed_image
 from backend.tests.test_orchestration import drain, factory, seed
-from round_robin.database.models import BudgetOperation, Meeting, Owner, PreflightRecord, Run, Step, utcnow
+from round_robin.database.models import BudgetOperation, Meeting, Run, Step, utcnow
 from round_robin.database.visual_models import DesignOperation, DesignSession
 from round_robin.orchestration.admission import capacity_delay_seconds, provider_capacity_available
 from round_robin.orchestration.budget import operations_exposure
@@ -58,12 +58,8 @@ def test_text_meetings_finish_without_reading_or_mutating_visual_capacity(factor
         assert capacity_delay_seconds(session) == 0
         assert all(provider_capacity_available(session, provider, mandatory=mandatory)
                    for provider in ('openai', 'anthropic', 'google') for mandatory in (False, True))
-    first, other = seed(factory, suffix='first_text'), seed(factory, suffix='other_text')
-    with factory.begin() as session:
-        session.add(Owner(id='owner_independent'))
-        session.get(Run, other).owner_id = 'owner_independent'
-        session.get(Meeting, 'meeting_other_text').owner_id = 'owner_independent'
-        session.get(PreflightRecord, 'preflight_other_text').owner_id = 'owner_independent'
+    first = seed(factory, suffix='first_text')
+    other = seed(factory, suffix='other_text', owner_id='owner_independent')
     drain(factory)
     with factory() as session:
         for run_id in (first, other):

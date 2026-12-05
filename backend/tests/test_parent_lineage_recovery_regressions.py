@@ -9,6 +9,7 @@ from round_robin.orchestration.controller import finalize_run
 from round_robin.reports.read_adapters import read_runtime_report
 from sqlalchemy import select, text
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from backend.tests.test_orchestration import drain, seed
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 
@@ -19,13 +20,13 @@ def pair(factory, case):
     child_brief = sample_brief().model_copy(
         update={"horizon_months": 24, "budget": "2000"}
     )
-    child_id = seed(factory, brief=child_brief, suffix="child")
+    with factory() as session:
+        meeting_id = None if case == "foreign_parent" else session.get(Run, parent_id).meeting_id
+    child_id = seed(factory, brief=child_brief, suffix="child", meeting_id=meeting_id)
     with factory.begin() as session:
         parent = session.get(Run, parent_id)
         child = session.get(Run, child_id)
         child.parent_run_id = parent_id
-        if case != "foreign_parent":
-            child.meeting_id = parent.meeting_id
         if case == "foreign_owner":
             parent.owner_id = "foreign_owner"
         row = session.scalar(
@@ -37,6 +38,7 @@ def pair(factory, case):
             body.pop("evidence_ids", None)
             body.pop("contribution_ids", None)
             row.content = body
+            mark_report_pre_cutover(session, row)
             session.flush()
             assert read_runtime_report(session, row)["id"] == parent_report_id
         elif case == "mismatched_identity":

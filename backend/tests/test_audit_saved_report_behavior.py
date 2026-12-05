@@ -66,7 +66,7 @@ def _check_saved_report(client, run_id, report):
     return unreadable
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="exports-read-adapters-3")
+@pytest.mark.audit_case("exports-read-adapters-3")
 def test_exports_read_adapters_3(client, application, monkeypatch):
     brief = complete_brief().model_dump(mode="json")
     brief["deadline"] = None
@@ -94,7 +94,7 @@ def test_exports_read_adapters_3(client, application, monkeypatch):
         raise AuditBehaviorFailure("exports-read-adapters-3", f"The new cost policy made these saved surfaces unreadable: {unreadable}")
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="persistence-schema-5")
+@pytest.mark.audit_case("persistence-schema-5")
 def test_persistence_schema_5(client, application):
     run_id, report = _publish(client, application)
     assert not _check_saved_report(client, run_id, report)

@@ -2,6 +2,7 @@ from copy import deepcopy
 
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from backend.tests.test_api import application, client, command, create, start
 from backend.tests.test_orchestration import drain
 from round_robin.database.models import ReportVersion, Run
@@ -43,6 +44,7 @@ def test_historical_runtime_scope_adaptation_does_not_modify_saved_payload(clien
         historical.pop("evidence_ids")
         historical.pop("contribution_ids")
         row.content = historical
+        mark_report_pre_cutover(session, row)
     response = client.get(f"/api/runs/{run['id']}/report")
     assert response.status_code == 200, response.text
     restored = RuntimeDecisionReport.model_validate(response.json())

@@ -3,6 +3,7 @@
 from round_robin.database.models import Event, ReportVersion, Step
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 from backend.tests.test_report_journal_selection_mutation_regressions import (
     _read_current_report,
@@ -15,6 +16,7 @@ def test_saved_report_rejects_foreign_committed_step(factory, tmp_path):
     other_id = _saved_with_journal(factory, suffix="foreign")
     with factory.begin() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+        mark_report_pre_cutover(session, report)
         # Model a damaged saved ledger: the public writer never commits a
         # foreign pending step or replaces the report publication event.
         foreign = Step(

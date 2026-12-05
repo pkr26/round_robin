@@ -157,7 +157,7 @@ def purge_record(session, meeting_id: str, owner_id: str, fence: int, store: Art
     for row in session.scalars(select(PreflightRecord).where(PreflightRecord.meeting_id == meeting_id)):
         row.payload = {}
     for step in session.scalars(select(Step).where(Step.run_id.in_(run_ids))):
-        step.result_json = None
+        step.result_json, step.result_sha256, step.result_mac = None, None, None
     for attempt in session.scalars(select(Attempt).where(Attempt.run_id.in_(run_ids))):
         attempt.request_json, attempt.response_json, attempt.configuration = {}, None, {}
     for work in session.scalars(select(Outbox).where(Outbox.run_id.in_(run_ids))):

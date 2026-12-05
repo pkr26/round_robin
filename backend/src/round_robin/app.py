@@ -96,11 +96,14 @@ def create_app(database_url: str | None = None, *, settings: Settings | None = N
     url = database_url or configuration.database_url
     if initialize and not url.startswith("sqlite"):
         raise ValueError("Production PostgreSQL schema creation requires Alembic migrations")
-    engine, session_factory = configure_database(url)
+    engine, session_factory = configure_database(url, command_hash_key=configuration.command_hash_key)
     if initialize:
         Base.metadata.create_all(engine)
     application = FastAPI(title="Round Robin", version="0.2.0", description="Durable owner-scoped project comparisons. Simulated mode is explicitly labeled; paid work is disabled until funded configuration is validated.")
-    session_factory.configure(info={"artifact_directory": configuration.artifact_directory, "durability_control_directory": configuration.durability_control_directory})
+    session_factory.configure(info={
+        **session_factory.kw["info"], "artifact_directory": configuration.artifact_directory,
+        "durability_control_directory": configuration.durability_control_directory,
+    })
     application.state.settings = configuration
     application.state.engine = engine
     application.state.session_factory = session_factory

@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from round_robin.database.models import Attempt, BudgetOperation, DeletionRecord, EvidenceRecord, Meeting, Outbox, Run, Step, utcnow
+from round_robin.database.record_integrity import seal_step
 from round_robin.database.services import append_event, enqueue, new_id
 from round_robin.database.session import SessionLocal
 from round_robin.operations.durability import guard_authorization_commit
@@ -695,7 +696,13 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                             attempt.response_json = step.result_json
                             step.lease_owner, step.lease_expires_at = None, None
                             qualifying = bool(not result.simulated and step.stage in {"proposal", "synthesis"} and any(constraint.basis_refs and constraint.reason for constraint in result.output.constraints))
-                            append_event(session, run, "content.committed", {"step_id": step.id, "stage": step.stage, "provider": result.actual_provider, "simulated": result.simulated, "active_seconds": content_active, "qualifying_content": qualifying})
+                            try:
+                                seal_step(session, run, step, {
+                                    "stage": step.stage, "provider": result.actual_provider, "simulated": result.simulated,
+                                    "active_seconds": content_active, "qualifying_content": qualifying,
+                                })
+                            except ValueError:
+                                raise SavedStateUnreadable("Committed contribution could not be authenticated") from None
                             _queue_progress(session, run, progress=progress)
                         else:
                             record_outcome(session, run, step.provider, failure)

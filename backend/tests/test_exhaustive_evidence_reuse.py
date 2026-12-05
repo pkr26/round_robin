@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import func, select
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from round_robin.api.auth import require_owner
 from round_robin.database.claim_models import ClaimVersion, ReuseRecord
 from round_robin.database.models import Draft, EvidenceRecord, Run, Step, utcnow
@@ -263,6 +264,7 @@ def test_saved_report_claims_are_hash_owner_and_cutoff_bound(factory,runtime_bod
         claim=ClaimVersion(id=content["id"],version=1,run_id=run.id,meeting_id=run.meeting_id,owner_id=run.owner_id,step_id=step.id,sha256=canonical_hash(content),content=content,created_at=created)
         session.add(claim);session.flush()
         report.content={**report.content,"claim_ids":[claim.id]}
+        mark_report_pre_cutover(session, report)
         if mutation=="corrupt":claim.content={**content,"proposition":"PRIVATE_ALTERED_CLAIM"}
         elif mutation=="foreign_scope":claim.owner_id="owner_foreign"
         if mutation=="none":assert read_runtime_report(session,report)["claim_ids"]==[claim.id]

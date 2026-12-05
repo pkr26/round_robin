@@ -9,6 +9,7 @@ from sqlalchemy import select
 from backend.tests.test_api import application, client, command
 from backend.tests.test_orchestration import drain, seed
 from round_robin.api.auth import require_owner
+from round_robin.database import record_integrity
 from round_robin.database.models import Attempt, BudgetOperation, Command, Event, ReportVersion, Run, Step, utcnow
 from round_robin.dispatcher import service
 from round_robin.orchestration import controller
@@ -43,14 +44,14 @@ def _reject_publication(monkeypatch, run_id, failure_point):
 
         monkeypatch.setattr(controller, "build_report", reject)
     else:
-        original = controller.append_event
+        original = record_integrity.append_event
 
         def reject(session, run, kind, payload):
             if run.id == run_id and kind == "report.published":
                 raise LookupError(PRIVATE)
             return original(session, run, kind, payload)
 
-        monkeypatch.setattr(controller, "append_event", reject)
+        monkeypatch.setattr(record_integrity, "append_event", reject)
 
 
 def _saved_state(factory, run_id):

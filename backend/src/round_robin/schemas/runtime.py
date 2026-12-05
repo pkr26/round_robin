@@ -6,7 +6,7 @@ import re
 from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BeforeValidator, Field, ValidationInfo, model_validator
+from pydantic import BeforeValidator, Field, PrivateAttr, ValidationInfo, model_validator
 
 from .common import Contract, Currency, Id, ShortText
 from .evidence import Calculation
@@ -95,6 +95,10 @@ class RuntimeOptionComparison(OptionComparison):
 
 
 class RuntimeDecisionReport(Contract):
+    # Response validation runs model validators again on the model returned
+    # by the saved-report reader. Retain its validation mode on the instance.
+    _saved_report_mode: Literal["authenticated", "legacy"] | None = PrivateAttr(default=None)
+
     schema_version: Literal["1.0"] = "1.0"
     id: Id
     run_id: Id
@@ -194,6 +198,7 @@ class RuntimeDecisionReport(Contract):
         if set(self.evidence_ids) & calculation_ids or set(self.evidence_ids) & set(self.contribution_ids) or calculation_ids & set(self.contribution_ids):
             raise ValueError("Source, calculation and contribution identities cannot overlap")
         context = info.context or {}
+        saved_report_mode = context.get("saved_report_mode", self._saved_report_mode)
         if "allowed_evidence_ids" in context and set(self.evidence_ids) != set(context["allowed_evidence_ids"]):
             raise ValueError("Evidence scope must match the saved run")
         if "allowed_contribution_ids" in context and set(self.contribution_ids) != set(context["allowed_contribution_ids"]):
@@ -245,8 +250,11 @@ class RuntimeDecisionReport(Contract):
         if not self.comparison:
             if self.execution_status == "completed" or self.recommendation is not None or self.readiness is not None:
                 raise ValueError("An empty comparison can publish only an explicit unavailable partial assessment")
-        elif self.readiness is not None:
-            from round_robin.reports.readiness import derive_readiness
+        elif self.readiness is not None and saved_report_mode != "authenticated":
+            if saved_report_mode == "legacy":
+                from round_robin.reports.legacy_policy import derive_readiness
+            else:
+                from round_robin.reports.readiness import derive_readiness
             derived, _ = derive_readiness(selected_option_id=self.recommendation.option_id if self.recommendation else None, comparison=self.comparison, dependencies=self.essential_dependencies, coverage=self.assessment, required_requirement_ids=set(self.hard_requirement_ids))
             if self.readiness != derived:
                 raise ValueError("Published readiness does not match the authoritative reducer")
@@ -268,10 +276,14 @@ class RuntimeDecisionReport(Contract):
                 raise ValueError("Recommendation label must match the selected option")
         insights = self.decision_insights
         if insights.tied_lowest_cost_option_ids or insights.failed_option_ids or insights.cost_comparison_blocker or self.algorithm_policy_version == "comparable_cost_choices_v2":
-            from round_robin.reports.insights import cost_comparison
-            ranking = cost_comparison(set(self.hard_requirement_ids), [item.model_dump(mode="json") for item in self.comparison])
-            if any(getattr(insights, key) != value for key, value in ranking.items()):
-                raise ValueError("Reported cost comparison must match its options, hard requirements and supporting evidence")
+            if saved_report_mode != "authenticated":
+                if saved_report_mode == "legacy":
+                    from round_robin.reports.legacy_policy import cost_comparison
+                else:
+                    from round_robin.reports.insights import cost_comparison
+                ranking = cost_comparison(set(self.hard_requirement_ids), [item.model_dump(mode="json") for item in self.comparison])
+                if any(getattr(insights, key) != value for key, value in ranking.items()):
+                    raise ValueError("Reported cost comparison must match its options, hard requirements and supporting evidence")
             if self.simulated and self.recommendation and (insights.cost_comparison_blocker or insights.cost_frontier_option_ids != [self.recommendation.option_id]):
                 raise ValueError("A simulated choice requires a unique, comparable lowest-cost option")
         if self.next_evidence_count is not None and self.next_evidence_count < len(self.next_evidence):
@@ -279,6 +291,7 @@ class RuntimeDecisionReport(Contract):
         for basis in [self.tradeoff_basis_refs, *(item.basis_refs for item in self.next_evidence)]:
             if len(set(basis)) != len(basis) or not set(basis) <= references:
                 raise ValueError("Tradeoff and question citations must resolve uniquely within this report")
+        self._saved_report_mode = saved_report_mode
         return self
 
 

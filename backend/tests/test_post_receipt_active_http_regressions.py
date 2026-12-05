@@ -12,10 +12,11 @@ from round_robin.database.models import (
     Attempt,
     BudgetOperation,
     EvidenceRecord,
-    ReportVersion,
     Run,
     Step,
+    utcnow,
 )
+from round_robin.database.record_integrity import seal_report
 from round_robin.database.services import lock_policies
 from round_robin.dispatcher.service import reconcile_once
 from round_robin.orchestration.admission import lock_work_run
@@ -109,16 +110,12 @@ def test_post_send_corrupt_step_keeps_receipt_cancel_and_other_work(
             usage=usage,
             evidence=[],
         )
-        session.add(
-            ReportVersion(
-                id=previous_id,
-                run_id=run_id,
-                version=1,
-                event_cutoff=previous["event_cutoff"],
-                content=previous,
-            )
+        seal_report(
+            session, run, previous, published_at=utcnow(), event_type="report.published",
+            payload={"execution_status": "failed", "readiness": None,
+                     "active_seconds": run.active_seconds, "qualifying_content": False,
+                     "mandatory_work_complete": False, "simulated": False},
         )
-        run.report_version = 1
     healthy_id = seed(factory, suffix="healthy")
     app = create_app(
         str(factory.kw["bind"].url),

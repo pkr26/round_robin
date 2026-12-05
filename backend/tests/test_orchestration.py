@@ -29,18 +29,20 @@ def factory(tmp_path):
     engine.dispose()
 
 
-def seed(factory, *, brief=None, suffix="one", config=None):
+def seed(factory, *, brief=None, suffix="one", config=None, meeting_id=None, owner_id="owner_test"):
     brief = brief or sample_brief()
     with factory() as session, session.begin():
-        if session.get(Owner, "owner_test") is None:
-            session.add(Owner(id="owner_test"))
+        if session.get(Owner, owner_id) is None:
+            session.add(Owner(id=owner_id))
             session.flush()
-        meeting_id, run_id, preflight_id = f"meeting_{suffix}", f"run_{suffix}", f"preflight_{suffix}"
-        session.add(Meeting(id=meeting_id, owner_id="owner_test", title=brief.title))
+        run_id, preflight_id = f"run_{suffix}", f"preflight_{suffix}"
+        if meeting_id is None:
+            meeting_id = f"meeting_{suffix}"
+            session.add(Meeting(id=meeting_id, owner_id=owner_id, title=brief.title))
+            session.flush()
+        session.add(PreflightRecord(id=preflight_id, meeting_id=meeting_id, owner_id=owner_id, draft_revision=brief.revision, draft_hash="a" * 64, configuration_hash="b" * 64, payload={}, expires_at=utcnow() + timedelta(minutes=10)))
         session.flush()
-        session.add(PreflightRecord(id=preflight_id, meeting_id=meeting_id, owner_id="owner_test", draft_revision=brief.revision, draft_hash="a" * 64, configuration_hash="b" * 64, payload={}, expires_at=utcnow() + timedelta(minutes=10)))
-        session.flush()
-        run = Run(id=run_id, meeting_id=meeting_id, owner_id="owner_test", preflight_id=preflight_id, input_snapshot=brief.model_dump(mode="json"), configuration=config or run_configuration(Settings(), "simulated"), initial_admission_expires_at=utcnow() + timedelta(minutes=30))
+        run = Run(id=run_id, meeting_id=meeting_id, owner_id=owner_id, preflight_id=preflight_id, input_snapshot=brief.model_dump(mode="json"), configuration=config or run_configuration(Settings(), "simulated"), initial_admission_expires_at=utcnow() + timedelta(minutes=30))
         session.add(run)
         session.flush()
         enqueue(session, run)
@@ -195,12 +197,12 @@ def test_followup_report_names_changed_inputs_parent_version_and_next_evidence(f
     parent_id = seed(factory)
     drain(factory)
     child_brief = sample_brief().model_copy(update={"horizon_months": 24, "budget": "2000"})
-    child_id = seed(factory, brief=child_brief, suffix="child")
+    with factory() as session:
+        parent_meeting_id = session.get(Run, parent_id).meeting_id
+    child_id = seed(factory, brief=child_brief, suffix="child", meeting_id=parent_meeting_id)
     with factory() as session, session.begin():
         child = session.get(Run, child_id)
-        parent = session.get(Run, parent_id)
         child.parent_run_id = parent_id
-        child.meeting_id = parent.meeting_id
     drain(factory)
     with factory() as session:
         parent = session.scalar(select(ReportVersion).where(ReportVersion.run_id == parent_id)).content

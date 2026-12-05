@@ -264,9 +264,10 @@ def test_unsent_cutoff_requires_two_distinct_successful_proposers(runtime, disti
     else:
         with runtime.factory.begin() as session:
             original = session.get(Step, steps["openai"])
-            duplicate = {column.name: deepcopy(getattr(original, column.name)) for column in Step.__table__.columns}
-            duplicate.update(id=f"duplicate_{uuid4().hex}", role_slot_id="same_vendor_second_role")
-            session.add(Step(**duplicate))
+            duplicate_id = f"duplicate_{uuid4().hex}"
+            session.add(Step(id=duplicate_id, run_id=run_id, stage="proposal",
+                role_slot_id="same_vendor_second_role", provider=original.provider, status="pending"))
+        assert runtime.execute(duplicate_id, runtime.adapter("openai"))["status"] == "persisted"
     with runtime.factory.begin() as session:
         run = lock_work_run(session, run_id)
         run.active_seconds, run.active_started_at = 400, utcnow()

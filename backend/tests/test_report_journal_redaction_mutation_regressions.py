@@ -44,6 +44,7 @@ def test_redacted_partial_does_not_launder_forged_issue(factory, tmp_path):
         forged = deepcopy(row.content)
         original_issue['concern'] = 'PRIVATE_FORGED_ISSUE_SENTINEL'
         forged['issues'] = [original_issue]
+        forged['contribution_ids'] = old.content['contribution_ids']
         RuntimeDecisionReport.model_validate(forged)
         row.content = forged
     settings = replace(Settings(), artifact_directory=tmp_path / 'artifacts')

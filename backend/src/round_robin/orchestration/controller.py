@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from round_robin.database.models import Attempt, BudgetOperation, EvidenceRecord, Meeting, ReportVersion, Run, Step, Upload, utcnow
+from round_robin.database.record_integrity import seal_report
 from round_robin.database.services import append_event, enqueue, new_id
 from round_robin.providers.base import PROVIDERS
 from round_robin.reports.read_adapters import UnreadableReport, read_stored_evidence
@@ -510,25 +511,28 @@ def finalize_run(session, run, *, reason=None, status=None):
     # Reports retain their own selected receipt snapshot. Subsequent reads do
     # not consult later attempts or rewrite model provenance at a new cutoff.
     from round_robin.providers.base import receipt_provenance
-    step_providers = {step.id: step.provider for step in steps}
     attempt_receipts = {}
-    for attempt in session.scalars(select(Attempt).where(Attempt.run_id == run.id,
-            Attempt.completed_at.is_not(None)).order_by(Attempt.authorized_at, Attempt.id)):
-        if step_providers.get(attempt.step_id) == attempt.provider:
-            attempt_receipts[attempt.step_id] = receipt_provenance(
-                attempt.response_json, requested_model=attempt.configuration.get("model")
-                if isinstance(attempt.configuration, dict) else None)
+    if not invalid_discussion:
+        step_providers = {step.id: step.provider for step in steps}
+        for attempt in session.scalars(select(Attempt).where(Attempt.run_id == run.id,
+                Attempt.completed_at.is_not(None)).order_by(Attempt.authorized_at, Attempt.id)):
+            if step_providers.get(attempt.step_id) == attempt.provider:
+                attempt_receipts[attempt.step_id] = receipt_provenance(
+                    attempt.response_json, requested_model=attempt.configuration.get("model")
+                    if isinstance(attempt.configuration, dict) else None)
     if invalid_saved or invalid_evidence:
         report = build_invalid_brief_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, parent_report=parent_report, parent_report_id=parent_report_id, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, invalid_brief=invalid_brief, invalid_discussion=invalid_discussion, invalid_evidence=invalid_evidence, published_at=published_at, attempt_receipts=attempt_receipts)
     else:
         report = build_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, claims=claims, parent_report=parent_report, parent_report_id=parent_report_id, parent_brief=parent_brief, parent_brief_unavailable=parent_brief_unavailable, parent_report_unavailable=parent_report_unavailable, published_at=published_at, attempt_receipts=attempt_receipts)
-    session.add(ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=report, created_at=published_at))
-    run.report_version = version
     synthesis = next((step for step in reversed(steps) if step.stage == "synthesis" and step.status == "succeeded"), None)
     audit = next((step for step in reversed(steps) if step.stage == "audit" and step.status == "succeeded"), None)
     mandatory_complete = bool(status == "completed" and synthesis and audit and synthesis.provider != audit.provider and audit.result_json["output"].get("audit_passed") is True and not audit.result_json["output"].get("critical_defects") and len({step.provider for step in steps if step.stage == "proposal" and step.status == "succeeded"}) == 3)
     qualifying = bool(report["comparison"] and (any(calculation["output"] is not None for calculation in report["calculations"]) or report["next_evidence"]))
-    append_event(session, run, "report.published", {"report_id": report_id, "version": version, "execution_status": status, "readiness": report["readiness"], "active_seconds": run.active_seconds, "qualifying_content": qualifying, "mandatory_work_complete": mandatory_complete, "simulated": run.configuration.get("mode", "simulated") == "simulated"})
+    seal_report(session, run, report, published_at=published_at, event_type="report.published", payload={
+        "execution_status": status, "readiness": report["readiness"], "active_seconds": run.active_seconds,
+        "qualifying_content": qualifying, "mandatory_work_complete": mandatory_complete,
+        "simulated": run.configuration.get("mode", "simulated") == "simulated",
+    })
 
 
 def fence_unreadable_saved_state(session, run):

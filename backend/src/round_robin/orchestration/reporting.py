@@ -141,7 +141,7 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
     simulated = usage["simulated"]
     # Use UTC for a partial report whose underlying brief cannot be interpreted.
     zone = "UTC" if invalid_brief else DraftBrief.model_validate(run.configuration.get("resolved_brief", run.input_snapshot)).timezone
-    succeeded = [step for step in steps if step.status == "succeeded" and step.result_json]
+    succeeded = [] if invalid_discussion else [step for step in steps if step.status == "succeeded" and step.result_json]
     saved_issues = run.configuration.get("discussion_issues", [])
     if isinstance(saved_issues, dict):
         saved_issues = list(saved_issues.values())
@@ -174,7 +174,7 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         "comparison": [], "calculations": [], "hard_requirement_ids": [],
         "evidence_ids": sorted(item["id"] for item in evidence), "contribution_ids": [step.id for step in succeeded],
         "claim_ids": [], "essential_dependencies": [], "dissent": [], "next_evidence": [],
-        "coverage": _coverage(steps, simulated, attempt_receipts),
+        "coverage": [] if invalid_discussion else _coverage(steps, simulated, attempt_receipts),
         "assessment": {"synthesis_valid": False, "audit_succeeded": False, "unresolved_critical_defect": unresolved},
         "usage": usage, "stop_reason": stop_reason, "change_summary": (["The prior report is unavailable; its recommendation and readiness were not compared."] if parent_report_unavailable else []) + (["The prior decision inputs are unavailable; input changes were not compared."] if parent_brief_unavailable else []),
         "research_summary": run.configuration.get("research_summary", {"status": "not_requested", "queries": 0, "pages": 0}),
@@ -184,7 +184,7 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         "parent_report_id": body["parent_report_id"]}).model_dump(mode="json")
 
 
-def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, version: int, usage: dict, evidence=None, claims=None, parent_report=None, parent_report_id=None, parent_brief=None, parent_report_unavailable=False, parent_brief_unavailable=False, published_at=None, attempt_receipts=None):
+def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, version: int, usage: dict, evidence=None, claims=None, parent_report=None, parent_report_id=None, parent_brief=None, parent_report_unavailable=False, parent_brief_unavailable=False, published_at=None, attempt_receipts=None, published_issues=None):
     saved_brief = run.configuration.get("resolved_brief", run.input_snapshot)
     brief = DraftBrief.model_validate(saved_brief)
     published_at = published_at or utcnow()
@@ -205,7 +205,7 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
     evidence_expiries = [component.quote_valid_until for option in brief.options for component in option.cost_components
                          if component.quote_valid_until is not None]
     evidence_expiries.extend(date.fromisoformat(receipt["valid_until"]) for receipt in accepted_assessments if receipt["valid_until"])
-    issues = discussion_issues(run, succeeded)
+    issues = discussion_issues(run, succeeded, published_issues=published_issues)
     unresolved = [item for item in issues if item["status"] in {"open", "answered_pending_review"} and item["severity"] in {"material", "critical"}]
     assessment.unresolved_critical_defect = assessment.unresolved_critical_defect or bool(unresolved)
     cost_requirement_ids = {item.id for item in brief.hard_requirements if item.metric == "total_cost"}

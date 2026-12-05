@@ -13,6 +13,7 @@ from backend.tests.test_durability_failure_observation import Clock
 from backend.tests.test_durability_pending_audit_receipt import (
     _receipt, active_pair, factory_of, finish_prior_roles, offline_adapter, rig as rig,
 )
+from round_robin.database import record_integrity
 from round_robin.database.models import Event, Run, utcnow
 from round_robin.operations import durability
 from round_robin.orchestration import budget, pauses
@@ -44,7 +45,7 @@ def test_paid_audit_receipt_orders_with_outage_publication(rig, monkeypatch, pub
     original_snapshot = durability.marker_snapshot
     original_lock = durability._marker_lock
     original_record = durability._record_failure
-    original_append = tasks.append_event
+    original_append = record_integrity.append_event
     original_progress = tasks._progress_committed_run
     published, lock_probed = ThreadEvent(), ThreadEvent()
     receipt_thread = get_ident()
@@ -108,7 +109,7 @@ def test_paid_audit_receipt_orders_with_outage_publication(rig, monkeypatch, pub
     monkeypatch.setattr(durability, "_marker_lock", probe_writer_lock)
     monkeypatch.setattr(durability, "_record_failure", observe_publication)
     monkeypatch.setattr(durability, "marker_snapshot", observe_snapshot)
-    monkeypatch.setattr(tasks, "append_event", observe_contribution)
+    monkeypatch.setattr(record_integrity, "append_event", observe_contribution)
     monkeypatch.setattr(tasks, "_progress_committed_run", progress_after_publication)
     with ThreadPoolExecutor(max_workers=1) as pool:
         def start_writer():
