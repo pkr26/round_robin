@@ -22,7 +22,7 @@ from round_robin.orchestration.budget import PAUSE_REASONS, BudgetDenied, active
 from round_robin.orchestration.controller import advance_run, finalize_run, guard_run_progress, intake_evidence_view, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
 from round_robin.orchestration.policies import final_role_recovery_inputs, plan_recovery
-from round_robin.orchestration.protocol import finish_reserve_seconds, request_window_seconds
+from round_robin.orchestration.deadline_policy import request_timeout_seconds, useful_deadline_seconds
 from round_robin.providers.base import ProviderFailure, ProviderRequest
 from round_robin.providers.advisory import configured_advisory_policy
 from round_robin.providers.context import configured_context_policy
@@ -89,14 +89,13 @@ def build_request(session, run, step):
     settings = inference_settings(run.configuration, step.provider if profiled else None, step.stage, retry=retry)
     issues = [] if step.stage in {"proposal", "intake"} else open_objection_packet(session, run)
     assessments = current_assessments(run, {item["id"]: item for item in evidence}, now=dispatched_at)
-    available = request_window_seconds(stage=step.stage, remaining_seconds=remaining_active(run),
-                                       reserved_finish_seconds=finish_reserve_seconds(run.configuration))
     # A queued retry can lose active time after it was scheduled. Check the
     # whole request window again before transferring any finish allowance.
-    required = settings.timeout_seconds if profiled and step.calls > 0 else 0
-    if not available > required:
-        raise BudgetDenied("finish_time_reserve")
-    timeout = min(settings.timeout_seconds, available)
+    # Bind the remaining-active allowance before construction can consume it.
+    # This existing local deadline is excluded from saved packets and hashes.
+    window_sampled_at = time.monotonic()
+    timeout = request_timeout_seconds(run.configuration, step.stage, step.provider,
+                                      remaining_active(run), retry=step.calls > 0)
     try:
         context_policy = configured_context_policy(run.configuration)
         advisory_policy = configured_advisory_policy(run.configuration)
@@ -107,7 +106,8 @@ def build_request(session, run, step):
         tuple(calculations), tuple(claims), cost_as_of=cost_as_of.isoformat(),
         repair_diagnostics=tuple(control.get("repair_diagnostics", [])), open_objections=tuple(issues),
         assessments=tuple(assessments), reasoning_effort=settings.reasoning_effort, stream=settings.stream,
-        truncation_retry=truncation_retry, real_model_policy=context_policy, advisory_policy=advisory_policy)
+        truncation_retry=truncation_retry, real_model_policy=context_policy, advisory_policy=advisory_policy,
+        deadline_monotonic=window_sampled_at + timeout)
 
 
 def _execution_lease_seconds(configuration, provider, stage):
@@ -116,8 +116,9 @@ def _execution_lease_seconds(configuration, provider, stage):
     return ORDINARY_LEASE_SECONDS
 
 
-def _send_window_open(deadline, lease_cutoff):
-    return time.monotonic() < deadline and utcnow() < lease_cutoff
+def _send_window_open(deadline, lease_cutoff, minimum_seconds=0):
+    return (deadline - time.monotonic() >= minimum_seconds
+            and (lease_cutoff - utcnow()).total_seconds() >= minimum_seconds)
 
 
 def _queue_progress(session, run, *, kind="advance", reason=None, progress=None):
@@ -356,10 +357,11 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                 lease_cutoff = step.lease_expires_at - timedelta(seconds=PERSISTENCE_MARGIN_SECONDS)
                 request = build_request(session, run, step)
                 observed = time.monotonic()
-                request_deadline = min(observed + request.timeout_seconds,
+                request_deadline = min(request.deadline_monotonic,
                                        task_started + TASK_SOFT_LIMIT_SECONDS - PERSISTENCE_MARGIN_SECONDS,
                                        claimed_at + lease_seconds - PERSISTENCE_MARGIN_SECONDS)
-                if request_deadline <= observed or utcnow() >= lease_cutoff:
+                useful_seconds = useful_deadline_seconds(run.configuration, step.stage)
+                if not _send_window_open(request_deadline, lease_cutoff, useful_seconds):
                     raise BudgetDenied("finish_time_reserve")
                 if lease_seconds == FINAL_LEASE_SECONDS:
                     request = replace(request, timeout_seconds=min(request.timeout_seconds, request_deadline - observed))
@@ -368,15 +370,15 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                 # A denied authorization must not commit a phantom half-open
                 # probe or any partial ledger changes made while checking it.
                 with session.begin_nested():
-                    if not _send_window_open(request_deadline, lease_cutoff):
+                    if not _send_window_open(request_deadline, lease_cutoff, useful_seconds):
                         raise BudgetDenied("finish_time_reserve")
                     before_attempt(session, run, step.provider, execution_lease_seconds=lease_seconds)
-                    if not _send_window_open(request_deadline, lease_cutoff):
+                    if not _send_window_open(request_deadline, lease_cutoff, useful_seconds):
                         raise BudgetDenied("finish_time_reserve")
                     operation = authorize_operation(session, run, attempt_id, "model", bound, step=step,
                         finish_role=step.stage if step.stage in {"synthesis", "audit"} else None,
                         execution_lease_seconds=lease_seconds if lease_seconds == FINAL_LEASE_SECONDS else None)
-                    if not _send_window_open(request_deadline, lease_cutoff):
+                    if not _send_window_open(request_deadline, lease_cutoff, useful_seconds):
                         raise BudgetDenied("finish_time_reserve")
                 step.status = "authorized"
                 authorized_request = deepcopy(request.packet())
@@ -411,7 +413,7 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                 append_event(session, run, "attempt.authorized", {"attempt_id": attempt_id, "step_id": step.id, "provider": step.provider, "reserved_usd": str(bound), "calls_used": step.calls})
                 commit_guard.enter_context(guard_authorization_commit(session))
                 session.flush()
-                if not _send_window_open(request_deadline, lease_cutoff):
+                if not _send_window_open(request_deadline, lease_cutoff, useful_seconds):
                     raise _AuthorizationWindowExpired
             except ProviderFailure as failure:
                 with guard_authorization_commit(session):
@@ -476,12 +478,12 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
         except RuntimeError:
             raise ProviderFailure("worker_heartbeat_unavailable", may_have_sent=False)
         timeout = request_deadline - time.monotonic()
-        if timeout <= 0 or utcnow() >= lease_cutoff:
+        if not _send_window_open(request_deadline, lease_cutoff, useful_seconds):
             raise ProviderFailure("timeout", retryable=True, may_have_sent=False)
         provider_timeout = min(request.timeout_seconds, timeout) if lease_seconds == FINAL_LEASE_SECONDS else request.timeout_seconds
         request = replace(request, timeout_seconds=provider_timeout,
                           deadline_monotonic=request_deadline,
-                          send_window_open=lambda: _send_window_open(request_deadline, lease_cutoff))
+                          send_window_open=lambda: _send_window_open(request_deadline, lease_cutoff, useful_seconds))
         result = provider.generate(request)
     except ProviderFailure as exc:
         failure = exc

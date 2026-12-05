@@ -131,7 +131,7 @@ def test_orchestration_control_2(factory):
         assert all(not receipt.response_json.get("content_discarded") for receipt in receipts)
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="worker-dispatch-5")
+@pytest.mark.audit_case("worker-dispatch-5")
 def test_worker_dispatch_5(tmp_path, monkeypatch):
     app, configuration = live_app(tmp_path, monkeypatch)
     session_factory = app.state.session_factory
@@ -174,9 +174,12 @@ def test_worker_dispatch_5(tmp_path, monkeypatch):
         assert len(requests) == send_count and not observed
         with session_factory() as session:
             assert session.scalar(select(Attempt.id).where(Attempt.step_id == proposal_id)) is None
+            assert session.get(Step, proposal_id).calls == 0
+            assert len(list(session.scalars(select(BudgetOperation.id).where(
+                BudgetOperation.run_id == run_id, BudgetOperation.kind == "model")))) == send_count
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="worker-dispatch-2")
+@pytest.mark.audit_case("worker-dispatch-2")
 def test_worker_dispatch_2(tmp_path, monkeypatch):
     app, configuration = live_app(tmp_path, monkeypatch)
     session_factory = app.state.session_factory

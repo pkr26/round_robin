@@ -7,15 +7,11 @@ from sqlalchemy import select
 from round_robin.database.models import Attempt, BudgetOperation, Step, utcnow
 from round_robin.providers.base import PROVIDERS, ProviderFailure
 from round_robin.providers.final_roles import final_role_failover_enabled
-from round_robin.providers.inference import (
-    ORDINARY_REQUEST_SECONDS,
-    inference_enabled,
-    inference_settings,
-)
+from round_robin.providers.inference import inference_enabled
 
 from .budget import BudgetDenied, aware, checked_finish_hold, validate_run_ledger, remaining_active
 from .circuits import provider_eligible
-from .protocol import finish_reserve_seconds, recovery_fits
+from .deadline_policy import request_timeout_seconds
 
 MANUAL_RETRY_CODES = {"connection_failure", "timeout", "rate_limited", "rate_limit", "provider_unavailable", "server_error", "transient", "transport_failure", "response_limit", "schema_invalid", "invalid_reference", "missing_audit_result", "malformed_response", "truncated", "empty", "worker_lost", "worker_lost_after_authorization", "lease_expired", "persistence_failed"}
 
@@ -104,14 +100,11 @@ def retryable_steps(session, run, *, steps=None):
     iteration = run.configuration.get("stage_iteration", 0)
     hold = session.get(BudgetOperation, f"finish_{run.id}")
     roles = hold.metadata_json.get("roles_remaining", []) if hold else ["synthesis", "audit"]
-    finish_seconds = run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
     reasoning = inference_enabled(run.configuration)
     try:
         final_failover = final_role_failover_enabled(run.configuration)
     except ValueError:
         return []
-    if reasoning:
-        finish_seconds = finish_reserve_seconds(run.configuration)
     dispatch = run.configuration.get("step_dispatch", {})
     result = []
     for step in steps:
@@ -128,14 +121,16 @@ def retryable_steps(session, run, *, steps=None):
         if final_failover:
             recovery = manual_final_role_recovery(session, run, step, steps=steps)
             fits_time = recovery.retry
-        elif reasoning:
-            request_seconds = inference_settings(run.configuration, step.provider, step.stage).timeout_seconds
-            fits_time = recovery_fits(stage=step.stage, remaining_seconds=remaining, wait_seconds=0,
-                                      request_seconds=request_seconds, reserved_finish_seconds=finish_seconds)
         else:
-            request_time = finish_seconds / 2 + 25 if step.stage == "synthesis" else 25
-            fits_time = remaining > request_time
-        if (fits_time and remaining > finish_seconds * protected / 2 + 25
+            from .admission import capacity_delay_seconds
+
+            try:
+                request_timeout_seconds(run.configuration, step.stage, step.provider, remaining,
+                    retry=True, capacity_delay_seconds=capacity_delay_seconds(session, exclude_run_id=run.id))
+                fits_time = True
+            except BudgetDenied:
+                fits_time = False
+        if (fits_time
                 and sum(other.infrastructure_claims for other in logical) < 3
                 and sum(other.calls for other in logical) < call_limit
                 and calls + 1 + protected <= maximum_requests):
@@ -162,16 +157,15 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
     def fits(wait, provider=None):
         try:
             remaining = remaining_active(run)
+            request_timeout_seconds(run.configuration, step.stage, provider or step.provider, remaining,
+                retry=True, wait_seconds=wait, capacity_delay_seconds=capacity_delay_seconds)
         except BudgetDenied as error:
-            if str(error) != "clock_regression":
-                raise
-            return None
-        request_seconds = ORDINARY_REQUEST_SECONDS
-        if inference_enabled(run.configuration):
-            request_seconds = inference_settings(run.configuration, provider or step.provider, step.stage).timeout_seconds
-        return recovery_fits(stage=step.stage, remaining_seconds=remaining, wait_seconds=wait,
-                             request_seconds=request_seconds, reserved_finish_seconds=finish_reserve_seconds(run.configuration),
-                             capacity_delay_seconds=capacity_delay_seconds)
+            if str(error) == "clock_regression":
+                return None
+            if str(error) in {"finish_time_reserve", "frozen_request_contract_changed"}:
+                return False
+            raise
+        return True
 
     permanent_unavailable = failure.code in {"authentication", "credit_exhausted", "model_unavailable", "capability_unverified", "provider_configuration_invalid", "circuit_open"}
     if final_role_failover_enabled(run.configuration) and step.stage in {"synthesis", "audit"}:

@@ -15,7 +15,7 @@ def failure():
 def test_configured_call_limit_blocks_retry_at_one(monkeypatch, failure):
     monkeypatch.setattr(policies, 'remaining_active', lambda run: 1000)
     run = SimpleNamespace(configuration={'limits': {'max_calls_per_step': 1}})
-    step = SimpleNamespace(calls=1, infrastructure_claims=1, stage='proposal')
+    step = SimpleNamespace(calls=1, infrastructure_claims=1, stage='proposal', provider='openai')
     assert not policies.plan_recovery(run, step, failure).retry
     run.configuration = {'limits': {'max_calls_per_step': 2}}
     assert policies.plan_recovery(run, step, failure).retry
@@ -30,13 +30,13 @@ def test_configured_call_limit_blocks_retry_at_one(monkeypatch, failure):
 def test_explicit_logical_counts_override_step_counts(monkeypatch, failure, calls, claims, logical_calls, logical_claims, expected):
     monkeypatch.setattr(policies, 'remaining_active', lambda run: 1000)
     run = SimpleNamespace(configuration={'limits': {'max_calls_per_step': 1}})
-    step = SimpleNamespace(calls=calls, infrastructure_claims=claims, stage='proposal')
+    step = SimpleNamespace(calls=calls, infrastructure_claims=claims, stage='proposal', provider='openai')
     assert policies.plan_recovery(run, step, failure, logical_calls=logical_calls, logical_claims=logical_claims).retry is expected
 
 
 def test_omitted_capacity_delay_defaults_to_zero(monkeypatch, failure):
     monkeypatch.setattr(policies, 'remaining_active', lambda run: 305.5)
     run = SimpleNamespace(configuration={'limits': {'max_calls_per_step': 2}})
-    step = SimpleNamespace(calls=0, infrastructure_claims=0, stage='proposal')
+    step = SimpleNamespace(calls=0, infrastructure_claims=0, stage='proposal', provider='openai')
     assert policies.plan_recovery(run, step, failure).retry
     assert not policies.plan_recovery(run, step, failure, capacity_delay_seconds=1).retry

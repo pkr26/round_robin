@@ -60,6 +60,22 @@ def run_configuration(settings, mode: str) -> dict:
     return configuration
 
 
+def active_time_error(configuration):
+    """New-work feasibility must not invalidate already-paid legacy receipts."""
+    from round_robin.orchestration.budget import BudgetDenied
+    from round_robin.orchestration.deadline_policy import minimum_active_seconds
+
+    try:
+        required = minimum_active_seconds(configuration)
+        if configuration["limits"]["active_seconds"] >= required:
+            return None
+    except BudgetDenied:
+        pass
+    return ("The configured active time and stage hard ceilings must cover useful intake and proposal "
+            "deadlines plus the protected synthesis and audit reserve. Review the time budget and "
+            "latency estimates before Start; no provider call has been made.")
+
+
 def selected_manifest(session: Session, meeting_id: str, owner: str, brief: dict) -> list[dict]:
     manifest = []
     for input_id in brief.get("selected_attachment_ids", []):
@@ -178,11 +194,9 @@ def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=D
             blockers.append(packet_error[1])
         if body.mode == "live" and not configuration.get("funded"):
             blockers.append("Live provider access requires frozen validated pricing, capabilities and an explicitly funded operator policy; this configuration is not funded.")
-        from round_robin.providers.inference import PERSISTENCE_MARGIN_SECONDS, inference_enabled
-        if inference_enabled(configuration) and configuration["limits"]["active_seconds"] <= (
-            configuration["finish_policy"]["reserved_active_seconds"] + PERSISTENCE_MARGIN_SECONDS
-        ):
-            blockers.append("The configured active time must leave room for intake and the protected reasoning and audit reserve.")
+        time_error = active_time_error(configuration) if body.mode == "live" else None
+        if time_error:
+            blockers.append(time_error)
         if policies and any(policy.spending_locked for policy in policies):
             blockers.append("Operator or owner spending policy is locked; configure funding and explicitly unlock before Start.")
         candidates = [option for option in draft.payload["options"] if option["role"] == "candidate"]
@@ -257,6 +271,9 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
             fail("finish_money_reserve", "The original funding, request or context limits cannot cover the accepted conservative finishing path", 409)
         if row.payload["blockers"]:
             fail("spending_locked", row.payload["blockers"][0])
+        time_error = active_time_error(row.payload["configuration"]) if row.payload["mode"] == "live" else None
+        if time_error:
+            fail("finish_time_reserve", time_error)
         if row.payload["mode"] == "live" and any(policy.spending_locked for policy in policies):
             fail("spending_locked", "Operator or owner spending policy was locked after preflight")
         replace_active_parent(session, draft, owner, row.payload.get("parent_replacement"), body.replace_parent_run_version)

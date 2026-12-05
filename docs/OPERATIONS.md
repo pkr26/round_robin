@@ -104,6 +104,19 @@ Profiled OpenAI attempts retain known incomplete reasons in the attempt receipt.
 
 Reasoning synthesis and audit can stream for up to 150 seconds within the original active time. Ordinary calls have a 90-second ceiling. Every text call carries its worker deadline through adapter preparation and response reading, within the original task and claim windows. The provider transport checks the original lease cutoff before writing request bytes, including after connection setup. The preflight reflects the protected finishing time, and the authorization records the finite execution lease used by the worker and recovery. Text execution tasks use 175-second soft and 200-second hard limits with a 1,800-second Redis visibility timeout. Restart the text worker and dispatcher together when deploying these timing settings. [Failure-handling limits](FAILURE_HANDLING.md#retry-and-timeout-policy)
 
+
+Text timing uses the optional operator `latency` object. Its `version` is `stage-latency-v1`; `basis` is `uncalibrated_assumption` or `measured_p50`; and `stage_p50_seconds` supplies exactly `intake`, `proposal`, `synthesis` and `audit`. Estimates must be finite and positive. Omission uses an explicitly uncalibrated 50 seconds per stage, not an empirical vendor measurement. For example:
+
+```json
+"latency": {
+  "version": "stage-latency-v1",
+  "basis": "uncalibrated_assumption",
+  "stage_p50_seconds": {"intake": 50, "proposal": 50, "synthesis": 50, "audit": 50}
+}
+```
+
+A useful deadline is `max(45 seconds, 1.2 × stage p50)`. It must fit inside the actual remaining active, task and claim windows. New preflight also requires the useful minimum to be strictly below each applicable 90/150-second provider ceiling, leaving preparation headroom. New preflight requires room for the intake and proposal useful windows, protected finishing time and 50 seconds of stage margins; with the default estimates that is 360 seconds for a 190-second tail or 480 seconds for a 310-second tail. It never extends the configured allowance. Preparation or commit delay can still close a window: the worker checks again before sending, and proven unsent work settles at zero without a provider request. Manual Retry uses the shared full-request recovery check, including the clamped reserve and other runs' capacity delay. Omitting the optional field preserves older operator serialization and hashes; the safety checks apply without the experimental flag, while existing paid receipts keep their original settlement authority.
+
 The UI exposes live mode when the service reports a configured live profile. The user must still inspect the exact draft, recipients, approved public terms, protocol, limits and expiry, then Start. A preflight expires after ten minutes and can create only one run. Initial admission expires thirty minutes after accepted Start. Replaying the original command UUID reconciles its existing outcome; it does not create a fresh allowance.
 
 Per-run, logical-step, owner and deployment limits all apply. Finishing money/calls/time are reserved before optional work. Caps constrain authorizations rather than guaranteeing an external bill. Lowering a policy can block remaining work; changing a frozen provider configuration requires a newly authorized comparison instead of silently substituting settings.

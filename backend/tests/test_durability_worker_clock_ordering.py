@@ -12,6 +12,7 @@ from backend.tests.test_orchestration import seed
 from round_robin.database.models import Attempt, Outbox, Run, Step
 from round_robin.operations import durability
 from round_robin.orchestration.budget import aware
+from round_robin.orchestration.deadline_policy import useful_deadline_seconds
 from round_robin.orchestration.protocol import mandatory_tail_seconds
 from round_robin.providers.base import ProviderFailure
 from round_robin.providers.simulated import SimulatedProvider
@@ -85,6 +86,9 @@ def test_worker_orders_timeout_denial_with_first_cutoff(tmp_path, monkeypatch, b
 
         recovery_call = 90 if boundary == "recovery" else 0
         anchor = horizon - reserve - recovery_call - 35
+        if boundary != "recovery":
+            # Start with a useful 70-second window before injecting the outage.
+            anchor -= useful_deadline_seconds(run.configuration, step_stage)
         delivery_time = horizon - (25 if boundary == "eligibility" else reserve + 25)
         clock.seconds = anchor
         original = _read(factory, run_id)

@@ -179,15 +179,17 @@ def test_valid_paid_audit_at_active_cutoff_during_marker_publication(rig, monkey
 
     def receipt_clock():
         if received_on_wire.is_set():
-            clock[0] = base + timedelta(seconds=45)
+            clock[0] = base + timedelta(seconds=75)
         return clock[0]
 
     monkeypatch.setattr(tasks, "utcnow", receipt_clock)
     monkeypatch.setattr(importlib.import_module("round_robin.orchestration.pauses"), "utcnow", lambda: clock[0])
+    # Move authorization and all outage/receipt offsets 30 seconds earlier
+    # in active usage: the first audit has a useful 68-second wire window.
     with factory.begin() as session:
         run = session.get(Run, running)
-        run.active_started_at, run.active_seconds = base, int(conf["limits"]["active_seconds"]) - 63
-        assert run.active_seconds == 537
+        run.active_started_at, run.active_seconds = base, int(conf["limits"]["active_seconds"]) - 93
+        assert run.active_seconds == 507
 
     control = rig[0].state.settings.durability_control_directory
     original_replace, original_snapshot = os.replace, durability.marker_snapshot
@@ -244,7 +246,7 @@ def test_valid_paid_audit_at_active_cutoff_during_marker_publication(rig, monkey
                 with factory() as session:
                     hold = session.get(BudgetOperation, f"finish_{running}")
                     coordinates["finish_roles"] = list(hold.metadata_json["roles_remaining"])
-                clock[0] = base + timedelta(seconds=9)
+                clock[0] = base + timedelta(seconds=39)
                 writers.append(pool.submit(report_gate, rig))
                 coordinates["writer_entered"] = marker_publication.wait(5)
                 coordinates["markers"] = list(control.glob("failure_*.json"))
@@ -252,11 +254,11 @@ def test_valid_paid_audit_at_active_cutoff_during_marker_publication(rig, monkey
                 coordinates["while_unpublished"] = (ready[0], ready[1], ready[2].get("durability_compromised"))
                 with factory() as session:
                     run = session.get(Run, running)
-                    coordinates["uncapped_remaining"] = budget.remaining_active(run, now=base + timedelta(seconds=45))
+                    coordinates["uncapped_remaining"] = budget.remaining_active(run, now=base + timedelta(seconds=75))
                 if publication == "published":
                     release.set()
                     coordinates["writer_recorded_before_response"] = writers[0].result(timeout=5)
-                clock[0] = base + timedelta(seconds=28)
+                clock[0] = base + timedelta(seconds=58)
                 coordinates["request_timeout"] = packet.timeout_seconds
                 received_on_wire.set()
 
@@ -285,12 +287,12 @@ def test_valid_paid_audit_at_active_cutoff_during_marker_publication(rig, monkey
     assert coordinates.get("writer_entered") and received_on_wire.is_set(), coordinates
     assert parked == unparked == recorded == [True], (parked, unparked, recorded)
     assert coordinates["markers"] == [] and coordinates["while_unpublished"] == (503, True, None), coordinates
-    assert coordinates["finish_roles"] == [] and coordinates["request_timeout"] == 38, coordinates
-    assert 28 < coordinates["request_timeout"] and clock[0] == base + timedelta(seconds=45), coordinates
+    assert coordinates["finish_roles"] == [] and coordinates["request_timeout"] == 68, coordinates
+    assert 58 < coordinates["request_timeout"] and clock[0] == base + timedelta(seconds=75), coordinates
     authorized = coordinates["authorization"]
     assert authorized["attempt_status"] == authorized["step_status"] == "authorized", authorized
     assert authorized["attempt_lease"] == authorized["step_lease"] and authorized["step_lease"], authorized
-    assert (authorized["lease_expires_at"] - clock[0]).total_seconds() == 105, authorized
+    assert (authorized["lease_expires_at"] - clock[0]).total_seconds() == 75, authorized
     if publication == "published":
         assert coordinates["writer_recorded_before_response"] is True, coordinates
     else:
@@ -310,7 +312,7 @@ def test_valid_paid_audit_at_active_cutoff_during_marker_publication(rig, monkey
     report = {"worker": result, "duplicate": duplicate, "receipt": saved, "phases": phases,
               "before_release": before_release, "active": active, "remaining": remaining}
     assert (policy.metadata_json["durability_failed_at"], active, remaining) == (
-        (base + timedelta(seconds=9)).isoformat(), 546, 54,
+        (base + timedelta(seconds=39)).isoformat(), 546, 54,
     ), report
     assert coordinates["uncapped_remaining"] == 18 < 25 < remaining, report
     assert result["status"] == "persisted" and duplicate == {"status": "settled"}, report
@@ -335,7 +337,7 @@ def test_valid_paid_audit_at_active_cutoff_during_marker_publication(rig, monkey
     ("deployment_funding_locked", 24), ("deployment_funding_locked", 25),
     ("deployment_funding_locked", 26), ("owner_funding_locked", 25),
     ("funding_wait_configuration_unreadable", 26),
-    ("authorization", 25), ("authorization", 26),
+    ("authorization", 25), ("authorization", 26), ("authorization", 86),
 ])
 def test_paid_audit_receipt_uses_hard_deadline_and_preserves_next_send_reserve(rig, monkeypatch, phase, seconds_left):
     settings = rig[0].state.settings
@@ -358,7 +360,7 @@ def test_paid_audit_receipt_uses_hard_deadline_and_preserves_next_send_reserve(r
         monkeypatch.setattr(module, "utcnow", clock)
     receipt_phase = phase != "authorization"
     storage_cleared = receipt_phase and phase != "receipt"
-    start_remaining = 63 if receipt_phase else seconds_left
+    start_remaining = 93 if receipt_phase else seconds_left
     active_limit = conf["limits"]["active_seconds"]
     with factory.begin() as session:
         run = session.get(Run, running)
@@ -371,7 +373,7 @@ def test_paid_audit_receipt_uses_hard_deadline_and_preserves_next_send_reserve(r
     def return_paid_output(request):
         nonlocal current
         if receipt_phase:
-            current = base + timedelta(seconds=20)
+            current = base + timedelta(seconds=50)
             observed["response_at"] = current
             observed["timeout"] = request.timeout_seconds
             observed["authorization"] = _receipt(factory, running, step_id)
@@ -409,7 +411,20 @@ def test_paid_audit_receipt_uses_hard_deadline_and_preserves_next_send_reserve(r
             assert sends == []
             with factory() as session:
                 assert session.scalars(select(Attempt).where(Attempt.step_id == step_id)).all() == []
+        elif seconds_left == 26:
+            # A one-second audit window cannot authorize a useful first call.
+            assert outcome == {"status": "policy_blocked", "code": "finish_time_reserve"}
+            assert sends == []
+            with factory() as session:
+                assert session.scalars(select(Attempt).where(Attempt.step_id == step_id)).all() == []
+                assert session.get(Step, step_id).calls == 0
+                assert session.scalar(select(BudgetOperation).where(
+                    BudgetOperation.run_id == running, BudgetOperation.kind == "model",
+                    BudgetOperation.metadata_json["step_id"].as_string() == step_id)) is None
         else:
+            # 86 seconds leaves a useful 61-second audit window after the
+            # unchanged 25-second persistence margin.
+            assert seconds_left == 86
             assert outcome["status"] == "persisted" and len(sends) == 1
             assert _receipt(factory, running, step_id)["step_status"] == "succeeded"
         return

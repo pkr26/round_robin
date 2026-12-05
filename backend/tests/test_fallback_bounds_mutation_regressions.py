@@ -32,6 +32,8 @@ from backend.tests.test_orchestration import seed
     ("authentication", 350, False, 0),
     ("timeout", 350, False, 0),
     ("authentication", 0, True, 1),
+    ("authentication", 300, False, 0),
+    ("timeout", 300, False, 0),
 ])
 def test_worker_fallback_respects_mandatory_time_reserve(factory, failure, elapsed, expected_pending, expected_fallback_calls):
     run_id = seed(factory)
@@ -49,9 +51,22 @@ def test_worker_fallback_respects_mandatory_time_reserve(factory, failure, elaps
         assert (step.status == "pending") is expected_pending
         if expected_pending:
             assert step.provider == "anthropic"
+        if elapsed == 350:
+            # The old 35-second intake window is refused before authorization.
+            assert step.calls == 0
+            assert session.scalar(select(Attempt).where(Attempt.step_id == step_id)) is None
+            assert session.scalar(select(BudgetOperation).where(
+                BudgetOperation.run_id == run_id, BudgetOperation.kind == "model")) is None
+        else:
+            # At 300 elapsed seconds the first useful 85-second call fits,
+            # while recovery still cannot fit its full 90-second allowance.
+            assert step.calls == 1
     if expected_pending:
         execute_step(step_id, session_factory=factory, adapter_registry=registry)
-    assert first.calls == 1 and second.calls == expected_fallback_calls
+    if elapsed == 350:
+        assert first.calls == 0 and second.calls == expected_fallback_calls
+    else:
+        assert first.calls == 1 and second.calls == expected_fallback_calls
 
 
 @pytest.mark.parametrize("stage,required", [("intake", 305), ("synthesis", 210), ("audit", 115)])

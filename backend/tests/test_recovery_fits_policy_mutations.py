@@ -32,7 +32,7 @@ def test_zero_wait_fallback_can_use_available_time_without_adding_phantom_delay(
 @pytest.mark.parametrize("remaining,expected", [(380, False), (380.5, True)])
 def test_real_recovery_policy_applies_finish_and_capacity_reserves(monkeypatch, remaining, expected):
     run = SimpleNamespace(configuration={"limits": {}, "finish_policy": {"reserved_active_seconds": 240}})
-    step = SimpleNamespace(calls=0, infrastructure_claims=0, stage="proposal")
+    step = SimpleNamespace(calls=0, infrastructure_claims=0, stage="proposal", provider="openai")
     failure = ProviderFailure("timeout", retryable=True, retry_after=5)
     monkeypatch.setattr(policies, "remaining_active", lambda _: remaining)
     assert policies.plan_recovery(run, step, failure, capacity_delay_seconds=20).retry is expected

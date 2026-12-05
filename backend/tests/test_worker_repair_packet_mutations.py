@@ -27,6 +27,7 @@ def request(session, run_id, *, calls, error, identity="step_current"):
     step = SimpleNamespace(
         id=identity,
         stage="proposal",
+        provider="openai",
         stage_iteration=0,
         role_slot_id="proposal",
         calls=calls,

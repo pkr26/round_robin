@@ -84,10 +84,12 @@ def _synthesis_step(factory, run_id, adapters):
 
 
 @pytest.mark.parametrize(("preparation", "response_delay", "certainty"), [
-    pytest.param(149, 0, "reported", id="send-just-inside"),
+    pytest.param(149, 0, "proven_not_sent", id="send-just-inside"),
     pytest.param(150, 0, "proven_not_sent", id="no-send-at-expiry"),
     pytest.param(151, 0, "proven_not_sent", id="no-send-after-preparation"),
-    pytest.param(149, 2, "unknown", id="late-body-does-not-renew-bound"),
+    pytest.param(149, 2, "proven_not_sent", id="late-body-does-not-renew-bound"),
+    pytest.param(89, 0, "reported", id="useful-send-with-61-seconds"),
+    pytest.param(89, 62, "unknown", id="late-body-after-useful-send-does-not-renew-bound"),
 ])
 def test_final_wire_deadline_survives_adapter_preparation(factory, tmp_path, monkeypatch, preparation,
                                                          response_delay, certainty):
@@ -131,7 +133,8 @@ def test_final_wire_deadline_survives_adapter_preparation(factory, tmp_path, mon
     outcome = tasks.execute_step(step_id, session_factory=factory, adapter_registry=adapters)
     assert outcome["status"] == "persisted"
     assert endpoint.prepared_at == 1000 + preparation
-    assert clock.now == endpoint.prepared_at + response_delay
+    # Response-body time exists only after a request was actually written.
+    assert clock.now == endpoint.prepared_at + (response_delay if endpoint.sends else 0)
 
     with factory() as session:
         step = session.get(Step, step_id)
@@ -149,8 +152,9 @@ def test_final_wire_deadline_survives_adapter_preparation(factory, tmp_path, mon
             assert operation.status == "settled" and Decimal(operation.settled_usd) == 0
         else:
             (sent_at, wire_request), = endpoint.sends
-            assert sent_at == 1149
-            assert all(0 < timeout <= 1 for timeout in wire_request.extensions["timeout"].values())
+            assert sent_at == 1000 + preparation == 1089
+            assert all(0 < timeout <= 150 - preparation == 61
+                       for timeout in wire_request.extensions["timeout"].values())
             assert b"deadline_monotonic" not in wire_request.content
             if certainty == "reported":
                 assert step.status == "succeeded" and attempt.status == "succeeded"

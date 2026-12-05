@@ -53,7 +53,7 @@ def test_packet_and_provider_validation_bind_all_and_only_own_references(factory
             "proposition": "Synthetic supported claim", "kind": "fact", "evidence_status": "supported",
             "reference_ids": ["evidence_local"]}]}, {"evidence_local"})
         claim_id = committed["claims"][0]["id"]
-    step = SimpleNamespace(id="step_synthesis", stage="synthesis", stage_iteration=0,
+    step = SimpleNamespace(id="step_synthesis", stage="synthesis", provider="openai", stage_iteration=0,
         role_slot_id="synthesis", calls=0, error_code=None)
     with factory() as session:
         request = build_request(session, session.get(Run, run_id), step)

@@ -358,6 +358,18 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
                 or step is None or step.stage != finish_role
                 or not inference_settings(current.configuration, step.provider, step.stage).stream):
             raise BudgetDenied("invalid_execution_lease")
+    if model_call:
+        from .deadline_policy import request_timeout_seconds
+
+        role_steps = list(session.scalars(select(Step).where(Step.run_id == current.id, Step.stage == step.stage, Step.round == step.round, Step.role_slot_id == step.role_slot_id).execution_options(populate_existing=True))) if step else []
+        role_calls = sum(item.calls for item in role_steps)
+        if step is None or role_calls >= min(2, int(limits.get("max_calls_per_step", 2))):
+            raise BudgetDenied("step_call_limit")
+        if kind == "model":
+            # Refuse text work before creating an operation, consuming a call,
+            # or touching the finishing hold. Legacy runs share the repair.
+            request_timeout_seconds(current.configuration, step.stage, step.provider,
+                                    remaining_active(current), retry=role_calls > 0)
     operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == current.id).execution_options(populate_existing=True)))
     model_calls = model_call_count(operations)
     hold = reserve_finish(session, current)
@@ -369,10 +381,6 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
     if priced and transfer and (not model_call or kind != "model" or step is None or step.stage != finish_role):
         raise BudgetDenied("invalid_finish_role")
     if model_call:
-        role_steps = list(session.scalars(select(Step).where(Step.run_id == current.id, Step.stage == step.stage, Step.round == step.round, Step.role_slot_id == step.role_slot_id).execution_options(populate_existing=True))) if step else []
-        role_calls = sum(item.calls for item in role_steps)
-        if step is None or role_calls >= min(2, int(limits.get("max_calls_per_step", 2))):
-            raise BudgetDenied("step_call_limit")
         protected = (sum(hold.metadata_json["remaining_calls"].values()) if priced else len(roles)) - int(transfer)
         if model_calls + 1 + protected > min(24, int(limits.get("max_requests", 24))):
             raise BudgetDenied("finish_call_reserve")
@@ -383,7 +391,7 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
     if current.configuration.get("discussion_policy"):
         finish_seconds = mandatory_tail_seconds("proposal", max(finish_seconds, minimum_finish_seconds(current.configuration)))
     protected_seconds = finish_seconds * (len(roles) - int(finish_role in roles)) / 2
-    if remaining_active(current) <= protected_seconds + 25:
+    if not (model_call and kind == "model") and remaining_active(current) <= protected_seconds + 25:
         raise BudgetDenied("finish_time_reserve")
     extra = bound
     if transfer:

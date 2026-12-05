@@ -46,6 +46,12 @@ _HISTORIES = [
     pytest.param(_History("send-cutoff", 0, after_header=True), id="cutoff-between-writes"),
     pytest.param(_History("lease-expiry", 0, after_header=True), id="expiry-between-writes"),
     pytest.param(_History("send-cutoff", -1, fail_body=True), id="second-socket-write-fails"),
+] + [
+    pytest.param(_History("useful-window", offset), id=f"tls-useful-window-{position}")
+    for position, offset in (("just-before", -1), ("at", 0), ("just-after", 1))
+] + [
+    pytest.param(_History("useful-window", -1, after_header=True), id="useful-window-between-writes"),
+    pytest.param(_History("useful-window", -1, fail_body=True), id="useful-window-second-socket-write-fails"),
 ]
 
 
@@ -187,8 +193,10 @@ def test_lease_window_at_socket_write_controls_usage_certainty(factory, funded_t
             expiry = budget.aware(step.lease_expires_at)
             before = step.status, attempt.status, operation.status
         boundary = expiry
-        if history.boundary == "send-cutoff":
+        if history.boundary in {"send-cutoff", "useful-window"}:
             boundary -= timedelta(seconds=PERSISTENCE_MARGIN_SECONDS)
+        if history.boundary == "useful-window":
+            boundary -= timedelta(seconds=60)
         clock.wall = boundary + timedelta(microseconds=history.offset_us)
         clock.monotonic += 1
         dispatcher.reconcile_once(session_factory=factory)
@@ -209,6 +217,7 @@ def test_lease_window_at_socket_write_controls_usage_certainty(factory, funded_t
     assert request.stream is final
     assert (request.reasoning_effort is not None) is profiled
     assert clock.monotonic == 1_001.0 < request.deadline_monotonic
+    assert request.deadline_monotonic == 1_000.0 + request.timeout_seconds
     assert connection.connects == [("192.0.2.1", 443, request.timeout_seconds)]
     assert connection.handshakes == [("api.openai.com", request.timeout_seconds)]
     assert connection.closed
@@ -219,7 +228,9 @@ def test_lease_window_at_socket_write_controls_usage_certainty(factory, funded_t
     assert before == authorized
     assert after == (("failed", "unknown", "unknown") if clock.wall >= expiry else authorized)
 
-    may_write_body = clock.wall < original_cutoff
+    # Default stage p50=50 requires at least 60 seconds at each write. The
+    # original cutoff histories remain present and now prove no tiny send.
+    may_write_body = (original_cutoff - clock.wall).total_seconds() >= 60
     expected_writes = 2 if may_write_body else int(history.after_header)
     assert len(connection.writes) == expected_writes
     if expected_writes:
@@ -237,6 +248,7 @@ def test_lease_window_at_socket_write_controls_usage_certainty(factory, funded_t
         assert Decimal(attempt.reserved_usd) == Decimal(operation.reserved_usd) > 0
         assert "deadline_monotonic" not in attempt.request_json and "send_window_open" not in attempt.request_json
         if expected_writes == 0:
+            assert not connection.write_failed
             assert connection.reads == 0 and step.result_json is None
             assert attempt.usage_certainty == "proven_not_sent" and operation.status == "settled"
             assert Decimal(attempt.settled_usd) == Decimal(operation.settled_usd) == budget.operations_exposure([operation]) == 0

@@ -160,7 +160,7 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 14,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/side/tests/slice-6/probes/probe_half_second_paid_call.py",
       "test": "backend/tests/test_audit_meeting_behavior.py::test_worker_dispatch_5"
     },
@@ -250,7 +250,8 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 21,
-      "verification": "expected-failure",
+      "verification": "passing",
+      "resolution_scope": "The unusable-retry terminal-hold witness passes through Fix 14 shared timing eligibility. Broader terminal hold release remains mandatory at Fix 21; this disposition does not accept or skip that ordered issue.",
       "source_probe": "probes/audit/verify/worker-dispatch-2/probe_a_retained_live_hold.py",
       "test": "backend/tests/test_audit_meeting_behavior.py::test_worker_dispatch_2"
     },

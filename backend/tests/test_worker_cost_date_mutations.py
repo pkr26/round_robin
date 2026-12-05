@@ -53,6 +53,7 @@ def test_provider_cost_packet_uses_dispatch_local_date(
     stage = SimpleNamespace(
         id="request_step",
         stage="proposal",
+        provider="openai",
         stage_iteration=0,
         role_slot_id="proposal",
         calls=0,

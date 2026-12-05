@@ -21,4 +21,10 @@ def test_audit_retry_is_available_above_25_seconds(factory, monkeypatch):
         monkeypatch.setattr("round_robin.orchestration.policies.remaining_active", lambda run: 25)
         assert retryable_steps(session, run) == []
         monkeypatch.setattr("round_robin.orchestration.policies.remaining_active", lambda run: 26)
+        assert retryable_steps(session, run) == []
+        # The 25-second persistence margin must leave the full 90-second
+        # retry bound, with the existing strict recovery boundary retained.
+        monkeypatch.setattr("round_robin.orchestration.policies.remaining_active", lambda run: 115)
+        assert retryable_steps(session, run) == []
+        monkeypatch.setattr("round_robin.orchestration.policies.remaining_active", lambda run: 115.001)
         assert retryable_steps(session, run) == [step]

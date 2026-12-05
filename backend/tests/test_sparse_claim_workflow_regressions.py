@@ -44,7 +44,7 @@ def test_saved_sparse_assumption_survives_read_followup_and_worker_packet(parent
         from types import SimpleNamespace
 
         from round_robin.worker.tasks import build_request
-        request = build_request(session, session.get(Run, child_id), SimpleNamespace(id="step_test", stage="proposal", role_slot_id="proposal_test", calls=0, error_code=None))
+        request = build_request(session, session.get(Run, child_id), SimpleNamespace(id="step_test", stage="proposal", provider="openai", role_slot_id="proposal_test", calls=0, error_code=None))
         assert request.claims[0]["id"] == copied["id"]
 
 
@@ -64,7 +64,7 @@ def test_saved_sparse_imported_claim_builds_json_provider_packet(parent):
         row.content, row.sha256, row.step_id = content, canonical_hash(content), None
         original_hash = row.sha256
     with app.state.session_factory() as session:
-        request = build_request(session, session.get(Run, run["id"]), SimpleNamespace(id="step_test", stage="proposal", role_slot_id="proposal_test", calls=0, error_code=None))
+        request = build_request(session, session.get(Run, run["id"]), SimpleNamespace(id="step_test", stage="proposal", provider="openai", role_slot_id="proposal_test", calls=0, error_code=None))
         packet = request.packet()
         assert request.claims[0] == {**content, "sha256": original_hash}
         assert content["id"] in json.dumps(packet)

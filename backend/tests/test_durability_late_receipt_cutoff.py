@@ -36,7 +36,7 @@ def test_paid_audit_receipt_orders_with_outage_publication(rig, monkeypatch, pub
         run = session.get(Run, running)
         limit = run.configuration["limits"]["active_seconds"]
         run.active_started_at = clock.zero
-        run.active_seconds = limit - 63
+        run.active_seconds = limit - 93
     for module in (budget, durability, pauses, tasks):
         monkeypatch.setattr(module, "utcnow", clock)
 
@@ -79,14 +79,14 @@ def test_paid_audit_receipt_orders_with_outage_publication(rig, monkeypatch, pub
         snapshot = original_snapshot(directory)
         snapshots.append(snapshot)
         if len(snapshots) == 1:
-            clock.seconds = 37
+            clock.seconds = 67
         if configuration_sample and publication == "after_config_sample":
             publish_at_cutoff()
         return snapshot
 
     def observe_contribution(session, run, event_type, payload):
         if publication == "after_receipt_commit" and event_type == "content.committed" and payload["step_id"] == step_id:
-            clock.seconds = 39
+            clock.seconds = 69
             start_writer()
             # Probe without waiting for publication while the receipt holds policy.
             assert lock_probed.wait(5)
@@ -94,8 +94,8 @@ def test_paid_audit_receipt_orders_with_outage_publication(rig, monkeypatch, pub
 
     def return_mock_response(request):
         nonlocal response_returned
-        assert request.timeout_seconds > 20
-        clock.seconds = 20
+        assert request.timeout_seconds > 50
+        clock.seconds = 50
         response_returned = True
 
     def progress_after_publication(*args, **kwargs):
@@ -121,7 +121,7 @@ def test_paid_audit_receipt_orders_with_outage_publication(rig, monkeypatch, pub
             start_writer()
             assert published.wait(5)
             assert original_snapshot(control)[0]
-            clock.seconds = 39
+            clock.seconds = 69
 
         outputs = []
         adapter, sends = offline_adapter(provider, config, return_mock_response, outputs=outputs)
