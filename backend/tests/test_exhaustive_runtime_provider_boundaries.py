@@ -135,6 +135,7 @@ def test_cost_ambiguous_cached_counts_and_malformed_prices_remain_unknown():
     adapter = HTTPProvider('anthropic', configuration('anthropic'), api_key='synthetic')
     assert adapter._cost({'input_tokens':1,'output_tokens':2,'cache_read_input_tokens':True}) is None
     assert adapter._cost({'input_tokens':1,'output_tokens':2,'cache_creation_input_tokens':3,'cache_read_input_tokens':4}) is None
+    assert adapter._cost({'input_tokens':1,'output_tokens':2,'cache_creation_input_tokens':0,'cache_read_input_tokens':4}) == Decimal("0.000030")
     adapter.pricing['input_usd_per_million'] = 'not-a-price'
     # Invalid operator pricing never becomes a guessed zero receipt.
     with pytest.raises(ProviderFailure, match='pricing_unavailable'):
@@ -252,7 +253,13 @@ def test_unconfigured_cached_input_cannot_be_reported_as_final_ordinary_price(ca
     raw['usage']['input_tokens_details']={'cached_tokens':cached}
     adapter=HTTPProvider('openai',configuration('openai'),api_key='synthetic',transport=httpx.MockTransport(lambda _:httpx.Response(200,json=raw)))
     result=adapter.generate(packet())
-    assert result.cost_usd is None and result.usage['input_tokens_details']['cached_tokens'] is cached
+    assert result.usage['input_tokens_details']['cached_tokens'] is cached
+    if type(cached) is int and cached == 1:
+        # A valid cached subset is conservatively billed at the full input
+        # rate; ambiguous counts retain the legacy fail-closed outcome.
+        assert result.cost_usd == Decimal("0.0007")
+    else:
+        assert result.cost_usd is None
 
 
 def test_strict_provider_schemas_require_nested_claim_arrays_even_for_storage_defaults():

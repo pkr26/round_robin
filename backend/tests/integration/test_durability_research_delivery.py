@@ -1,4 +1,5 @@
 """Known-unsent research has a durable intent while its publisher holds the row."""
+from decimal import Decimal
 
 from datetime import timedelta
 
@@ -110,4 +111,5 @@ def test_postgresql_research_deferral_preserves_locked_publisher_intent(postgres
             BudgetOperation.run_id == run_id, BudgetOperation.kind == "public_search",
         )).all()
         assert len(operations) == len(expected_queries)
-        assert all(operation.status == "unknown" for operation in operations)
+        assert all(operation.status == "settled" for operation in operations)
+        assert all(Decimal(operation.settled_usd) == Decimal(operation.reserved_usd) == Decimal("0.01") for operation in operations)

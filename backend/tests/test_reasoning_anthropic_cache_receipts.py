@@ -30,7 +30,7 @@ def _cache_usage(*, short=0, long=0, flat=0):
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
-@pytest.mark.parametrize("receipt", ["contradictory", "positive", "zero", "empty", "null", "shape", "count"])
+@pytest.mark.parametrize("receipt", ["contradictory", "positive", "zero", "empty", "null", "shape", "count", "read"])
 @settings(max_examples=8, deadline=None)
 @given(tokens=st.integers(1, 4_000), long_ttl=st.booleans())
 def test_anthropic_cache_ttl_breakdown_controls_receipt_settlement(stream, receipt, tokens, long_ttl):
@@ -44,6 +44,7 @@ def test_anthropic_cache_ttl_breakdown_controls_receipt_settlement(stream, recei
         "count": _cache_usage(long=str(tokens)),
         "positive": _cache_usage(short=0 if long_ttl else tokens, long=tokens if long_ttl else 0, flat=tokens),
         "contradictory": _cache_usage(short=0 if long_ttl else tokens, long=tokens if long_ttl else 0),
+        "read": {**zero, "cache_read_input_tokens": tokens},
     }[receipt]
     output = _output()
     events = _success_events("anthropic", output.model_dump_json())
@@ -67,7 +68,9 @@ def test_anthropic_cache_ttl_breakdown_controls_receipt_settlement(stream, recei
 
     assert result.output == output and result.provider_request_id == "offline_response"
     assert len(calls) == 1
-    assert result.cost_usd == (billed if receipt in {"zero", "empty", "null"} else None)
+    expected = (billed + Decimal(2 * tokens) / 1_000_000 if receipt == "read"
+                else billed if receipt in {"zero", "empty", "null"} else None)
+    assert result.cost_usd == expected
 
 
 class _AnthropicCacheAudit(SyntheticReasoningEndpoint):

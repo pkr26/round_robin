@@ -163,7 +163,10 @@ def _snapshot(runtime, label, **observations):
         evidence = list(session.scalars(select(EvidenceRecord).where(EvidenceRecord.run_id == run.id)))
         result = {
             "summary": run.configuration["research_summary"],
-            "operations": [{"id": row.id, "kind": row.kind, "status": row.status} for row in operations],
+            "search_price": run.configuration["research"]["per_request_usd"],
+            "operations": [{"id": row.id, "kind": row.kind, "status": row.status,
+                            "reserved_usd": row.reserved_usd, "settled_usd": row.settled_usd}
+                           for row in operations],
             "events": [{"type": row.event_type, "payload": row.payload} for row in events],
             "evidence": [row.content for row in evidence],
             **observations,
@@ -188,7 +191,9 @@ def _assert_searches(snapshot, search, count):
     searches = [row for row in operations if row["kind"] == "public_search"]
     holds = [row for row in operations if row["kind"] == "finish_hold"]
     assert {row["id"] for row in searches} == set(search.operation_ids)
-    assert len(searches) == count and all(row["status"] == "unknown" for row in searches)
+    assert len(searches) == count and all(row["status"] == "settled" for row in searches)
+    assert all(Decimal(row["settled_usd"]) == Decimal(row["reserved_usd"]) == Decimal(snapshot["search_price"])
+               for row in searches)
     assert len(holds) == bool(count) and all(row["status"] == "held" for row in holds)
     assert len(operations) == count + bool(count)
     authorized = [row for row in snapshot["events"] if row["type"] == "research.query_authorized"]

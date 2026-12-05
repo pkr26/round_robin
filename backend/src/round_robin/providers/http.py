@@ -46,6 +46,104 @@ STAGE_INSTRUCTIONS = {
 KEY_NAMES = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY"}
 
 
+def _has_billing_or_output(value) -> bool:
+    if isinstance(value, dict):
+        fields = {"usage", "usageMetadata", "input_tokens", "output_tokens", "total_tokens",
+                  "promptTokenCount", "totalTokenCount", "candidatesTokenCount", "thoughtsTokenCount",
+                  "cache_creation_input_tokens", "cache_read_input_tokens", "cachedContentTokenCount",
+                  "output", "choices", "candidates", "content"}
+        return bool(fields.intersection(value)) or any(_has_billing_or_output(item) for item in value.values())
+    return isinstance(value, list) and any(_has_billing_or_output(item) for item in value)
+
+
+def _unique_error_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Ambiguous provider error object")
+        result[key] = value
+    return result
+
+
+def _well_formed_unbilled_error(provider, response, deadline) -> bool:
+    """Recognize complete rejection evidence without retaining its message."""
+    if not 400 <= response.status_code < 600:
+        return False
+    if response.headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
+        return False
+    media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media_type and media_type != "application/json" and not media_type.endswith("+json"):
+        return False
+    try:
+        body = bytearray()
+        for chunk in bounded_response_chunks(response, deadline):
+            if len(body) + len(chunk) > 64 * 1024:
+                return False
+            body.extend(chunk)
+        if time.monotonic() > deadline:
+            return False
+        raw = json.loads(body, object_pairs_hook=_unique_error_object)
+        json.dumps(raw, allow_nan=False)
+        if not isinstance(raw, dict) or _has_billing_or_output(raw):
+            return False
+        error = raw.get("error")
+        if not isinstance(error, dict):
+            return False
+        message = error.get("message")
+        if not isinstance(message, str) or not message.strip():
+            return False
+        if provider == "google":
+            details = error.get("details", [])
+            return (set(raw) == {"error"}
+                    and set(error) <= {"code", "message", "status", "details"}
+                    and type(error.get("code")) is int and error["code"] == response.status_code
+                    and isinstance(error.get("status"), str)
+                    and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", error["status"]) is not None
+                    and isinstance(details, list)
+                    and all(isinstance(item, dict) and isinstance(item.get("@type"), str)
+                            and bool(item["@type"]) for item in details))
+        kind = error.get("type")
+        if not isinstance(kind, str) or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", kind) is None:
+            return False
+        if provider == "anthropic":
+            identity = raw.get("request_id")
+            return (set(raw) <= {"type", "error", "request_id"} and raw.get("type") == "error"
+                    and set(error) == {"type", "message"}
+                    and ("request_id" not in raw or isinstance(identity, str)
+                         and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", identity) is not None))
+        return (provider == "openai" and set(raw) == {"error"}
+                and set(error) <= {"type", "message", "param", "code"}
+                and all(error.get(field) is None or isinstance(error[field], str)
+                        for field in ("param", "code")))
+    except (ProviderFailure, httpx.HTTPError, OSError, ValueError, TypeError, RecursionError):
+        # The HTTP status still determines retry/error handling. An incomplete
+        # or ambiguous body supplies no evidence for releasing its liability.
+        return False
+
+
+def _openai_cache_reads_only(usage, inputs) -> bool:
+    details = usage.get("input_tokens_details", {})
+    if not isinstance(details, dict) or not valid_token_count(inputs):
+        return False
+    if (set(details) - {"cached_tokens", "cache_write_tokens", "cache_write_tokens_details"}
+            or "cache_write_tokens" in usage or "cache_write_tokens_details" in usage):
+        return False
+    cached = details.get("cached_tokens", 0)
+    if not valid_token_count(cached) or cached > inputs:
+        return False
+    if "cache_write_tokens" not in details:
+        return "cache_write_tokens_details" not in details
+    writes = details["cache_write_tokens"]
+    if not valid_token_count(writes) or writes != 0:
+        return False
+    if "cache_write_tokens_details" not in details:
+        return True
+    breakdown = details["cache_write_tokens_details"]
+    return (isinstance(breakdown, dict)
+            and set(breakdown) == {"ttl_30m_tokens", "ttl_12h_tokens"}
+            and all(valid_token_count(count) and count == 0 for count in breakdown.values()))
+
+
 def _decimal(value: object) -> Decimal:
     try:
         result = Decimal(str(value))
@@ -336,6 +434,8 @@ class HTTPProvider:
                     if candidate_identity and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", candidate_identity):
                         request_identity = candidate_identity
                     if response.status_code >= 300:
+                        if _well_formed_unbilled_error(self.provider, response, deadline):
+                            reported_cost = Decimal("0")
                         self._http_failure(response)
                     if response.headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
                         raise ProviderFailure("unsupported_response_encoding")
@@ -513,21 +613,17 @@ class HTTPProvider:
                 outputs = self._google_output_tokens(usage, google_inference=google_inference)
             else:
                 inputs, outputs = usage.get("input_tokens"), usage.get("output_tokens")
-                if self.provider == "anthropic" and type(inputs) is int:
-                    cache_creation = usage.get("cache_creation_input_tokens", 0)
-                    cache_read = usage.get("cache_read_input_tokens", 0)
-                    if not all(valid_token_count(value) for value in (cache_creation, cache_read)):
+                if self.provider == "anthropic":
+                    if not valid_token_count(inputs) or not anthropic_usage_allows_standard_rates(usage):
                         return None
-                    # Cache writes/reads have distinct model/TTL prices. This
-                    # configuration declares only ordinary input/output rates;
-                    # billing an unexpected cache product at the input rate
-                    # would falsely settle (and may undercount) actual usage.
-                    if cache_creation or cache_read:
-                        return None
+                    # Anthropic's ordinary input excludes cache reads. Charge
+                    # both once at the frozen input rate; unpriced writes stay
+                    # unknown, including their separate TTL breakdown.
+                    inputs += usage.get("cache_read_input_tokens", 0)
                 if self.provider == "openai":
-                    details = usage.get("input_tokens_details", {})
-                    cached = details.get("cached_tokens", 0) if isinstance(details, dict) else None
-                    if type(cached) is not int or cached != 0:
+                    # OpenAI's input total already includes cached reads.
+                    # Separately priced writes cannot use this upper bound.
+                    if not _openai_cache_reads_only(usage, inputs):
                         return None
             if not valid_token_count(inputs) or not valid_token_count(outputs):
                 return None

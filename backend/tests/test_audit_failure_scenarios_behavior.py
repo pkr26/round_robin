@@ -128,7 +128,7 @@ def test_tests_slice_4_6():
     assert (recommendation and recommendation["option_id"] == "option_b") or alternate in rejected["next_action"]
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="tests-slice-5-3")
+@pytest.mark.audit_case("tests-slice-5-3")
 def test_tests_slice_5_3(research_run):
     class LocalPage:
         def get(self, target, **kwargs):

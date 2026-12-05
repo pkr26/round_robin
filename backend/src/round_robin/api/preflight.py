@@ -276,6 +276,12 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
             fail("finish_time_reserve", time_error)
         if row.payload["mode"] == "live" and any(policy.spending_locked for policy in policies):
             fail("spending_locked", "Operator or owner spending policy was locked after preflight")
+        if row.payload["mode"] == "live":
+            from round_robin.orchestration.budget import BudgetDenied, check_start_liability
+            try:
+                check_start_liability(session)
+            except BudgetDenied as error:
+                fail(str(error), "Unresolved deployment liability must be reviewed before a new live Start", 409)
         replace_active_parent(session, draft, owner, row.payload.get("parent_replacement"), body.replace_parent_run_version)
         from round_robin.orchestration.admission import ensure_queue_capacity
         from round_robin.orchestration.budget import BudgetDenied

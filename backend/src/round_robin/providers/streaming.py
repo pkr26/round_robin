@@ -22,13 +22,15 @@ def valid_token_count(value: object) -> bool:
 
 
 def anthropic_usage_allows_standard_rates(usage: dict) -> bool:
-    flat = (usage.get("cache_creation_input_tokens", 0), usage.get("cache_read_input_tokens", 0))
-    if not all(valid_token_count(count) and count == 0 for count in flat):
+    created = usage.get("cache_creation_input_tokens", 0)
+    read = usage.get("cache_read_input_tokens", 0)
+    if not valid_token_count(created) or created != 0 or not valid_token_count(read):
         return False
     breakdown = usage.get("cache_creation")
     # The flat cache-write count represents the sum of the two TTL counts.
-    # Ordinary rates can only price this receipt when each reported count is zero.
+    # Reads can use the input upper bound; every unpriced write must be zero.
     return breakdown is None or (isinstance(breakdown, dict)
+                                 and set(breakdown) <= {"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"}
                                  and all(valid_token_count(count) and count == 0 for count in breakdown.values()))
 
 

@@ -170,7 +170,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 15,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/budget-admission-1/probes/p1_ratchet_live_path.py",
       "test": "backend/tests/test_audit_provider_behavior.py::test_budget_admission_1"
     },
@@ -693,9 +693,10 @@
       "severity": "high",
       "class": "c (research)",
       "fix_order": null,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/side/tests/slice-5/probes/probe_search_exposure_ratchet.py",
-      "test": "backend/tests/test_audit_failure_scenarios_behavior.py::test_tests_slice_5_3"
+      "test": "backend/tests/test_audit_failure_scenarios_behavior.py::test_tests_slice_5_3",
+      "resolution_scope": "Shared successful fixed-price search and period-attribution witness only. Public research remains disabled; its other enablement gates remain mandatory."
     },
     {
       "id": "visual-core-4",
@@ -873,9 +874,10 @@
       "severity": "medium",
       "class": "a-process",
       "fix_order": null,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/batch-budget-admission-9/probe_multiday_liveness.py",
-      "test": "backend/tests/test_audit_final_runtime_behavior.py::test_budget_admission_9"
+      "test": "backend/tests/test_audit_final_runtime_behavior.py::test_budget_admission_9",
+      "resolution_scope": "Shared 14-day funded API/worker liveness witness only. Broader test-quality, default-money-path and tombstone simulation requirements remain mandatory."
     },
     {
       "id": "calculation-readiness-1",

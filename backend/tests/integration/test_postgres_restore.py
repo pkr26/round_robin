@@ -30,6 +30,7 @@ def test_actual_postgresql_restore_remains_quarantined_and_reapplies_postbackup_
     identifier = uuid4().hex[:20]
     names = [f"rr_source_{identifier}_test", f"rr_{identifier}_restore_test"]
     administrator = create_engine(url, isolation_level="AUTOCOMMIT", hide_parameters=True)
+    current = utcnow()
     created = []
     source_application = None
     target_engine = None
@@ -64,7 +65,11 @@ def test_actual_postgresql_restore_remains_quarantined_and_reapplies_postbackup_
             assert session.get(Command, ("owner_local", start["command_id"])).gone is True
             operation = session.get(BudgetOperation, "pg_restore_unknown")
             assert operation.status == "unknown"
-            assert str(operations_exposure([operation], period="daily")) == "0.60"
+            assert operation.settled_usd is None
+            assert str(operations_exposure([operation])) == "0.60"
+            for period in ("daily", "monthly"):
+                assert str(operations_exposure([operation], now=operation.authorized_at, period=period)) == "0.60"
+                assert operations_exposure([operation], now=current, period=period) == 0
             policy = session.scalar(select(PolicyBucket).where(PolicyBucket.key == "deployment"))
             assert policy.spending_locked
             assert policy.metadata_json["restore_quarantine"]

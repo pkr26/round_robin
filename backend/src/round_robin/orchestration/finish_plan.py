@@ -203,7 +203,7 @@ def configure_finish_reserve(configuration: dict) -> dict:
 def finish_funding_available(session, owner_id, configuration, policies) -> bool:
     """Check current aggregate headroom while the caller holds policy locks."""
     from sqlalchemy import select
-    from round_robin.database.models import BudgetOperation
+    from round_robin.database.models import BudgetOperation, utcnow
     from .budget import BudgetDenied, amount, operations_exposure
 
     with localcontext(Context(prec=128)):
@@ -211,6 +211,7 @@ def finish_funding_available(session, owner_id, configuration, policies) -> bool
         if not plan["feasible"]:
             return False
         maximum = Decimal(plan["maximum_usd"])
+        now = utcnow()
         operations = list(session.scalars(select(BudgetOperation).execution_options(populate_existing=True)))
         owner_operations = [operation for operation in operations if operation.owner_id == owner_id]
         limits = configuration["limits"]
@@ -222,7 +223,7 @@ def finish_funding_available(session, owner_id, configuration, policies) -> bool
                     configured = policy.metadata_json.get(f"{period}_usd", policy.limit_usd if period == "daily" else "0")
                     key = f"{prefix}_{period}_usd"
                     frozen = limits.get(key, configuration.get("aggregate_funding", {}).get(key, default))
-                    if operations_exposure(exposure, period=period) + maximum > min(amount(configured), amount(frozen)):
+                    if operations_exposure(exposure, period=period, now=now) + maximum > min(amount(configured), amount(frozen)):
                         return False
         except (BudgetDenied, DecimalException, ValueError, TypeError, AttributeError):
             return False

@@ -1,5 +1,6 @@
 """Offline research deliveries preserve unsent intent across durability pauses."""
 
+from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Event as ThreadEvent
@@ -156,7 +157,8 @@ def test_query_cutoff_orders_each_research_authorization(
                     operation = session.scalars(select(BudgetOperation).where(
                         BudgetOperation.run_id == run.id, BudgetOperation.kind == "public_search",
                     )).one()
-                    assert operation.status == "unknown"
+                    assert operation.status == "settled"
+                    assert Decimal(operation.settled_usd) == Decimal(operation.reserved_usd) == Decimal("0.01")
         finally:
             release.set()
         assert len(writers) == 1 and writers[0].result(timeout=5)

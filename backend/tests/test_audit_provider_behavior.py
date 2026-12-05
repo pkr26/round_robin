@@ -340,7 +340,7 @@ def test_prior_audit_recheck_b_3(funded_factory):
         )
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="budget-admission-1")
+@pytest.mark.audit_case("budget-admission-1")
 def test_budget_admission_1(factory, monkeypatch):
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda run: None)
     config = {**run_configuration(Settings(), "simulated"), "mode": "live", "funded": True}

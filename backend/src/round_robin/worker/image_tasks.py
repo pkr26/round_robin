@@ -127,9 +127,9 @@ def _proxy(design):
         configuration={**config, "limits": {"per_run_usd": str(min(amount(design.maximum_usd), amount(config["maximum_usd"]))), "owner_daily_usd": config["owner_daily_usd"], "owner_monthly_usd": config["owner_monthly_usd"], "deployment_daily_usd": config["deployment_daily_usd"], "deployment_monthly_usd": config["deployment_monthly_usd"]}})
 
 
-def _image_policy_checks(session, proxy, extra):
+def _image_policy_checks(session, proxy, extra, **kwargs):
     try:
-        _policy_checks(session, proxy, extra)
+        _policy_checks(session, proxy, extra, **kwargs)
     except BudgetDenied as error:
         if str(error) == "durability_compromised":
             # The shared check also closes for writer contention. Recheck
@@ -174,21 +174,25 @@ def _reserve_operation(session, design, operation, state, *, request_seconds=0):
         raise VisualLimit("Frozen operation price differs from configured conservative pricing")
     if session.get(BudgetOperation, operation.id):
         raise VisualLimit("An immutable visual authorization cannot be sent again")
+    authorized_at = utcnow()
     proxy = _proxy(design)
     tag = payload.get("review_pool_tag") or (payload.get("target_version_id") if kind == "vision" else payload["step_id"])
     pool_id = f"visualfinish_{design.id}"
     pool = _checked_finish_pool(session, design)
     if pool is None:
-        pool = BudgetOperation(id=pool_id, run_id=design.id, owner_id=design.owner_id, kind="visual_finish_hold", status="held", reserved_usd="0", settled_usd=None, authorized_at=utcnow(), metadata_json={"target_tag": None, "roles_remaining": []})
+        pool = BudgetOperation(id=pool_id, run_id=design.id, owner_id=design.owner_id, kind="visual_finish_hold", status="held", reserved_usd="0", settled_usd=None, authorized_at=authorized_at, metadata_json={"target_tag": None, "roles_remaining": []})
         session.add(pool)
         session.flush()
     if pool.metadata_json.get("target_tag") != tag:
         if pool.metadata_json.get("roles_remaining"):
             raise VisualLimit("Finish the current candidate's required reviews before another image")
         required = sum((amount(config["vision_prices"][critic]) for critic in config["critic_providers"]), Decimal("0"))
-        _image_policy_checks(session, proxy, required)
+        _image_policy_checks(session, proxy, required, now=authorized_at)
         pool.reserved_usd = str(required)
         pool.status = "held"
+        # The validated empty pool holds no prior liability. Its refill is a
+        # new allocation; paid operation rows retain their original dates.
+        pool.authorized_at = authorized_at
         pool.metadata_json = {"target_tag": tag, "roles_remaining": list(config["critic_providers"]), "pool_version": pool.metadata_json.get("pool_version", 0) + 1}
     roles = list(pool.metadata_json["roles_remaining"])
     transfer = kind == "vision" and provider in roles
@@ -197,13 +201,14 @@ def _reserve_operation(session, design, operation, state, *, request_seconds=0):
     remaining_hold = amount(pool.reserved_usd) - bound if transfer else amount(pool.reserved_usd)
     if remaining_hold < 0:
         raise VisualLimit("The required review pool is underfunded")
-    _image_policy_checks(session, proxy, Decimal("0") if transfer else bound)
+    _image_policy_checks(session, proxy, bound, now=authorized_at,
+                         hold_debit=(pool, bound) if transfer else None)
     state.authorize(operation.id, payload["step_id"], kind, str(bound), now=utcnow().timestamp(), expected_fence=design.execution_fence, epoch=design.deployment_epoch,
         review_money=str(remaining_hold), review_calls=len(next_roles), review_seconds=95 * len(next_roles), request_seconds=request_seconds)
     if transfer:
         pool.reserved_usd = str(remaining_hold)
         pool.metadata_json = {**pool.metadata_json, "roles_remaining": next_roles}
-    ledger = BudgetOperation(id=operation.id, run_id=design.id, owner_id=design.owner_id, kind=f"visual_{kind}", status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=utcnow(), metadata_json={"model_call": True, "step_id": payload["step_id"], "provider": provider, "session_id": design.id, "epoch": design.deployment_epoch, "fence": design.execution_fence, "executor_capacity": {"completed": False}})
+    ledger = BudgetOperation(id=operation.id, run_id=design.id, owner_id=design.owner_id, kind=f"visual_{kind}", status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=authorized_at, metadata_json={"model_call": True, "step_id": payload["step_id"], "provider": provider, "session_id": design.id, "epoch": design.deployment_epoch, "fence": design.execution_fence, "executor_capacity": {"completed": False}})
     session.add(ledger)
     return ImageAuthorization(operation.id, design.owner_id, design.id, str(bound), design.execution_fence, design.deployment_epoch, payload["step_id"])
 

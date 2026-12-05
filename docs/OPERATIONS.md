@@ -152,13 +152,21 @@ Saving a follow-up draft does not stop its parent. To replace an active parent, 
 
 ### Public research
 
-Research remains disabled unless the text configuration's `research` block explicitly enables it with `pricing_version`, a conservative `per_request_usd` and an approved public region. Inject `BRAVE_SEARCH_API_KEY` only on the server/worker. The user approves public terms before Start. Private question text, quote contents and the private location field are not search fallbacks.
+Keep public research disabled during this audit. Its retained implementation requires an explicit `research` configuration with `pricing_version`, a conservative `per_request_usd` and an approved public region; enabling it still requires the registered research gates. Inject `BRAVE_SEARCH_API_KEY` only on the server/worker. The user approves public terms before Start. Private question text, quote contents and the private location field are not search fallbacks.
 
 The service constructs allowlisted templates from approved term IDs, allows at most six queries and eight page attempts, validates every public destination/redirect and stores bounded passages. Search transport credentials go only to the configured search endpoint. Retrieved text remains unverified until its support is assessed; a successful fetch does not establish freshness or factual correctness.
 
 ## Usage uncertainty and user deletion
 
-`usage-inspect` separates held/reserved, unknown and settled operations. An unknown request is not refunded by cancellation, worker expiry, a new run, calendar rollover or a conservative operator booking. Without a frozen supported cache tariff, nonzero Anthropic cache creation/read input or OpenAI cached input remains unknown rather than being settled at the ordinary input rate. Raw usage is retained for reconciliation.
+`usage-inspect` separates held/reserved, unknown and settled operations. Every non-released operation belongs to its original UTC authorization day and month, whether settled or unresolved. Daily/monthly caps count it in those periods; lifetime and per-run exposure retain it across rollover. Cancellation, worker expiry, a new run and a conservative operator booking do not settle an unknown request.
+
+A deployment-wide $5 open-liability gate counts committed reserved and unknown external operations across all owners and periods, excluding finishing holds. At $5 or above it refuses a new live Start under the deployment/owner policy locks, before creating a run, consuming its preflight, replacing an active parent or scheduling outbox work. The gate does not interrupt already-started work, Retry, resume or paid-receipt settlement. Existing per-run and period caps still apply.
+
+Finishing transfers are checked as their prospective ledger state. A new call adds its bound in its own authorization period; a consumed hold allocation gives credit only in the hold's period. A priced transfer also releases its unused allocation. One timestamp binds each policy check and its stored authorization row. Earlier-period holds cannot finance uncounted calls in a later period. See the [ledger attribution ADR](LEDGER_PERIOD_ATTRIBUTION_ADR.md).
+
+Validated OpenAI cached reads are included once in the reported input count; Anthropic cache-read counts are added to its cache-miss input count. Both are booked at the frozen ordinary input rate as a conservative accounting upper bound. This is not a provider invoice, measured price or claimed cache discount. Positive cache writes, unsupported TTL products and contradictory or malformed cache metadata remain unknown. Raw usage is retained for reconciliation.
+
+A complete, bounded recognized provider HTTP error envelope without usage or successful output can settle at zero. The request still consumed its actual call, and its retry/circuit handling remains visible. Malformed, truncated, timed-out, mixed-output or usage-bearing error responses retain uncertainty. A successful public search settles once at its original authorized fixed fee, including when a later content fence rejects its results. Missing outcomes after a lost search worker remain unknown.
 
 While a receipt remains nonfinal, exposure retains the greater of its reserved bound and the highest observed amount. A later lower unknown receipt cannot release that exposure. Only a valid final settlement or definitive proof that the request was not sent can lower it. An expired lease can free a concurrency slot while its uncertain monetary liability stays counted.
 
@@ -308,6 +316,8 @@ Authlib handles authorization code, PKCE, state and nonce verification. Login st
 Verify two real staging identities across routes, streams, source downloads and exports, session expiry/logout/CSRF, private storage, quotas, proxy behavior, deletion and timed restore. Automated local identity tests are supporting implementation evidence; they do not establish a hosted staging pass.
 
 ## Optional raster and native outputs
+
+Keep visual features off during this audit. The retained implementation details below do not establish the required re-enablement gates.
 
 `ROUND_ROBIN_VISUAL_ENABLED=1` opens the optional visual workspace. Live generation/editing/vision additionally requires `ROUND_ROBIN_PAID_ACCESS=1` and a validated `ROUND_ROBIN_IMAGE_CONFIG_FILE`. Inspect [ImageProviderConfiguration](../backend/src/round_robin/providers/images.py) for the authoritative schema. It binds actual generator/critic models, capabilities, conservative whole-request image/vision bounds, reasoning exposure, expiry and owner/deployment caps. Two distinct actual critics outside the generator are required for complete generated-image review. Keys remain server-side.
 

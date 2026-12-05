@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 from round_robin.database import services
-from round_robin.database.models import Attempt, BudgetOperation, Step
+from round_robin.database.models import Attempt, BudgetOperation, Step, utcnow
 from round_robin.operations import recovery
 from round_robin.operations.recovery import OperationError, reconcile
 from round_robin.orchestration.budget import operations_exposure
@@ -36,13 +36,20 @@ def _receipt(tmp_path, **changes):
     return path
 
 
-def _assert_unresolved(app):
+def _assert_unresolved(app, *, now=None, current_period=False):
+    now = now or utcnow()
     with app.state.session_factory() as session:
         operation = session.get(BudgetOperation, "operation_unknown")
         assert operation.status == "unknown"
         assert operation.settled_usd is None
         assert "provider_receipt_sha256" not in operation.metadata_json
-        assert operations_exposure([operation], period="daily") >= Decimal("0.40")
+        assert operations_exposure([operation]) >= Decimal("0.40")
+        for period in ("daily", "monthly"):
+            assert operations_exposure([operation], now=operation.authorized_at, period=period) >= Decimal("0.40")
+            if current_period:
+                assert operations_exposure([operation], now=now, period=period) >= Decimal("0.40")
+            else:
+                assert operations_exposure([operation], now=now, period=period) == 0
 
 
 @pytest.mark.parametrize("changes", [
@@ -115,7 +122,51 @@ def test_small_operator_booking_preserves_reserved_exposure(prepared):
         operation = session.get(BudgetOperation, "operation_unknown")
         assert Decimal(operation.metadata_json["conservative_booking_usd"]) >= Decimal("0.40")
         assert operation.metadata_json["operator_booking"] is True
-        assert operations_exposure([operation], period="daily") >= Decimal("0.40")
+    _assert_unresolved(app)
+
+
+def test_current_period_receipt_rejections_preserve_uncertain_exposure(prepared, tmp_path):
+    app, *_ = prepared
+    now = utcnow()
+    with app.state.session_factory.begin() as session:
+        session.get(BudgetOperation, "operation_unknown").authorized_at = now
+    _set_identity(app)
+    for changes in (
+        {"operation_id": "operation_foreign"},
+        {"final": False},
+        {"final": 1},
+        {"provider_request_id": "other-request"},
+        {"provider": "other-provider"},
+        {"usage_evidence": None},
+    ):
+        with pytest.raises(OperationError):
+            reconcile(app.state.session_factory, "operation_unknown", provider_receipt=_receipt(tmp_path, **changes))
+        _assert_unresolved(app, now=now, current_period=True)
+    for missing in ("provider", "request"):
+        _set_identity(app, **{missing: None})
+        receipt_field = "provider" if missing == "provider" else "provider_request_id"
+        with pytest.raises(OperationError):
+            reconcile(app.state.session_factory, "operation_unknown", provider_receipt=_receipt(tmp_path, **{receipt_field: None}))
+        _assert_unresolved(app, now=now, current_period=True)
+    _set_identity(app, kind="model")
+    with pytest.raises(OperationError):
+        reconcile(app.state.session_factory, "operation_unknown", provider_receipt=_receipt(tmp_path))
+    _assert_unresolved(app, now=now, current_period=True)
+
+
+def test_current_period_small_operator_booking_preserves_reserved_exposure(prepared):
+    app, *_ = prepared
+    now = utcnow()
+    with app.state.session_factory.begin() as session:
+        session.get(BudgetOperation, "operation_unknown").authorized_at = now
+    result = reconcile(app.state.session_factory, "operation_unknown", conservative_usd="0.01")
+    assert result["status"] == "unknown"
+    assert result["uncertainty_released"] is False
+    with app.state.session_factory() as session:
+        operation = session.get(BudgetOperation, "operation_unknown")
+        assert Decimal(operation.metadata_json["conservative_booking_usd"]) >= Decimal("0.40")
+        assert operation.metadata_json["operator_booking"] is True
+    _assert_unresolved(app, now=now, current_period=True)
 
 
 def test_booking_observes_settlement_committed_before_lock(prepared, monkeypatch):

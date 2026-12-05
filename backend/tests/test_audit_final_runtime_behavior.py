@@ -102,7 +102,7 @@ def test_tests_slice_6_4(factory):
     assert phrase in json.dumps(split) or split["dissent"] != uniform["dissent"]
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="budget-admission-9")
+@pytest.mark.audit_case("budget-admission-9")
 def test_budget_admission_9(tmp_path, monkeypatch):
     app, configuration = live_app(tmp_path, monkeypatch, aggregate="1")
     sessions = app.state.session_factory

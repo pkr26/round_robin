@@ -406,11 +406,12 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
             queries += 1
             objective["queried"] = True
             hits = adapter.search(query["query"], timeout=min(5, max(.05, deadline - time.monotonic())))
-            # Search does not return a final provider billing receipt. Retain the
-            # conservative authorization until genuine settlement is available.
+            # A completed query has the fixed price that was authorized, even
+            # if eligibility or mutable policy changes before content delivery.
             with session_factory() as session, session.begin():
                 run = lock_work_run(session, run_id)
-                reconcile_operation(session, operation_id, None, "unknown")
+                operation = session.get(BudgetOperation, operation_id)
+                reconcile_operation(session, operation_id, operation.reserved_usd, "reported")
                 if not eligible(session, run):
                     return False
             for hit in hits:

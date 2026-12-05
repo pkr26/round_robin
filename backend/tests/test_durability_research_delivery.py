@@ -1,5 +1,6 @@
 """Known-unsent research deliveries survive publication and durability pauses."""
 
+from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -74,7 +75,8 @@ def _recover_original_delivery(sessions, run_id, original_id, search):
         reservations = session.scalars(select(BudgetOperation).where(
             BudgetOperation.run_id == run_id, BudgetOperation.kind == "public_search",
         )).all()
-        assert len(reservations) == len(queries) and all(row.status == "unknown" for row in reservations)
+        assert len(reservations) == len(queries) and all(row.status == "settled" for row in reservations)
+        assert all(Decimal(row.settled_usd) == Decimal(row.reserved_usd) == Decimal("0.01") for row in reservations)
 
 
 def test_research_deferral_survives_inflight_delivery_commit(researching, tmp_path, monkeypatch):
@@ -167,7 +169,8 @@ def test_research_deferral_survives_inflight_delivery_commit(researching, tmp_pa
     with sessions() as session:
         assert session.get(Run, run_id).configuration["research_state"] == "done"
         reservations = session.scalars(select(BudgetOperation).where(BudgetOperation.kind == "public_search")).all()
-        assert len(reservations) == len(queries) and all(row.status == "unknown" for row in reservations)
+        assert len(reservations) == len(queries) and all(row.status == "settled" for row in reservations)
+        assert all(Decimal(row.settled_usd) == Decimal(row.reserved_usd) == Decimal("0.01") for row in reservations)
 
 
 def test_published_research_survives_deferral_commit_rollback(researching, tmp_path, monkeypatch):
@@ -360,7 +363,8 @@ def test_published_research_recovers_after_committed_lease_and_deferral_rollback
         assert_original(session, "done", 2)
         assert session.get(Run, run_id).configuration["research_state"] == "done"
         operations = session.scalars(search_ledger).all()
-        assert len(operations) == len(expected_queries) and all(row.status == "unknown" for row in operations)
+        assert len(operations) == len(expected_queries) and all(row.status == "settled" for row in operations)
+        assert all(Decimal(row.settled_usd) == Decimal(row.reserved_usd) == Decimal("0.01") for row in operations)
         assert len(session.scalars(authorizations).all()) == len(expected_queries)
 
 
@@ -498,7 +502,8 @@ def test_legacy_done_research_rearms_oldest_delivery_after_reopening(researching
         operations = session.scalars(select(BudgetOperation).where(
             BudgetOperation.run_id == run_id, BudgetOperation.kind == "public_search",
         )).all()
-        assert len(operations) == len(queries) and all(row.status == "unknown" for row in operations)
+        assert len(operations) == len(queries) and all(row.status == "settled" for row in operations)
+        assert all(Decimal(row.settled_usd) == Decimal(row.reserved_usd) == Decimal("0.01") for row in operations)
 
 
 @pytest.mark.parametrize("prior_status", ["reserved", "unknown"])

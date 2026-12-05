@@ -1,8 +1,9 @@
 """Conservative operation ledger shared by every paid entry point.
 
 Transactions lock deployment policy, owner policy, run, then step. Callers commit
-authorization before external I/O. Unknown exposure is carried, including across
-UTC period rollover; a conservative accounting booking cannot settle uncertainty.
+authorization before external I/O. Every charge belongs to its UTC authorization
+period; unresolved liability remains counted for lifetime/run and Start gates.
+A conservative accounting booking cannot settle uncertainty.
 """
 
 from datetime import datetime, timezone
@@ -26,6 +27,7 @@ class DurabilityCutoffPending(BudgetDenied):
 
 
 PAUSE_REASONS = frozenset({"dispatch_paused", "durability_compromised"})
+OPEN_LIABILITY_CAP_USD = Decimal("5")
 
 
 def _exact_money(function):
@@ -98,6 +100,18 @@ def ledger_amount(value) -> Decimal:
         raise BudgetDenied("ledger_integrity_failed") from None
 
 
+def _operation_in_period(operation, now, period):
+    if period not in {"daily", "monthly"}:
+        return True
+    try:
+        authorized = aware(operation.authorized_at)
+        if period == "daily":
+            return authorized.date() == now.date()
+        return (authorized.year, authorized.month) == (now.year, now.month)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        raise BudgetDenied("ledger_integrity_failed") from None
+
+
 @_exact_money
 def operations_exposure(operations: list[BudgetOperation], *, now=None, period=None) -> Decimal:
     now = aware(now or utcnow())
@@ -106,18 +120,61 @@ def operations_exposure(operations: list[BudgetOperation], *, now=None, period=N
         if operation.status == "released":
             continue
         if operation.status == "settled":
-            authorized = aware(operation.authorized_at)
-            if period == "daily" and authorized.date() != now.date():
-                continue
-            if period == "monthly" and (authorized.year, authorized.month) != (now.year, now.month):
-                continue
-            total += ledger_amount(operation.settled_usd)
+            exposure = ledger_amount(operation.settled_usd)
         else:
             # Booking is metadata only. The uncertain operation is counted once.
             if not isinstance(operation.metadata_json, dict):
                 raise BudgetDenied("ledger_integrity_failed")
-            total += max(ledger_amount(operation.reserved_usd), ledger_amount(operation.settled_usd or "0"), ledger_amount(operation.metadata_json.get("conservative_booking_usd", "0")))
+            exposure = max(ledger_amount(operation.reserved_usd), ledger_amount(operation.settled_usd or "0"), ledger_amount(operation.metadata_json.get("conservative_booking_usd", "0")))
+        if _operation_in_period(operation, now, period):
+            total += exposure
     return total
+
+
+@_exact_money
+def check_start_liability(session: Session) -> None:
+    """Refuse only new live Starts while the caller holds deployment policy."""
+    operations = list(session.scalars(select(BudgetOperation).where(
+        BudgetOperation.status.in_(("reserved", "unknown")),
+    ).execution_options(populate_existing=True)))
+    # Finishing holds are not external-I/O debt. A hold with an external-call
+    # status is malformed rather than an excuse to hide an uncertain charge.
+    if any(operation.kind in {"finish_hold", "visual_finish_hold"} for operation in operations):
+        raise BudgetDenied("ledger_integrity_failed")
+    if operations_exposure(operations) >= OPEN_LIABILITY_CAP_USD:
+        raise BudgetDenied("deployment_open_liability_exhausted")
+
+
+def _validated_hold_debit(operations, run, hold_debit):
+    if hold_debit is None:
+        return None
+    try:
+        hold, value = hold_debit
+        debit = ledger_amount(value)
+        matches = [operation for operation in operations if operation.id == hold.id]
+        if len(matches) != 1:
+            raise ValueError
+        current = matches[0]
+        if (current.run_id != run.id or current.owner_id != run.owner_id
+                or current.kind not in {"finish_hold", "visual_finish_hold"}
+                or current.status != "held" or not isinstance(current.metadata_json, dict)
+                or ledger_amount(current.settled_usd or "0") != 0
+                or ledger_amount(current.metadata_json.get("conservative_booking_usd", "0")) != 0
+                or debit > ledger_amount(current.reserved_usd)):
+            raise ValueError
+        return current, debit
+    except (AttributeError, TypeError, ValueError):
+        raise BudgetDenied("ledger_integrity_failed") from None
+
+
+def _prospective_exposure(operations, extra, hold_debit, *, now, period=None):
+    exposure = operations_exposure(operations, now=now, period=period)
+    if hold_debit is not None:
+        hold, debit = hold_debit
+        if (any(operation.id == hold.id for operation in operations)
+                and _operation_in_period(hold, now, period)):
+            exposure -= debit
+    return exposure + extra
 
 
 @_exact_money
@@ -160,7 +217,8 @@ def validate_run_ledger(operations: list[BudgetOperation], *, simulated: bool) -
 
 
 @_exact_money
-def _policy_checks(session: Session, run: Run, extra: Decimal, *, now=None):
+def _policy_checks(session: Session, run: Run, extra: Decimal, *, now=None, hold_debit=None):
+    now = aware(now or utcnow())
     from .protocol import verify_policy
     if not verify_policy(run.configuration):
         raise BudgetDenied("discussion_policy_incompatible")
@@ -186,8 +244,9 @@ def _policy_checks(session: Session, run: Run, extra: Decimal, *, now=None):
     all_operations = list(session.scalars(select(BudgetOperation).execution_options(populate_existing=True)))
     owner_operations = [operation for operation in all_operations if operation.owner_id == run.owner_id]
     run_operations = [operation for operation in owner_operations if operation.run_id == run.id]
+    hold_debit = _validated_hold_debit(all_operations, run, hold_debit)
     limits = run.configuration.get("limits", {})
-    if operations_exposure(run_operations, now=now) + extra > amount(limits.get("per_run_usd", "2")):
+    if _prospective_exposure(run_operations, extra, hold_debit, now=now) > amount(limits.get("per_run_usd", "2")):
         raise BudgetDenied("run_budget_exhausted")
     for policy, operations, prefix in ((deployment, all_operations, "deployment"), (owner, owner_operations, "owner")):
         for period, default in (("daily", "10"), ("monthly", "50")):
@@ -195,7 +254,7 @@ def _policy_checks(session: Session, run: Run, extra: Decimal, *, now=None):
             key = f"{prefix}_{period}_usd"
             frozen = limits.get(key, run.configuration.get("aggregate_funding", {}).get(key, default))
             ceiling = min(amount(configured), amount(frozen))
-            if operations_exposure(operations, now=now, period=period) + extra > ceiling:
+            if _prospective_exposure(operations, extra, hold_debit, now=now, period=period) > ceiling:
                 raise BudgetDenied(f"{prefix}_{period}_budget_exhausted")
     return deployment, owner
 
@@ -323,8 +382,9 @@ def reserve_finish(session: Session, run: Run) -> BudgetOperation:
                             remaining_calls={"synthesis": 2, "audit": 2}, iteration=0)
     except ValueError:
         raise BudgetDenied("ledger_integrity_failed") from None
-    _policy_checks(session, run, reserved)
-    operation = BudgetOperation(id=operation_id, run_id=run.id, owner_id=run.owner_id, kind="finish_hold", status="held", reserved_usd=str(reserved), settled_usd=None, authorized_at=utcnow(), metadata_json=metadata)
+    authorized_at = utcnow()
+    _policy_checks(session, run, reserved, now=authorized_at)
+    operation = BudgetOperation(id=operation_id, run_id=run.id, owner_id=run.owner_id, kind="finish_hold", status="held", reserved_usd=str(reserved), settled_usd=None, authorized_at=authorized_at, metadata_json=metadata)
     session.add(operation)
     session.flush()
     return operation
@@ -393,7 +453,7 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
     protected_seconds = finish_seconds * (len(roles) - int(finish_role in roles)) / 2
     if not (model_call and kind == "model") and remaining_active(current) <= protected_seconds + 25:
         raise BudgetDenied("finish_time_reserve")
-    extra = bound
+    hold_debit = None
     if transfer:
         # New preflights protect each remaining logical call at its role's
         # frozen bound. Legacy holds retain their accepted half allocation.
@@ -403,8 +463,9 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
             raise BudgetDenied("step_call_limit")
         if bound > allocation or amount(hold.reserved_usd) < bound:
             raise BudgetDenied("finish_money_reserve")
-        extra = Decimal("0")
-    _policy_checks(session, current, extra)
+        hold_debit = (hold, allocation if priced else bound)
+    authorized_at = utcnow()
+    _policy_checks(session, current, bound, now=authorized_at, hold_debit=hold_debit)
     if transfer:
         # Transfer only the actual authorization and release that consumed
         # call's unused allowance. Correction reuses the remaining calls.
@@ -419,7 +480,7 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
     metadata = {"model_call": model_call, "step_id": step.id if step else None, "finish_role": finish_role, "epoch": current.deployment_epoch}
     if execution_lease_seconds is not None:
         metadata["execution_lease_seconds"] = execution_lease_seconds
-    operation = BudgetOperation(id=operation_id, run_id=current.id, owner_id=current.owner_id, kind=kind, status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=utcnow(), metadata_json=metadata)
+    operation = BudgetOperation(id=operation_id, run_id=current.id, owner_id=current.owner_id, kind=kind, status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=authorized_at, metadata_json=metadata)
     session.add(operation)
     session.flush()
     return operation

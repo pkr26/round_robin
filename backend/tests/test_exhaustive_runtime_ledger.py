@@ -1,5 +1,5 @@
 """Boundary probes for original spend limits, leases and retry authority."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -61,8 +61,26 @@ def test_policy_checks_respect_periods_and_carry_uncertain_exposure(factory,monk
     older=now-timedelta(days=40)
     rows=[BudgetOperation(id='old',status='settled',reserved_usd='3',settled_usd='2',authorized_at=older,metadata_json={}),BudgetOperation(id='current',status='settled',reserved_usd='1',settled_usd='1',authorized_at=now,metadata_json={}),BudgetOperation(id='unknown',status='unknown',reserved_usd='3',settled_usd='4',authorized_at=older,metadata_json={'conservative_booking_usd':'5'}),BudgetOperation(id='released',status='released',reserved_usd='8',authorized_at=now,metadata_json={})]
     assert operations_exposure(rows,now=now)==8
+    assert operations_exposure(rows,now=now,period='daily')==1
+    assert operations_exposure(rows,now=now,period='monthly')==1
+    # Calendar attribution does not settle or discount the old liability.
+    assert rows[2].status=='unknown' and rows[2].metadata_json['conservative_booking_usd']=='5'
+    rows[2].authorized_at=now
     assert operations_exposure(rows,now=now,period='daily')==6
     assert operations_exposure(rows,now=now,period='monthly')==6
+    assert operations_exposure(rows,now=now)==8
+    # A local offset in the following calendar month still belongs to this
+    # UTC authorization period, for both daily and monthly ceilings.
+    next_month=(datetime(now.year,now.month,1,tzinfo=timezone.utc)+timedelta(days=32)).replace(day=1)
+    boundary=next_month-timedelta(minutes=15)
+    rows[2].authorized_at=boundary.astimezone(timezone(timedelta(hours=14)))
+    assert operations_exposure([rows[2]],now=boundary,period='daily')==5
+    assert operations_exposure([rows[2]],now=boundary,period='monthly')==5
+    rows[2].authorized_at=next_month
+    assert operations_exposure([rows[2]],now=boundary,period='daily')==0
+    assert operations_exposure([rows[2]],now=boundary,period='monthly')==0
+    assert operations_exposure([rows[2]],now=boundary)==5
+    rows[2].authorized_at=older
     with factory.begin() as session:
         run=lock_work_run(session,run_id)
         deployment,owner=lock_policies(session,run.owner_id)
