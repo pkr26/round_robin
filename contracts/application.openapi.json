@@ -6123,6 +6123,59 @@
         ],
         "title": "Finding"
       },
+      "FinishCostQuote": {
+        "properties": {
+          "currency": {
+            "type": "string",
+            "const": "USD",
+            "title": "Currency",
+            "default": "USD"
+          },
+          "maximum_usd": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$",
+            "title": "Maximum Usd"
+          },
+          "protected_finish_usd": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$",
+            "title": "Protected Finish Usd"
+          },
+          "expected_usd": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Usd"
+          },
+          "feasible": {
+            "type": "boolean",
+            "title": "Feasible"
+          },
+          "basis": {
+            "type": "string",
+            "const": "conservative_bounds",
+            "title": "Basis",
+            "default": "conservative_bounds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "currency",
+          "maximum_usd",
+          "protected_finish_usd",
+          "expected_usd",
+          "feasible",
+          "basis"
+        ],
+        "title": "FinishCostQuote"
+      },
       "FinishPolicy": {
         "properties": {
           "reserved_requests": {
@@ -8038,6 +8091,16 @@
           },
           "finish_policy": {
             "$ref": "#/components/schemas/FinishPolicy"
+          },
+          "cost_estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FinishCostQuote"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "configuration": {
             "additionalProperties": true,

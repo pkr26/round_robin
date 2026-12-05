@@ -158,7 +158,21 @@ def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=D
             fail("reuse_scope_invalid", "Select exact immutable items from this draft's parent in the same meeting")
         parent_replacement = capture_parent_replacement(session, draft, owner)
         configuration = run_configuration(request.app.state.settings, body.mode)
+        # Only newly requested live preflights opt into this temporary pricing
+        # policy. run_configuration remains the legacy saved-contract template.
+        from round_robin.orchestration.finish_plan import (
+            configure_finish_reserve, finish_cost_quote, finish_funding_available,
+        )
+        cost_quote = None
+        if body.mode == "live" and getattr(request.app.state.settings, "real_model_v0", False) is True:
+            try:
+                configuration = configure_finish_reserve(configuration)
+                cost_quote = finish_cost_quote(configuration)
+            except ValueError:
+                fail("provider_configuration_invalid", "The frozen configuration cannot bound the mandatory finishing path", 422)
         blockers, warnings = [], []
+        if cost_quote is not None and not finish_funding_available(session, owner, configuration, policies):
+            blockers.append("The original funding, request or context limits cannot cover the conservative intake, proposal and independent finishing path. Review the limits before Start; no provider call has been made.")
         packet_error = input_packet_error(session, meeting_id, owner, draft.payload, manifest, reuse, configuration)
         if packet_error:
             blockers.append(packet_error[1])
@@ -179,6 +193,8 @@ def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=D
         now = utcnow()
         payload = {"id": new_id("preflight"), "meeting_id": meeting_id, "draft_revision": draft.revision, "draft_hash": canonical_hash(draft.payload), "configuration_hash": canonical_hash(configuration), "fingerprint": canonical_hash({"brief": draft.payload, "inputs": manifest, "configuration": configuration}), "input_manifest": manifest, "recipients": PROVIDERS, "approved_public_terms": draft.payload["public_research_terms"], "public_research": {"recipient": "Brave Search" if configuration.get("research", {}).get("enabled") else None, "approved_public_region": configuration.get("research", {}).get("approved_public_region", ""), "enabled": bool(configuration.get("research", {}).get("enabled")), "query_templates": ["comparison_v1", "costs_v1", "counterevidence_v1"]}, "protocol": configuration["protocol"], "mode": body.mode, "limits": configuration["limits"], "finish_policy": configuration["finish_policy"], "configuration": configuration, "created_at": now.isoformat(), "expires_at": (now + timedelta(minutes=10)).isoformat(), "initial_admission_window_minutes": 30, "consumed_by_run_id": None, "blockers": blockers, "warnings": warnings, "paid_access_enabled": configuration.get("funded", False)}
         payload.update(reuse_manifest=reuse, parent_replacement=parent_replacement, parent_run_id=draft.parent_run_id)
+        if cost_quote is not None:
+            payload["cost_estimate"] = cost_quote
         payload["fingerprint"] = canonical_hash({"brief": draft.payload, "inputs": manifest, "configuration": configuration,
             "reuse_manifest": reuse, "parent_run_id": draft.parent_run_id, "parent_replacement": parent_replacement})
         row = PreflightRecord(id=payload["id"], meeting_id=meeting_id, owner_id=owner, draft_revision=draft.revision, draft_hash=payload["draft_hash"], configuration_hash=payload["configuration_hash"], payload=payload, created_at=now, expires_at=now + timedelta(minutes=10))
@@ -207,7 +223,22 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
             fail("preflight_expired", "The ten-minute preflight expired; review a fresh preflight")
         if draft.revision != body.expected_draft_revision or row.draft_revision != draft.revision or row.draft_hash != canonical_hash(draft.payload):
             fail("preflight_stale", "Draft changed after preflight; review it again")
-        if row.configuration_hash != canonical_hash(run_configuration(request.app.state.settings, row.payload["mode"])):
+        current_configuration = run_configuration(request.app.state.settings, row.payload["mode"])
+        from round_robin.orchestration.finish_plan import (
+            configure_finish_reserve, finish_cost_plan, finish_cost_quote, finish_funding_available,
+            finish_reserve_enabled,
+        )
+        try:
+            priced_finish = finish_reserve_enabled(row.payload["configuration"])
+            if priced_finish:
+                finish_cost_plan(row.payload["configuration"])
+                current_configuration = configure_finish_reserve(current_configuration)
+                if (canonical_hash(row.payload["configuration"]) != row.configuration_hash
+                        or row.payload.get("cost_estimate") != finish_cost_quote(row.payload["configuration"])):
+                    raise ValueError("Frozen finish cost quote changed")
+        except ValueError:
+            fail("preflight_stale", "The accepted finishing cost plan changed; review a new preflight")
+        if row.configuration_hash != canonical_hash(current_configuration):
             fail("preflight_stale", "Configuration changed after preflight")
         if row.payload["input_manifest"] != selected_manifest(session, meeting_id, owner, draft.payload):
             fail("input_scope_invalid", "Selected inputs changed after preflight")
@@ -222,6 +253,8 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
             accepted_reuse, row.payload["configuration"])
         if packet_error:
             fail(*packet_error)
+        if priced_finish and not finish_funding_available(session, owner, row.payload["configuration"], policies):
+            fail("finish_money_reserve", "The original funding, request or context limits cannot cover the accepted conservative finishing path", 409)
         if row.payload["blockers"]:
             fail("spending_locked", row.payload["blockers"][0])
         if row.payload["mode"] == "live" and any(policy.spending_locked for policy in policies):

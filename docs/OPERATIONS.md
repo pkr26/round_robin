@@ -108,6 +108,27 @@ The UI exposes live mode when the service reports a configured live profile. The
 
 Per-run, logical-step, owner and deployment limits all apply. Finishing money/calls/time are reserved before optional work. Caps constrain authorizations rather than guaranteeing an external bill. Lowering a policy can block remaining work; changing a frozen provider configuration requires a newly authorized comparison instead of silently substituting settings.
 
+Temporary Fix 12 applies to new live preflights with
+`ROUND_ROBIN_REAL_MODEL_V0=1`. They freeze
+`finish_reserve_policy=real-model-v0-finish-reserve-v1`, a `finish_cost_plan` and
+its hash. The protected synthesis/audit hold accounts for allowed retry and
+vendor fallback paths within their shared logical-call budgets. The calculation
+uses the saved operator prices and bounded packet/wire and billable output
+allowances; it does not fetch current prices or infer a calibrated token ratio.
+Preflight displays the conservative maximum USD and protected finish hold.
+`expected_usd` is null and the UI labels expected cost unavailable: these safe
+conservative overestimates are not measured expected costs.
+Public research must stay disabled for this temporary cost plan; enabled or malformed research settings refuse Start before any spending.
+
+An unbounded required path, unsupported context bound or worst-case plan that
+does not fit the original allowance blocks preflight/Start before paid
+authorization. This is a zero-spend refusal, not a paid provider probe. Fix 12
+never raises `per_run_usd`, owner/deployment caps or grants funding. Review the
+operator configuration and obtain a fresh preflight after an explicit change;
+do not edit saved hashes, reset counters or increase limits automatically.
+Saved runs accepted under earlier policies retain their original behavior, and
+unflagged and simulated preflights keep the existing policy.
+
 An audit response that fails its review or reports critical defects can trigger at most one corrective synthesis and a new audit by a provider different from the corrective synthesizer. This requires remaining original logical-role calls and infrastructure claims, request slots, active time and money for both stages. It reserves a new finish allocation against the existing run/owner/deployment caps. It does not reset any ceiling or replay intake and proposals. If the correction is unaffordable, unavailable or still defective, the saved report retains its limitations; this is not a guarantee that a model finds or fixes every defect.
 
 ### Linked follow-ups and selected reuse

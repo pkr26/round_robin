@@ -380,102 +380,16 @@ def test_budget_admission_1(factory, monkeypatch):
         assert session.get(BudgetOperation, "current_intake").status == "reserved"
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="cost-latency-economics-1")
+@pytest.mark.audit_case("cost-latency-economics-1")
 def test_cost_latency_economics_1(tmp_path, monkeypatch):
-    config_path = tmp_path / "operator-providers.json"
-    now = utcnow()
-    prices = {provider: ("2", "10") for provider in PROVIDERS}
-    prices["anthropic"] = ("4", "20")
-    config_path.write_text(json.dumps({
-        "version": "synthetic-live",
-        "prompt_version": "synthetic-live",
-        "funded": True,
-        "models": {provider: f"{provider}-operator-model" for provider in PROVIDERS},
-        "pricing": {
-            provider: {
-                "version": "synthetic-price", "input_usd_per_million": inputs, "output_usd_per_million": outputs,
-                "billable_output_bound_tokens": 4096, "reasoning_exposure_bounded": True,
-                "effective_date": now.date().isoformat(),
-            }
-            for provider, (inputs, outputs) in prices.items()
-        },
-        "capabilities": {
-            provider: {
-                "structured_text": True, "context_window_tokens": 400_000,
-                "verified_at": now.isoformat(), "evidence_version": "offline",
-            }
-            for provider in PROVIDERS
-        },
-        "aggregate_funding": {
-            "deployment_daily_usd": "10", "deployment_monthly_usd": "50",
-            "owner_daily_usd": "10", "owner_monthly_usd": "50",
-        },
-        "anthropic_api_version": "2026-10-21",
-        "expires_at": (now + timedelta(days=1)).isoformat(),
-        "limits": {},
-        "finish_policy": {},
-        "fallbacks": {stage: list(PROVIDERS) for stage in ("intake", "synthesis", "audit")},
-    }), encoding="utf-8")
-    monkeypatch.setenv("ROUND_ROBIN_PROVIDER_CONFIG_FILE", str(config_path))
-    monkeypatch.setenv("ROUND_ROBIN_PAID_ACCESS", "1")
-    monkeypatch.setenv("ROUND_ROBIN_ARTIFACT_DIRECTORY", str(tmp_path / "artifacts"))
-    settings = Settings()
-    monkeypatch.setattr("round_robin.orchestration.configuration.settings", settings)
-    app = create_app(f"sqlite:///{tmp_path / 'finish-reserve.sqlite'}", settings=settings, initialize=True)
-    db = app.state.session_factory
-    with TestClient(app) as client:
-        meeting = client.post("/api/meetings", json={
-            "command_id": str(uuid4()), "brief": sample_brief().model_dump(mode="json"),
-        })
-        assert meeting.status_code in {200, 201}, meeting.text
-        with db.begin() as session:
-            assert meeting.json()["draft_revision"] == 1
-            for policy in lock_policies(session, "owner_local"):
-                policy.spending_locked = False
-                policy.limit_usd = "10"
-                policy.metadata_json = {
-                    **policy.metadata_json, "daily_usd": "10", "monthly_usd": "50",
-                    "deployment_epoch": settings.deployment_epoch,
-                }
-        command_url = f"/api/meetings/{meeting.json()['id']}"
-        quote = client.post(f"{command_url}/preflight", json={
-            "command_id": str(uuid4()), "expected_draft_revision": 1, "mode": "live",
-        })
-        assert quote.status_code == 200, quote.text
-        started = client.post(f"{command_url}/runs", json={
-            "command_id": str(uuid4()), "preflight_id": quote.json()["id"], "expected_draft_revision": 1,
-        })
-    if started.status_code == 409:
-        assert "finish_money_reserve" in started.text, started.text
-        with db() as session:
-            assert session.scalar(select(BudgetOperation.id)) is None
-        return
-    assert started.status_code == 202, started.text
-    run_id = started.json()["id"]
-    with db() as session:
-        run_config = session.get(Run, run_id).configuration
-    registry = {provider: WireAdviser(provider, config=run_config) for provider in PROVIDERS}
-    drain(db, registry)
-    with db() as session:
-        run = session.get(Run, run_id)
-        report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
-        assert report is not None
-        if run.stop_reason == "finish_money_reserve":
-            assert not report.content["assessment"]["audit_succeeded"]
-            assert "synthesis" in registry["openai"].sent
-            assert not any("audit" in adviser.sent for adviser in registry.values())
-            spend = sum(
-                Decimal(amount) for amount in session.scalars(
-                    select(BudgetOperation.settled_usd).where(
-                        BudgetOperation.run_id == run_id, BudgetOperation.kind == "model",
-                    ),
-                )
-            )
-            assert spend > 0
-            raise AuditBehaviorFailure(
-                "cost-latency-economics-1", "Start allowed paid work before the mandatory audit failed its reserve",
-            )
-        steps = session.scalars(select(Step).where(Step.run_id == run_id))
-        assert report.content["assessment"]["audit_succeeded"], (
-            run.stop_reason, [(step.stage, step.status, step.error_code) for step in steps],
-        )
+    from backend.tests.test_finish_reserve_preflight import (
+        assert_finish_admission_or_audit, assert_original_reserve_failure, native_workflow,
+    )
+
+    # The opt-in fix must retain the saved legacy contract's original witness.
+    with native_workflow(tmp_path / "legacy", monkeypatch, flagged=False) as flow:
+        assert_original_reserve_failure(flow)
+    # This branch also runs on the parent plus only the test overlay: it must
+    # reach the paid-work/audit-denial failure, without a new-marker precondition.
+    with native_workflow(tmp_path / "flagged", monkeypatch) as flow:
+        assert_finish_admission_or_audit(flow)

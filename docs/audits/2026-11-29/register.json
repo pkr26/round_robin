@@ -138,7 +138,8 @@
       "severity": "high",
       "class": "a2",
       "fix_order": 12,
-      "verification": "expected-failure",
+      "verification": "passing",
+      "resolution_scope": "Ordered Fix 12 is temporary opt-in finish admission under the frozen real-model-v0-finish-reserve-v1 policy. Native live preflight conservatively prices frozen wire, packet, output and provider fallback bounds without increasing original limits; Start refuses an unfundable path with finish_money_reserve before creating a run, model attempt, budget operation or work outbox entry. The protected final-role pool covers the original shared two-call ceilings across retry and correction. Saved configurations without the new marker retain their previous hold contract. The executable check retains the legacy paid-work/audit-denial control and requires flagged zero-spend refusal or a successful independent audit. Synthetic fixture rates and archived vendor labels are not current-price claims.",
       "source_probe": "probes/audit/verify/cost-latency-economics-1/probe_finish_reserve_e2e.py",
       "test": "backend/tests/test_audit_provider_behavior.py::test_cost_latency_economics_1"
     },

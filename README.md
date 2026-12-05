@@ -112,8 +112,8 @@ packet ceilings to 400,000 UTF-8 bytes (200,000 for intake and proposals).
 Preflight and Start freeze separate `real_model_policy`, `advisory_policy` and
 `final_role_policy` markers into the saved run. The final-role marker is
 `real-model-v0-final-role-failover-v1` and requires the context and advisory
-markers. Legacy runs and previously accepted context-only or context-and-advisory
-runs keep their saved behavior across restarts and future policy changes.
+markers. Legacy runs and previously accepted context-only, context-and-advisory
+or final-role runs keep their saved behavior across restarts and future policy changes.
 Changing the setting between preflight and Start requires a fresh preflight.
 
 Outside intake, harmless questions and suggested changes are retained as
@@ -135,14 +135,27 @@ logical role, including earlier iterations, and respects any lower configured
 call cap. If no eligible replacement fits the remaining time and budget, the
 role stops with its existing limited outcome.
 
+Temporary Fix 12 also freezes `finish_reserve_policy` as
+`real-model-v0-finish-reserve-v1` and a hashed finish cost plan for new live
+preflights under this flag. It derives the maximum and protected finishing hold
+from the frozen operator prices, packet/wire bounds and billable output bounds
+across the allowed synthesis/audit retry and vendor fallback paths. The UI shows
+both USD bounds; expected cost remains unavailable until calibrated. These are
+safe conservative overestimates, not measured expected costs. If the worst-case
+plan cannot fit the original allowance or a required path cannot be bounded,
+preflight and Start refuse before paid authorization. They make no provider call
+to test affordability. Existing saved runs keep their frozen policy; the change
+does not increase `per_run_usd` or any owner/deployment funding limit.
+Public research must stay disabled for this temporary cost plan; enabled or malformed research settings refuse Start before any spending.
+
 This setting does not grant funding or enable public research. Provider context,
 output-token and response-size limits, 24 passages with at most 2,000 characters
 each, citation and objection validation, execution fences and spending caps still
 apply to substantive content. Refusals and other terminal safety or context stops
 remain terminal. Final-role failover does not make intake optional: an outage
 starting at intake can still prevent proposals and a recommendation. Intake
-continuation belongs to the Council redesign; finish-reserve changes remain
-separate work (Fix 12). Leave the variable unset for the legacy policy.
+continuation belongs to the Council redesign. Leave the variable unset for the
+legacy policy.
 
 ## Plans and remaining acceptance
 

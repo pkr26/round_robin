@@ -132,7 +132,7 @@ def _profiled_usage_is_consistent(provider: str, raw: dict, usage: dict) -> bool
 
 
 def request_contract_hash(*, inference: bool = False, real_model: bool = False, advisory: bool = False,
-                          final_roles: bool = False):
+                          final_roles: bool = False, finish_reserve: bool = False):
     """Bind application-owned prompt, shape and correction semantics at Start."""
     packet_fields = set(ProviderRequest.__dataclass_fields__) - {"deadline_monotonic", "send_window_open"}
     if not advisory:
@@ -165,6 +165,12 @@ def request_contract_hash(*, inference: bool = False, real_model: bool = False, 
         if not advisory:
             raise ValueError("Final-role policy requires its advisory policy")
         contract["final_role_policy"] = final_role_policy_descriptor()
+    if finish_reserve:
+        from round_robin.orchestration.finish_plan import finish_reserve_policy_descriptor
+
+        if not final_roles:
+            raise ValueError("Finish-reserve policy requires its final-role policy")
+        contract["finish_reserve_policy"] = finish_reserve_policy_descriptor()
     if inference:
         contract["inference_policy"] = inference_policy_descriptor()
     if real_model:

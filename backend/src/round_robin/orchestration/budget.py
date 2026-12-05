@@ -201,6 +201,55 @@ def _policy_checks(session: Session, run: Run, extra: Decimal, *, now=None):
 
 
 @_exact_money
+def _check_priced_finish_hold(session, run, hold):
+    from .finish_plan import FINAL_ROLES, FINISH_RESERVE_POLICY, finish_cost_plan
+
+    plan = finish_cost_plan(run.configuration)
+    metadata = hold.metadata_json
+    if (set(metadata) != {"roles_remaining", "initial_reserved_usd", "finish_reserve_policy",
+                          "finish_cost_plan_hash", "remaining_calls", "iteration"}
+            or metadata["finish_reserve_policy"] != FINISH_RESERVE_POLICY
+            or metadata["finish_cost_plan_hash"] != run.configuration["finish_cost_plan_hash"]
+            or metadata["initial_reserved_usd"] != plan["protected_finish_usd"]
+            or type(metadata["iteration"]) is not int
+            or metadata["iteration"] not in {0, 1}
+            or metadata["iteration"] != run.configuration.get("stage_iteration", 0)
+            or hold.settled_usd is not None and ledger_amount(hold.settled_usd) != 0):
+        raise ValueError("Invalid frozen finish hold")
+    remaining = metadata["remaining_calls"]
+    if (not isinstance(remaining, dict) or set(remaining) != set(FINAL_ROLES)
+            or any(type(value) is not int or not 0 <= value <= 2 for value in remaining.values())):
+        raise ValueError("Invalid frozen finish calls")
+    operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id)))
+    steps = {step.id: step for step in session.scalars(select(Step).where(Step.run_id == run.id))}
+    counts = dict.fromkeys(FINAL_ROLES, 0)
+    consumed = set()
+    for operation in operations:
+        if not isinstance(operation.metadata_json, dict):
+            raise ValueError("Invalid model operation")
+        role = operation.metadata_json.get("finish_role")
+        if role not in FINAL_ROLES:
+            continue
+        step = steps.get(operation.metadata_json.get("step_id"))
+        if (operation.kind != "model" or operation.metadata_json.get("model_call") is not True
+                or step is None or step.stage != role):
+            raise ValueError("Invalid frozen final operation")
+        counts[role] += 1
+        if step.stage_iteration == metadata["iteration"]:
+            consumed.add(role)
+    if any(remaining[role] != 2 - counts[role] for role in FINAL_ROLES):
+        raise ValueError("Frozen finish calls changed")
+    roles = metadata["roles_remaining"]
+    if (not isinstance(roles, list) or roles != [role for role in FINAL_ROLES if role not in consumed]
+            or any(remaining[role] < 1 for role in roles)):
+        raise ValueError("Frozen finish roles changed")
+    expected = sum((remaining[role] * ledger_amount(plan["per_role_call_bound_usd"][role])
+                    for role in FINAL_ROLES), Decimal("0"))
+    if ledger_amount(hold.reserved_usd) != (expected if hold.status == "held" else Decimal("0")):
+        raise ValueError("Frozen finish reserve changed")
+
+
+@_exact_money
 def checked_finish_hold(session: Session, run: Run, *, lock: bool = False, for_release: bool = False) -> BudgetOperation | None:
     """Reject a misbound or ambiguous canonical finish hold without altering it."""
     query = select(BudgetOperation).where(BudgetOperation.id == f"finish_{run.id}")
@@ -214,6 +263,13 @@ def checked_finish_hold(session: Session, run: Run, *, lock: bool = False, for_r
             or hold.status not in ({"held"} if active else {"held", "released"})
             or not isinstance(hold.metadata_json, dict)):
         raise BudgetDenied("ledger_integrity_failed")
+    from .finish_plan import finish_reserve_enabled
+    try:
+        if finish_reserve_enabled(run.configuration):
+            _check_priced_finish_hold(session, run, hold)
+            return hold
+    except (ValueError, TypeError, KeyError, BudgetDenied, DecimalException):
+        raise BudgetDenied("ledger_integrity_failed") from None
     metadata = hold.metadata_json
     if set(metadata) - {"roles_remaining", "initial_reserved_usd", "correction_reserved_usd", "conservative_booking_usd"}:
         raise BudgetDenied("ledger_integrity_failed")
@@ -255,8 +311,20 @@ def reserve_finish(session: Session, run: Run) -> BudgetOperation:
         return existing
     config = run.configuration
     reserved = amount("0" if config.get("mode", "simulated") == "simulated" else config.get("finish_policy", {}).get("reserved_usd", "0.40"))
+    metadata = {"roles_remaining": ["synthesis", "audit"], "initial_reserved_usd": str(reserved)}
+    from .finish_plan import FINISH_RESERVE_POLICY, finish_cost_plan, finish_reserve_enabled
+    try:
+        if finish_reserve_enabled(config):
+            plan = finish_cost_plan(config)
+            if not plan["feasible"]:
+                raise BudgetDenied("finish_money_reserve")
+            metadata.update(finish_reserve_policy=FINISH_RESERVE_POLICY,
+                            finish_cost_plan_hash=config["finish_cost_plan_hash"],
+                            remaining_calls={"synthesis": 2, "audit": 2}, iteration=0)
+    except ValueError:
+        raise BudgetDenied("ledger_integrity_failed") from None
     _policy_checks(session, run, reserved)
-    operation = BudgetOperation(id=operation_id, run_id=run.id, owner_id=run.owner_id, kind="finish_hold", status="held", reserved_usd=str(reserved), settled_usd=None, authorized_at=utcnow(), metadata_json={"roles_remaining": ["synthesis", "audit"], "initial_reserved_usd": str(reserved)})
+    operation = BudgetOperation(id=operation_id, run_id=run.id, owner_id=run.owner_id, kind="finish_hold", status="held", reserved_usd=str(reserved), settled_usd=None, authorized_at=utcnow(), metadata_json=metadata)
     session.add(operation)
     session.flush()
     return operation
@@ -294,15 +362,18 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
     model_calls = model_call_count(operations)
     hold = reserve_finish(session, current)
     roles = list(hold.metadata_json.get("roles_remaining", []))
-    transfer = finish_role in roles
     if finish_role not in {None, "synthesis", "audit"}:
+        raise BudgetDenied("invalid_finish_role")
+    priced = "finish_reserve_policy" in hold.metadata_json
+    transfer = finish_role is not None if priced else finish_role in roles
+    if priced and transfer and (not model_call or kind != "model" or step is None or step.stage != finish_role):
         raise BudgetDenied("invalid_finish_role")
     if model_call:
         role_steps = list(session.scalars(select(Step).where(Step.run_id == current.id, Step.stage == step.stage, Step.round == step.round, Step.role_slot_id == step.role_slot_id).execution_options(populate_existing=True))) if step else []
         role_calls = sum(item.calls for item in role_steps)
         if step is None or role_calls >= min(2, int(limits.get("max_calls_per_step", 2))):
             raise BudgetDenied("step_call_limit")
-        protected = len(roles) - int(transfer)
+        protected = (sum(hold.metadata_json["remaining_calls"].values()) if priced else len(roles)) - int(transfer)
         if model_calls + 1 + protected > min(24, int(limits.get("max_requests", 24))):
             raise BudgetDenied("finish_call_reserve")
     from round_robin.providers.inference import minimum_finish_seconds
@@ -311,20 +382,30 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
     finish_seconds = float(configured_seconds)
     if current.configuration.get("discussion_policy"):
         finish_seconds = mandatory_tail_seconds("proposal", max(finish_seconds, minimum_finish_seconds(current.configuration)))
-    protected_seconds = finish_seconds * (len(roles) - int(transfer)) / 2
+    protected_seconds = finish_seconds * (len(roles) - int(finish_role in roles)) / 2
     if remaining_active(current) <= protected_seconds + 25:
         raise BudgetDenied("finish_time_reserve")
     extra = bound
     if transfer:
-        # Each first final role receives at most its predeclared allocation.
-        allocation = amount(hold.metadata_json["initial_reserved_usd"]) / 2
+        # New preflights protect each remaining logical call at its role's
+        # frozen bound. Legacy holds retain their accepted half allocation.
+        allocation = (amount(current.configuration["finish_cost_plan"]["per_role_call_bound_usd"][finish_role])
+                      if priced else amount(hold.metadata_json["initial_reserved_usd"]) / 2)
+        if priced and hold.metadata_json["remaining_calls"][finish_role] <= 0:
+            raise BudgetDenied("step_call_limit")
         if bound > allocation or amount(hold.reserved_usd) < bound:
             raise BudgetDenied("finish_money_reserve")
         extra = Decimal("0")
     _policy_checks(session, current, extra)
     if transfer:
-        hold.reserved_usd = str(amount(hold.reserved_usd) - bound)
-        hold.metadata_json = {**hold.metadata_json, "roles_remaining": [role for role in roles if role != finish_role]}
+        # Transfer only the actual authorization and release that consumed
+        # call's unused allowance. Correction reuses the remaining calls.
+        hold.reserved_usd = str(amount(hold.reserved_usd) - (allocation if priced else bound))
+        metadata = {**hold.metadata_json, "roles_remaining": [role for role in roles if role != finish_role]}
+        if priced:
+            metadata["remaining_calls"] = {**metadata["remaining_calls"],
+                                           finish_role: metadata["remaining_calls"][finish_role] - 1}
+        hold.metadata_json = metadata
     if step is not None and model_call:
         step.calls += 1
     metadata = {"model_call": model_call, "step_id": step.id if step else None, "finish_role": finish_role, "epoch": current.deployment_epoch}

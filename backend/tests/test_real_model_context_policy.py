@@ -505,6 +505,11 @@ def test_worker_authorizes_stores_and_never_resends_complete_debate(context_runt
 
 @pytest.mark.parametrize("enabled,admitted", [(False, False), (True, True)])
 def test_preflight_and_start_agree_on_large_valid_utf8_input(context_runtime, tmp_path, enabled, admitted):
+    # Keep funding feasible while exercising UTF-8 admission and saved scope.
+    operator = json.loads(context_runtime.operator_path.read_text())
+    for pricing in operator["pricing"].values():
+        pricing.update(input_usd_per_million="0.1", output_usd_per_million="0.1")
+    context_runtime.operator_path.write_text(json.dumps(operator))
     context_runtime.configuration(enabled)
     app = create_app(f"sqlite:///{tmp_path / 'preflight.sqlite'}", settings=context_runtime.settings, initialize=True)
     from uuid import uuid4

@@ -322,10 +322,9 @@ def _proposal_cutoff_reached(session, run):
 def _reserve_correction(session, run):
     """Fund one additional synthesis/audit pair without renewing any limit.
 
-    The declared finish envelope is an upper bound, not a promise to spend it:
-    each executor must still prove its actual request fits its allocated half.
-    A second pair counts against the original run, owner and deployment budgets,
-    original deadline, and the same logical-role call/claim ceilings.
+    Priced preflights already hold the remaining logical calls. Historical
+    configurations retain their original additional-pair allocation. Every
+    pair uses the original deadline and logical-role call/claim ceilings.
     """
     if run.configuration.get("stage_iteration", 0) != 0:
         return False
@@ -350,6 +349,22 @@ def _reserve_correction(session, run):
         return False
     if hold is None or hold.status != "held" or hold.metadata_json.get("roles_remaining"):
         return False
+    if "finish_reserve_policy" in hold.metadata_json:
+        if any(hold.metadata_json["remaining_calls"][role] < 1 for role in ("synthesis", "audit")):
+            return False
+        try:
+            _policy_checks(session, run, Decimal("0"))
+        except BudgetDenied as error:
+            if str(error) in PAUSE_REASONS:
+                raise
+            return False
+        hold.metadata_json = {**hold.metadata_json, "roles_remaining": ["synthesis", "audit"], "iteration": 1}
+        run.configuration = {**run.configuration, "stage_iteration": 1}
+        run.stage = next_stage("audit", correction_admitted=True)
+        append_event(session, run, "audit.correction_scheduled", {
+            "stage_iteration": 1, "reserved_usd": hold.reserved_usd,
+        })
+        return True
     reserved = amount("0" if run.configuration.get("mode", "simulated") == "simulated" else finish.get("reserved_usd", "0.40"))
     try:
         _policy_checks(session, run, reserved)
