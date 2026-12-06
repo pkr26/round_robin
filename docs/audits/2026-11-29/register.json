@@ -268,9 +268,10 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 22,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/worker-dispatch-3/test_cap_edge_probe.py",
-      "test": "backend/tests/test_audit_meeting_behavior.py::test_worker_dispatch_3"
+      "test": "backend/tests/test_audit_meeting_behavior.py::test_worker_dispatch_3",
+      "resolution_scope": "An unsent optional proposal denied by run or owner/deployment daily/monthly caps is skipped without fencing authorized siblings. Typed operator-file read failures may skip that proposal while normal progress and receipt authority are rechecked; persistent or invalid configuration, integrity and terminal authority failures remain fail-closed. The existing two-provider barrier and protected finish accounting determine the final outcome."
     },
     {
       "id": "api-meetings-events-8",

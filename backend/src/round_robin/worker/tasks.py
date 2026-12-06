@@ -20,6 +20,7 @@ from round_robin.operations.durability import guard_authorization_commit
 from round_robin.orchestration.saved_state import SavedStateUnreadable, read_saved_step, read_saved_steps
 from round_robin.orchestration.admission import ReceiptCutoffPending, capacity_delay_seconds, check_eligible, lock_work_run, provider_capacity_available
 from round_robin.orchestration.budget import PAUSE_REASONS, BudgetDenied, active_elapsed, amount, authorize_operation, aware, reconcile_operation, remaining_active
+from round_robin.orchestration.configuration import OperatorConfigurationReadFailed
 from round_robin.orchestration.controller import advance_run, finalize_run, guard_run_progress, intake_evidence_view, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
 from round_robin.orchestration.policies import final_role_recovery_inputs, plan_recovery
@@ -437,7 +438,12 @@ def _execute_step(step_id: str, *, session_factory, adapter_registry, dispatch_g
                     # Preparation may have crossed the time boundary while a
                     # writer was defining the earlier outage cutoff.
                     commit_guard.enter_context(guard_authorization_commit(session))
-                if step.stage == "proposal" and code in {"finish_call_reserve", "finish_time_reserve", "run_budget_exhausted"}:
+                if step.stage == "proposal" and (
+                    code in {"finish_call_reserve", "finish_time_reserve", "run_budget_exhausted",
+                             "owner_daily_budget_exhausted", "owner_monthly_budget_exhausted",
+                             "deployment_daily_budget_exhausted", "deployment_monthly_budget_exhausted"}
+                    or isinstance(exc, OperatorConfigurationReadFailed)
+                ):
                     step.status, step.error_code = "skipped", code
                     step.lease_owner, step.lease_expires_at = None, None
                     append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": code})

@@ -219,7 +219,7 @@ def test_worker_dispatch_2(tmp_path, monkeypatch):
             assert hold.status == "released" and Decimal(hold.reserved_usd) == 0
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="worker-dispatch-3")
+@pytest.mark.audit_case("worker-dispatch-3")
 def test_worker_dispatch_3(tmp_path, monkeypatch):
     app, configuration = live_app(tmp_path, monkeypatch, aggregate="20")
     session_factory = app.state.session_factory
