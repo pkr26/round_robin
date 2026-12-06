@@ -13,7 +13,10 @@ test('every route selects the intended workspace and layout declares document la
   expect(Page().type).toBe(Workspace);
   expect(LivePage().type).toBe(LiveWorkspace);
   expect(DesignPage().type).toBe(DesignWorkspace);
-  expect(renderToStaticMarkup(RootLayout({ children: <main>Safe route</main> }))).toContain('<html lang="en"><head></head><body><main>Safe route</main></body></html>');
+  const markup = renderToStaticMarkup(RootLayout({ children: <main>Safe route</main> }));
+  expect(markup).toContain('<html lang="en">');
+  expect(markup).toContain('Opening workspace…');
+  expect(markup).not.toContain('Safe route');
   expect(String(metadata.description)).toContain('fictional');
   expect(String(liveMetadata.description)).toContain('simulated');
   expect(String(visualMetadata.description)).toContain('immutable');

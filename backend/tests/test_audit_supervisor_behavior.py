@@ -97,7 +97,7 @@ def test_visual_image_worker_9(monkeypatch):
     assert ticks == ["reconcile", "dispatch"] * 2
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="security-5")
+@pytest.mark.audit_case("security-5")
 def test_security_5(tmp_path):
     """A static workspace response must include browser-enforced framing protection."""
     page = b"<!doctype html><title>Static workspace fixture</title>"

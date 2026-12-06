@@ -363,6 +363,33 @@ uv run python -m round_robin.ops restore-verify "$RR_BACKUP_DIRECTORY" --target-
 
 The restore migrates the empty target, persistently closes reads/dispatch/spending before importing content, verifies asset hashes, reapplies the complete current deletion manifest, revokes restored sessions, advances the deployment epoch and quarantines old active work. Authorized unresolved requests remain unknown. Failure leaves the target closed. There is no automatic restoration activation or paid-work replay; a production cutover needs its own reviewed reconciliation and staging evidence.
 
+## Frontend framing protection
+
+The Next development server and `scripts/serve_prototype.py` send `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY` on their responses. Open the workspace directly in its own browser tab. Its browser check withholds workspace controls and startup requests until it confirms that the page is top-level; a framed page or a failed check stays on an inert opening instruction. This JavaScript fallback also protects the mounted workspace if an export host omits the headers. JavaScript must be enabled to activate the workspace.
+
+A production build still uses `output: 'export'`. Next development `headers()` settings do not add response headers to the exported HTML. Every server, proxy or CDN that serves the frontend export must send both enforcing headers on all frontend responses, including `/`, `/live`, `/design`, `.html` aliases, redirects and error/fallback documents. A CSP meta tag cannot supply `frame-ancestors` protection. The loopback Python preview is for browser verification; it is not a hosted deployment setup.
+
+For nginx, include these in the frontend-serving server/location, alongside its other required headers:
+
+```nginx
+add_header Content-Security-Policy "frame-ancestors 'none'" always;
+add_header X-Frame-Options "DENY" always;
+```
+
+If the frontend already has a stricter CSP, retain its other directives and include `frame-ancestors 'none'` in that policy. Preserve existing stricter API policies. Account for nginx header inheritance and later location/CDN overrides so the headers remain present on aliases and errors; configure the equivalent behavior on other hosts.
+
+Check the actual serving responses, including statuses and both headers, after starting the intended server:
+
+```sh
+RR_WEB_ORIGIN=http://127.0.0.1:3000
+for RR_WEB_PATH in / /live /design /live.html /design.html /404.html /missing-page; do
+  curl --silent --show-error --dump-header - --output /dev/null "${RR_WEB_ORIGIN}${RR_WEB_PATH}"
+done
+curl --silent --show-error --head "${RR_WEB_ORIGIN}/live"
+```
+
+Repeat with the actual hosted HTTPS origin after proxy/CDN configuration. Each response, including redirects and errors, must contain `Content-Security-Policy` enforcing `frame-ancestors 'none'` and `X-Frame-Options: DENY`; a successful build or a header on an API response does not establish this. Also open `/`, `/live` and `/design` directly to check that ordinary workspace startup still works.
+
 ## Invited hosted profile
 
 No deployment is performed by this runbook. Before internet exposure, configure the following explicitly and validate them in isolated staging:

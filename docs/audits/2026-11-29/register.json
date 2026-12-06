@@ -290,9 +290,10 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 24,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/lenses/security/local_boundary_probe.py",
-      "test": "backend/tests/test_audit_supervisor_behavior.py::test_security_5"
+      "test": "backend/tests/test_audit_supervisor_behavior.py::test_security_5",
+      "resolution_scope": "Framing denial on Next development and managed static responses, a root browser-context gate before workspace mounting/requests, and required enforcing headers for other export hosts."
     },
     {
       "id": "visual-image-worker-9",
