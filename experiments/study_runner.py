@@ -46,7 +46,7 @@ from experiments.runner import JournalBudget, Policy, PolicyError, _exact_money,
 from round_robin.database.models import utcnow
 from round_robin.providers.base import OUTPUT_TOKENS, PROVIDERS, ProviderFailure, ProviderRequest, ProviderResult, receipt_provenance
 from round_robin.providers.http import HTTPProvider, request_contract_hash
-from round_robin.orchestration.protocol import correction_required, policy_descriptor, recovery_fits, next_stage
+from round_robin.orchestration.protocol import correction_required, policy_descriptor, recovery_fits, next_stage, resolve_policy
 from round_robin.research.calculator import lifecycle_total
 from round_robin.schemas.briefs import DraftBrief
 from round_robin.schemas.common import Contract, Hash, Id, Money, ShortText
@@ -390,9 +390,8 @@ class FundedStudyRunner:
         if journal.mode != "explicit_live_study" or journal.path != approval.journal_directory.expanduser().resolve():
             raise StudyBlocked("study_journal_profile_or_authority_path_mismatch")
         self.journal, self.approval, self.manifest = journal, approval, manifest
-        self.configuration = {**provider_configuration.model_dump(mode="json"), "mode": "live", "request_contract_hash": request_contract_hash(), "discussion_policy": policy_descriptor(), "study_workflow_policies": {arm: policy_descriptor(arm) for arm in WORKFLOWS}, "study_protocol_version": "fixed-evidence-claim-correction-v2"}
+        self.configuration = {**provider_configuration.model_dump(mode="json"), "mode": "live", "request_contract_hash": request_contract_hash(), "study_protocol_version": "fixed-evidence-claim-correction-v2"}
         self.manifest_hash = fingerprint(manifest.model_dump(mode="json"))
-        self.configuration_hash = fingerprint(self.configuration)
         self.plan = trial_plan(manifest, approval.execution_order_seed)
         self._preregistered_trials = {trial.trial_id: trial for trial in self.plan}
         self.cases = {case.task_id: case for case in manifest.tasks}
@@ -401,6 +400,26 @@ class FundedStudyRunner:
         self._discussion_runs = {}
         self.sleeper = sleeper
         self.ledger = StudyLedger(journal, approval)
+        existing = self.ledger._state()["batches"].get(approval.batch_id)
+        if existing:
+            retained = _read_private_json(self.artifacts / "provider-configuration.json")
+            if (type(retained) is not dict
+                    or fingerprint(retained) != (existing.get("metadata") or {}).get("configuration_hash")):
+                raise StudyBlocked("frozen_provider_configuration_changed_or_expired")
+            # Only retained, journal-bound identities may replace new defaults.
+            # The provider contract and every funding/input field still match.
+            self.configuration = {**self.configuration,
+                "discussion_policy": retained.get("discussion_policy"),
+                "study_workflow_policies": retained.get("study_workflow_policies")}
+        else:
+            try:
+                self.configuration = {**self.configuration,
+                    "discussion_policy": policy_descriptor(),
+                    "study_workflow_policies": {arm: policy_descriptor(arm) for arm in WORKFLOWS}}
+            except ValueError:
+                raise StudyBlocked("frozen_discussion_policy_incompatible") from None
+        self._verify_discussion_policies()
+        self.configuration_hash = fingerprint(self.configuration)
         self.ledger.open_batch(approval.batch_id, metadata={"approval_hash": fingerprint(approval.model_dump(mode="json")), "manifest_hash": self.manifest_hash, "configuration_hash": self.configuration_hash, "trial_plan_hash": fingerprint([asdict(trial) for trial in self.plan]), "owner_id": approval.owner_id, "deployment_id": approval.deployment_id})
         self.providers = provider_registry or {provider: HTTPProvider(provider, self.configuration) for provider in PROVIDERS}
         if provider_registry is None and any(not self.providers[provider].api_key for provider in PROVIDERS):
@@ -409,14 +428,33 @@ class FundedStudyRunner:
         private_write(self.artifacts / "provider-configuration.json", self.configuration)
         private_write(self.artifacts / "preregistered-trial-plan.json", [asdict(trial) for trial in self.plan])
 
+    def _verify_discussion_policies(self):
+        try:
+            if self.configuration.get("discussion_policy") is None:
+                raise ValueError("Missing study discussion policy")
+            resolve_policy(self.configuration, production=True)
+            workflows = self.configuration["study_workflow_policies"]
+            if type(workflows) is not dict or set(workflows) != set(WORKFLOWS):
+                raise ValueError("Invalid study workflow policies")
+            for arm, descriptor in workflows.items():
+                if descriptor is None:
+                    raise ValueError("Missing study workflow policy")
+                resolve_policy({"discussion_policy": descriptor}, profile=arm)
+        except (KeyError, TypeError, ValueError):
+            raise StudyBlocked("frozen_discussion_policy_incompatible") from None
+
+    def _workflow_configuration(self, trial):
+        return {"discussion_policy": self.configuration["study_workflow_policies"][trial.workflow]}
+
     def _authority(self):
         if self.approval.expires_at <= utcnow():
             raise StudyBlocked("study_approval_expired")
         manifest = FrozenStudyManifest.model_validate(_checked_file(self.approval.manifest))
         if fingerprint(manifest.model_dump(mode="json")) != self.manifest_hash or fingerprint(self.manifest.model_dump(mode="json")) != self.manifest_hash:
             raise StudyBlocked("frozen_study_manifest_changed")
+        self._verify_discussion_policies()
         current = ProviderConfiguration.model_validate(_checked_file(self.approval.provider_configuration))
-        if current.expires_at <= utcnow() or fingerprint({**current.model_dump(mode="json"), "mode": "live", "request_contract_hash": request_contract_hash(), "discussion_policy": policy_descriptor(), "study_workflow_policies": {arm: policy_descriptor(arm) for arm in WORKFLOWS}, "study_protocol_version": "fixed-evidence-claim-correction-v2"}) != self.configuration_hash or fingerprint(self.configuration) != self.configuration_hash:
+        if current.expires_at <= utcnow() or fingerprint({**current.model_dump(mode="json"), "mode": "live", "request_contract_hash": request_contract_hash(), "discussion_policy": self.configuration["discussion_policy"], "study_workflow_policies": self.configuration["study_workflow_policies"], "study_protocol_version": "fixed-evidence-claim-correction-v2"}) != self.configuration_hash or fingerprint(self.configuration) != self.configuration_hash:
             raise StudyBlocked("frozen_provider_configuration_changed_or_expired")
 
     def _run_id(self, trial):
@@ -570,7 +608,8 @@ class FundedStudyRunner:
                 delay = failure.retry_after if failure.retry_after is not None else 2.5
                 if not math.isfinite(delay) or delay < 0:
                     delay = 2.5
-                if not recovery_fits(stage=stage, remaining_seconds=600-self._elapsed(run_id), wait_seconds=delay):
+                if not recovery_fits(stage=stage, remaining_seconds=600-self._elapsed(run_id), wait_seconds=delay,
+                        configuration=self._workflow_configuration(trial), profile=trial.workflow):
                     break
                 self.sleeper(delay)
             except (PolicyError, StudyBlocked, ValueError) as failure:
@@ -619,7 +658,8 @@ class FundedStudyRunner:
             else:
                 records.extend(self._parallel(trial, "proposal", PROVIDERS, []))
             proposals = [record for record in records if record["stage"] == "proposal" and record["output"]]
-            following = next_stage("proposals", [record["provider"] for record in proposals], profile=trial.workflow)
+            following = next_stage("proposals", [record["provider"] for record in proposals], profile=trial.workflow,
+                configuration=self._workflow_configuration(trial))
             enough = following != "publication"
             peers = proposals
             if following == "critique":
@@ -629,7 +669,8 @@ class FundedStudyRunner:
                 records.append(evidence_review)
                 criticism = any(item["severity"] in {"material", "critical"} and item["status"] in {"open", "answered_pending_review"}
                                 for item in self._discussion_runs[run_id].configuration.get("discussion_issues", []))
-                if next_stage("evidence_review", profile=trial.workflow, material_findings=criticism) == "revision":
+                if next_stage("evidence_review", profile=trial.workflow, material_findings=criticism,
+                        configuration=self._workflow_configuration(trial)) == "revision":
                     revision_peers = [record for record in [*proposals, *critiques, evidence_review] if record["output"]]
                     revisions = self._parallel(trial, "revision", [record["provider"] for record in proposals], revision_peers)
                     records.extend(revisions)
@@ -640,7 +681,8 @@ class FundedStudyRunner:
                 synthesizer = self.approval.baseline_provider if trial.workflow == "single_provider" else self.approval.synthesizer
                 synthesis = self._call(trial, "synthesis", "synthesis", synthesizer, peers, finish_role="synthesis", fallbacks=() if trial.workflow == "single_provider" else self.configuration["fallbacks"]["synthesis"])
                 records.append(synthesis)
-                if next_stage("synthesis", [synthesis["provider"]] if synthesis["output"] else [], profile=trial.workflow) == "audit":
+                if next_stage("synthesis", [synthesis["provider"]] if synthesis["output"] else [], profile=trial.workflow,
+                        configuration=self._workflow_configuration(trial)) == "audit":
                     auditor = self.approval.baseline_provider if trial.workflow == "single_provider" else next((provider for provider in [self.approval.auditor, *self.configuration["fallbacks"]["audit"]] if provider != synthesis["provider"]), None)
                     if auditor is None:
                         audit = {"id": "audit", "provider": None, "stage": "audit", "output": None, "attempt_ids": [], "failures": [{"error_code": "independent_auditor_unavailable"}], "active_seconds": self._elapsed(run_id)}
@@ -649,7 +691,8 @@ class FundedStudyRunner:
                     records.append(audit)
                     if audit["output"] and correction_required(audit_passed=audit["output"].get("audit_passed"),
                             critical_defects=audit["output"].get("critical_defects", []), iteration=0,
-                            open_objections=self._discussion_runs[run_id].configuration.get("discussion_issues", [])):
+                            open_objections=self._discussion_runs[run_id].configuration.get("discussion_issues", []),
+                            configuration=self._workflow_configuration(trial), profile=trial.workflow):
                         try:
                             with self.mutex:
                                 self._authority()

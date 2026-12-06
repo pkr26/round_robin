@@ -1,74 +1,79 @@
-"""Pure, versioned decisions shared by durable and experimental executors.
+"""Pure discussion decisions selected by each run's retained policy identity.
 
 The graph is deliberately finite. Resource bounds protect an opportunity for
 mandatory review; they cannot promise provider availability or factual truth.
 """
-from hashlib import sha256
-import json
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from .protocol_versions import (
+    BOUNDED_REVIEW_V2, BOUNDED_REVIEW_V3, LEGACY_POLICY_VERSION,
+    PROFILE_POLICY_VERSION, PolicyEngine, PolicyVersion,
+)
 
 
-POLICY = {
-    "version": "bounded-independent-review-v2",
-    "stages": ["intake", "proposals", "synthesis", "audit", "publication"],
-    "independent_proposals": 3,
-    "minimum_proposals": 2,
-    "maximum_corrections": 1,
-    "maximum_logical_calls": 2,
-    "maximum_infrastructure_claims": 3,
-    "request_bound_seconds": 90,
-    "persistence_margin_seconds": 25,
-    "retry_not_before": True,
-    "correction_requires_material_target": True,
-    "profiles": {
-        "independent_review": {"minimum_proposals": 2, "after_proposals": "synthesis"},
-        "single_provider": {"minimum_proposals": 1, "after_proposals": "synthesis"},
-        "bounded_debate": {"minimum_proposals": 2, "after_proposals": "critique"},
-    },
-}
+CURRENT_POLICY_VERSION = PROFILE_POLICY_VERSION
+POLICY_REGISTRY = MappingProxyType({
+    BOUNDED_REVIEW_V2.version: BOUNDED_REVIEW_V2,
+    BOUNDED_REVIEW_V3.version: BOUNDED_REVIEW_V3,
+})
+# Historical authoring/probe compatibility. Neither identity nor execution reads
+# this mutable copy; deployed changes add a named immutable registry entry.
+POLICY = BOUNDED_REVIEW_V2.policy
 
 
-def policy_descriptor(profile="independent_review"):
-    if profile not in POLICY["profiles"]:
-        raise ValueError("Unsupported discussion policy profile")
-    return {"version": POLICY["version"], "profile": profile,
-            "sha256": sha256(json.dumps({"policy": POLICY, "profile": profile}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
+@dataclass(frozen=True)
+class ResolvedPolicy:
+    version: PolicyVersion
+    profile: str
+
+
+def policy_descriptor(profile="independent_review", *, version=None):
+    selected = CURRENT_POLICY_VERSION if version is None else version
+    if type(selected) is not str or selected not in POLICY_REGISTRY:
+        raise ValueError("Unsupported discussion policy version")
+    return POLICY_REGISTRY[selected].descriptor(profile)
+
+
+def resolve_policy(configuration=None, *, profile=None, production=False):
+    if configuration is not None and type(configuration) is not dict:
+        raise ValueError("Invalid discussion policy configuration")
+    frozen = None if configuration is None else configuration.get("discussion_policy")
+    if frozen is None:
+        # A missing historical marker never follows the current-version pointer.
+        selected = POLICY_REGISTRY[LEGACY_POLICY_VERSION]
+        selected_profile = "independent_review" if profile is None else profile
+        selected.descriptor(selected_profile)
+    else:
+        if (type(frozen) is not dict or set(frozen) != {"version", "profile", "sha256"}
+                or any(type(frozen[key]) is not str for key in ("version", "profile", "sha256"))):
+            raise ValueError("Invalid discussion policy descriptor")
+        selected = POLICY_REGISTRY.get(frozen["version"])
+        if selected is None or frozen != selected.descriptor(frozen["profile"]):
+            raise ValueError("Unsupported discussion policy identity")
+        selected_profile = frozen["profile"]
+        if profile is not None and profile != selected_profile:
+            raise ValueError("Discussion policy profile mismatch")
+    if production and selected_profile != "independent_review":
+        raise ValueError("Unsupported production discussion profile")
+    return ResolvedPolicy(selected, selected_profile)
 
 
 def verify_policy(configuration):
-    # Legacy accepted runs retain their finite graph/counters. Safety repairs
-    # do not add calls or renew their allowance. Unknown identities fail closed.
-    frozen = configuration.get("discussion_policy")
-    return frozen is None or frozen == policy_descriptor()
+    try:
+        resolve_policy(configuration, production=True)
+        return True
+    except (ValueError, TypeError, KeyError):
+        return False
 
 
-def next_stage(current, successful_providers=(), *, profile="independent_review",
+def next_stage(current, successful_providers=(), *, profile=None, configuration=None,
                confirmation_required=False, material_findings=False, correction_admitted=False):
-    """Transition after a settled barrier; executor separately proves admission.
-
-    Distinct successful identities, rather than response count, satisfy quorum.
-    Experiments explicitly select their ablation profile; production uses only
-    independent_review. All profiles terminate after the separately bounded
-    correction decision.
-    """
-    if profile not in POLICY["profiles"]:
-        raise ValueError("Unsupported discussion policy profile")
-    successful = len(set(successful_providers))
-    if current == "intake":
-        return "publication" if not successful else "awaiting_input" if confirmation_required else "proposals"
-    if current in {"proposal", "proposals"}:
-        selected = POLICY["profiles"][profile]
-        return selected["after_proposals"] if successful >= selected["minimum_proposals"] else "publication"
-    if current == "critique" and profile == "bounded_debate":
-        return "evidence_review"
-    if current == "evidence_review" and profile == "bounded_debate":
-        return "revision" if material_findings else "synthesis"
-    if current == "revision" and profile == "bounded_debate":
-        return "synthesis"
-    if current == "synthesis":
-        return "audit" if successful else "publication"
-    if current == "audit":
-        return "synthesis" if correction_admitted else "publication"
-    raise ValueError("Unsupported discussion stage")
+    """Transition after a settled barrier using the selected executable version."""
+    selected = resolve_policy(configuration, profile=profile)
+    return selected.version.engine.next_stage(selected.version.policy, current, successful_providers,
+        profile=selected.profile, confirmation_required=confirmation_required,
+        material_findings=material_findings, correction_admitted=correction_admitted)
 
 
 def finish_reserve_seconds(configuration):
@@ -78,38 +83,39 @@ def finish_reserve_seconds(configuration):
     return max(float(disclosed), minimum_finish_seconds(configuration))
 
 
-def mandatory_tail_seconds(stage, reserved_seconds=190):
-    # The configured tail may be larger, never smaller than two bounded calls
-    # plus five seconds of per-stage persistence. Retry/fallback is contingent
-    # unless separately admitted against the original remaining allowance.
-    tail = max(190.0, float(reserved_seconds))
-    return 0.0 if stage == "audit" else tail / 2 if stage == "synthesis" else tail
+def mandatory_tail_seconds(stage, reserved_seconds=190, configuration=None, *, profile=None):
+    selected = resolve_policy(configuration, profile=profile)
+    return selected.version.engine.mandatory_tail_seconds(selected.version.policy, stage, reserved_seconds)
 
 
 def request_window_seconds(*, stage, remaining_seconds, reserved_finish_seconds=190,
-                           wait_seconds=0, capacity_delay_seconds=0):
-    protected = (mandatory_tail_seconds(stage, reserved_finish_seconds) + POLICY["persistence_margin_seconds"]
-                 + max(0.0, wait_seconds) + max(0.0, capacity_delay_seconds))
-    return remaining_seconds - protected
+                           wait_seconds=0, capacity_delay_seconds=0, configuration=None, profile=None):
+    selected = resolve_policy(configuration, profile=profile)
+    return selected.version.engine.request_window_seconds(selected.version.policy,
+        stage=stage, remaining_seconds=remaining_seconds, reserved_finish_seconds=reserved_finish_seconds,
+        wait_seconds=wait_seconds, capacity_delay_seconds=capacity_delay_seconds)
 
 
 def recovery_fits(*, stage, remaining_seconds, wait_seconds, request_seconds=90,
-                  reserved_finish_seconds=190, capacity_delay_seconds=0):
-    return request_window_seconds(stage=stage, remaining_seconds=remaining_seconds,
-        reserved_finish_seconds=reserved_finish_seconds, wait_seconds=wait_seconds,
-        capacity_delay_seconds=capacity_delay_seconds) > max(0.0, request_seconds)
+                  reserved_finish_seconds=190, capacity_delay_seconds=0, configuration=None, profile=None):
+    selected = resolve_policy(configuration, profile=profile)
+    return selected.version.engine.recovery_fits(selected.version.policy,
+        stage=stage, remaining_seconds=remaining_seconds, wait_seconds=wait_seconds,
+        request_seconds=request_seconds, reserved_finish_seconds=reserved_finish_seconds,
+        capacity_delay_seconds=capacity_delay_seconds)
 
 
-def optional_cutoff_reached(*, remaining_seconds, reserved_finish_seconds=190, capacity_delay_seconds=0):
-    return remaining_seconds <= mandatory_tail_seconds("proposal", reserved_finish_seconds) + max(0.0, capacity_delay_seconds) + POLICY["persistence_margin_seconds"]
+def optional_cutoff_reached(*, remaining_seconds, reserved_finish_seconds=190,
+                            capacity_delay_seconds=0, configuration=None, profile=None):
+    selected = resolve_policy(configuration, profile=profile)
+    return selected.version.engine.optional_cutoff_reached(selected.version.policy,
+        remaining_seconds=remaining_seconds, reserved_finish_seconds=reserved_finish_seconds,
+        capacity_delay_seconds=capacity_delay_seconds)
 
 
-def correction_required(*, audit_passed, critical_defects=(), iteration=0, open_objections=()):
-    if iteration >= POLICY["maximum_corrections"]:
-        return False
-    unresolved = any(item.get("severity") in {"material", "critical"}
-                     and item.get("status", "open") in {"open", "answered_pending_review"}
-                     for item in open_objections)
-    # A negative boolean alone does not supply an actionable correction target.
-    target = bool(critical_defects) or unresolved
-    return target and (audit_passed is not True or bool(critical_defects) or unresolved)
+def correction_required(*, audit_passed, critical_defects=(), iteration=0, open_objections=(),
+                        configuration=None, profile=None):
+    selected = resolve_policy(configuration, profile=profile)
+    return selected.version.engine.correction_required(selected.version.policy,
+        audit_passed=audit_passed, critical_defects=critical_defects,
+        iteration=iteration, open_objections=open_objections)

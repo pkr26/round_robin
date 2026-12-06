@@ -11,7 +11,7 @@ from round_robin.providers.inference import OUTPUT_TOKENS, inference_settings
 from round_robin.schemas.provider_configuration import LatencyConfiguration
 
 from .budget import BudgetDenied
-from .protocol import finish_reserve_seconds, recovery_fits, request_window_seconds
+from .protocol import finish_reserve_seconds, recovery_fits, request_window_seconds, verify_policy
 
 
 def useful_deadline_seconds(configuration, stage):
@@ -30,18 +30,21 @@ def request_timeout_seconds(configuration, stage, provider, remaining_seconds, *
     First calls can use an exact useful minimum. Recovery retains the existing
     stricter requirement that its entire 90/150-second request bound fits.
     """
+    if not verify_policy(configuration):
+        raise BudgetDenied("discussion_policy_incompatible")
     if stage not in OUTPUT_TOKENS:
         raise BudgetDenied("invalid_request_limits")
     hard_bound = inference_settings(configuration, provider, stage).timeout_seconds
     reserve = finish_reserve_seconds(configuration)
     available = request_window_seconds(stage=stage, remaining_seconds=remaining_seconds,
         reserved_finish_seconds=reserve, wait_seconds=wait_seconds,
-        capacity_delay_seconds=capacity_delay_seconds)
+        capacity_delay_seconds=capacity_delay_seconds, configuration=configuration)
     timeout = min(float(hard_bound), available)
     if (not timeout >= useful_deadline_seconds(configuration, stage)
             or retry and not recovery_fits(stage=stage, remaining_seconds=remaining_seconds,
                 wait_seconds=wait_seconds, request_seconds=hard_bound,
-                reserved_finish_seconds=reserve, capacity_delay_seconds=capacity_delay_seconds)):
+                reserved_finish_seconds=reserve, capacity_delay_seconds=capacity_delay_seconds,
+                configuration=configuration)):
         raise BudgetDenied("finish_time_reserve")
     return timeout
 

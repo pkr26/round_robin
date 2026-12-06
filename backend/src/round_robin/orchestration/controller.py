@@ -310,12 +310,14 @@ def _proposal_cutoff_reached(session, run):
     if not optional_cutoff_reached(
         remaining_seconds=remaining_active(run), reserved_finish_seconds=reserved_finish,
         capacity_delay_seconds=capacity_delay_seconds(session, exclude_run_id=run.id),
+        configuration=run.configuration,
     ):
         return False
     observed_at = _ordered_progress_time(session, run)
     return optional_cutoff_reached(
         remaining_seconds=remaining_active(run, now=observed_at), reserved_finish_seconds=reserved_finish,
         capacity_delay_seconds=capacity_delay_seconds(session, exclude_run_id=run.id),
+        configuration=run.configuration,
     )
 
 
@@ -350,7 +352,9 @@ def _reserve_correction(session, run):
     finish = run.configuration.get("finish_policy", {})
     observed_at = _ordered_progress_time(session, run)
     capacity_delay = capacity_delay_seconds(session, exclude_run_id=run.id)
-    if remaining_active(run, now=observed_at) <= max(190, int(finish.get("reserved_active_seconds", 190))) + capacity_delay + 25:
+    if optional_cutoff_reached(remaining_seconds=remaining_active(run, now=observed_at),
+            reserved_finish_seconds=max(190, int(finish.get("reserved_active_seconds", 190))),
+            capacity_delay_seconds=capacity_delay, configuration=run.configuration):
         return False
     try:
         hold = checked_finish_hold(session, run, lock=True)
@@ -369,7 +373,7 @@ def _reserve_correction(session, run):
             return False
         hold.metadata_json = {**hold.metadata_json, "roles_remaining": ["synthesis", "audit"], "iteration": 1}
         run.configuration = {**run.configuration, "stage_iteration": 1}
-        run.stage = next_stage("audit", correction_admitted=True)
+        run.stage = next_stage("audit", correction_admitted=True, configuration=run.configuration)
         append_event(session, run, "audit.correction_scheduled", {
             "stage_iteration": 1, "reserved_usd": hold.reserved_usd,
         })
@@ -384,7 +388,7 @@ def _reserve_correction(session, run):
     hold.reserved_usd = str(amount(hold.reserved_usd) + reserved)
     hold.metadata_json = {**hold.metadata_json, "roles_remaining": ["synthesis", "audit"], "initial_reserved_usd": str(reserved), "correction_reserved_usd": str(reserved)}
     run.configuration = {**run.configuration, "stage_iteration": 1}
-    run.stage = next_stage("audit", correction_admitted=True)
+    run.stage = next_stage("audit", correction_admitted=True, configuration=run.configuration)
     append_event(session, run, "audit.correction_scheduled", {"stage_iteration": 1, "reserved_usd": str(reserved)})
     return True
 
@@ -667,7 +671,8 @@ def _advance_run(session, run):
             if changes and not questions:
                 questions = ["Review the proposed brief changes and explicitly confirm the final brief before comparison."]
             run.configuration = {**run.configuration, "proposed_brief": run.input_snapshot, "proposed_changes": changes, "questions": questions}
-            transition = next_stage("intake", [successful.provider], confirmation_required=bool(questions))
+            transition = next_stage("intake", [successful.provider], confirmation_required=bool(questions),
+                configuration=run.configuration)
             if transition == "awaiting_input":
                 waiting = list(session.scalars(select(Run.id).where(Run.owner_id == run.owner_id, Run.status == "awaiting_input", Run.id != run.id)))
                 if len(waiting) >= 3:
@@ -681,13 +686,15 @@ def _advance_run(session, run):
                 return
             run.stage = transition
         elif run.stage == "proposals":
-            transition = next_stage("proposals", [step.provider for step in steps if step.status == "succeeded"])
+            transition = next_stage("proposals", [step.provider for step in steps if step.status == "succeeded"],
+                configuration=run.configuration)
             if transition == "publication":
                 finalize_run(session, run, reason="insufficient_independent_proposals")
                 return
             run.stage = transition
         elif run.stage == "synthesis":
-            transition = next_stage("synthesis", [step.provider for step in steps if step.status == "succeeded"])
+            transition = next_stage("synthesis", [step.provider for step in steps if step.status == "succeeded"],
+                configuration=run.configuration)
             if transition == "publication":
                 finalize_run(session, run, reason="synthesis_unavailable")
                 return
@@ -701,7 +708,8 @@ def _advance_run(session, run):
             good = good and not any(item.get("severity") in {"material", "critical"} and item.get("status") in {"open", "answered_pending_review"} for item in issues)
             needs_correction = audit and correction_required(audit_passed=audit.result_json["output"].get("audit_passed"),
                 critical_defects=audit.result_json["output"].get("critical_defects", []),
-                iteration=run.configuration.get("stage_iteration", 0), open_objections=issues)
+                iteration=run.configuration.get("stage_iteration", 0), open_objections=issues,
+                configuration=run.configuration)
             if needs_correction and _reserve_correction(session, run):
                 run.version += 1
                 _ensure_steps(session, run)

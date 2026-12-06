@@ -213,9 +213,10 @@
       "severity": "low",
       "class": "fix when the module is touched, or delete with it",
       "fix_order": 18,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/batch-orchestration-control-11/probe_f8_policy_deploy_api.py",
-      "test": "backend/tests/test_audit_meeting_behavior.py::test_orchestration_control_8"
+      "test": "backend/tests/test_audit_meeting_behavior.py::test_orchestration_control_8",
+      "resolution_scope": "Immutable registered policy definitions and executable engines preserve each run's frozen version. New profile-local identities omit unrelated profiles; exact historical v2 descriptors and missing/null legacy identities remain executable. All production transition, timing and recovery paths resolve the saved policy. Unsupported clarification is rejected before mutation, and experimental study arms retain their frozen profile dispatch. Production still rejects experimental profiles."
     },
     {
       "id": "persistence-schema-2",

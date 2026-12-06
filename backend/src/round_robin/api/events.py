@@ -323,6 +323,9 @@ def clarify(run_id: str, body: Clarification, request: Request, owner=Depends(re
         run = owned_run(session, run_id, owner, lock=True)
         if run.status != "awaiting_input" or run.version != body.expected_run_version:
             fail("clarification_stale", "This input request is no longer current")
+        from round_robin.orchestration.protocol import verify_policy
+        if not verify_policy(run.configuration):
+            fail("discussion_policy_incompatible", "This meeting uses an unsupported discussion policy. Its saved results remain available; create a linked follow-up with a fresh preflight.")
         if run.input_expires_at and aware(run.input_expires_at) <= utcnow():
             fail("input_expired", "The input wait expired; create a linked follow-up")
         if not 2 <= sum(option.role == "candidate" for option in body.brief.options) <= 4 or body.brief.horizon_months is None:

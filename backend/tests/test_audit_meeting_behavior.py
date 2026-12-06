@@ -55,7 +55,7 @@ def test_api_meetings_events_8(client, application):
         assert session.scalar(select(Attempt.id).where(Attempt.run_id == run_id)) is None
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="orchestration-control-8")
+@pytest.mark.audit_case("orchestration-control-8")
 def test_orchestration_control_8(client, application, monkeypatch):
     brief = sample_brief().model_copy(update={"horizon_months": None})
     started = start(client, create(client, brief=brief.model_dump(mode="json")))

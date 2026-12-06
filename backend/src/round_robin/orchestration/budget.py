@@ -449,7 +449,8 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
     configured_seconds = current.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
     finish_seconds = float(configured_seconds)
     if current.configuration.get("discussion_policy"):
-        finish_seconds = mandatory_tail_seconds("proposal", max(finish_seconds, minimum_finish_seconds(current.configuration)))
+        finish_seconds = mandatory_tail_seconds("proposal", max(finish_seconds, minimum_finish_seconds(current.configuration)),
+            current.configuration)
     protected_seconds = finish_seconds * (len(roles) - int(finish_role in roles)) / 2
     if not (model_call and kind == "model") and remaining_active(current) <= protected_seconds + 25:
         raise BudgetDenied("finish_time_reserve")

@@ -12,6 +12,7 @@ from round_robin.providers.inference import inference_enabled
 from .budget import BudgetDenied, aware, checked_finish_hold, validate_run_ledger, remaining_active
 from .circuits import provider_eligible
 from .deadline_policy import request_timeout_seconds
+from .protocol import verify_policy
 
 MANUAL_RETRY_CODES = {"connection_failure", "timeout", "rate_limited", "rate_limit", "provider_unavailable", "server_error", "transient", "transport_failure", "response_limit", "schema_invalid", "invalid_reference", "missing_audit_result", "malformed_response", "truncated", "empty", "worker_lost", "worker_lost_after_authorization", "lease_expired", "persistence_failed"}
 
@@ -55,6 +56,8 @@ def manual_final_role_recovery(session, run, step, *, steps=None):
 def retryable_steps(session, run, *, steps=None):
     """One eligibility policy for visible Retry and retained finish money."""
     if run.status not in {"failed", "completed_with_limitations"}:
+        return []
+    if not verify_policy(run.configuration):
         return []
     if (run.configuration.get("invalid_frozen_inputs") is True
             or run.configuration.get("discussion_integrity_failed") is True
@@ -148,6 +151,8 @@ class Recovery:
 
 def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, logical_claims=None, capacity_delay_seconds=0,
                   eligible_providers=None, failed_providers=()):
+    if not verify_policy(run.configuration):
+        return Recovery(False)
     calls = step.calls if logical_calls is None else logical_calls
     claims = step.infrastructure_claims if logical_claims is None else logical_claims
     call_limit = min(2, int(run.configuration.get("limits", {}).get("max_calls_per_step", 2)))
