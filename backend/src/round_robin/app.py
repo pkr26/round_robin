@@ -215,6 +215,16 @@ def create_app(database_url: str | None = None, *, settings: Settings | None = N
                     return JSONResponse({"status": "not_ready", "reason": "durability_compromised"}, status_code=503)
         except Exception:
             return JSONResponse({"status": "not_ready", "reason": "database_or_migrations_unavailable"}, status_code=503)
+        # SQLite is the offline fixture profile; supported PostgreSQL stacks
+        # also require a fresh proof from a core consumer of this task queue.
+        if engine.dialect.name != "sqlite":
+            from .operations.runtime_readiness import runtime_readiness
+            reason = runtime_readiness(configuration.broker_url, configuration.task_queue,
+                                       configuration.worker_ready_destination)
+            if marker_pending(configuration.artifact_directory, control_directory=configuration.durability_control_directory):
+                return JSONResponse({"status": "not_ready", "reason": "durability_compromised"}, status_code=503)
+            if reason:
+                return JSONResponse({"status": "not_ready", "reason": reason}, status_code=503)
         return {"status": "ready", "schema_version": configuration.schema_version}
 
     return application

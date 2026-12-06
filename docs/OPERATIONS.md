@@ -16,6 +16,15 @@ The supervisor starts this project's PostgreSQL and Redis services, applies Alem
 
 Ctrl+C stops the supervisor's application processes. PostgreSQL volumes and saved comparisons remain. `docker compose stop postgres redis` stops this project's services without deleting their data. Existing processes on ports 3000 or 8000 must be stopped before starting another supervisor.
 
+Once startup succeeds, an unexpected text-worker exit restarts that worker
+after delays of 1, 2, 4, 8, 16 and then at most 30 seconds. A minute of worker
+uptime resets the delay. Its old process group is cleaned before replacement;
+the API, dispatcher and web process keep running. Their own exits, an initial
+startup failure or an inability to launch a replacement still stop the workspace.
+Ctrl+C or SIGTERM cancels a pending replacement and closes the owned processes.
+Startup has a fifteen-second deadline and verifies the invocation's exact worker
+identity through `/ready` before advertising the workspace.
+
 ```sh
 uv run python scripts/dev.py --check
 uv run python scripts/dev.py --skip-services
@@ -32,6 +41,7 @@ uv run python scripts/dev.py --skip-services
 | `ROUND_ROBIN_EXECUTION_MODE` | `simulated` |
 | `ROUND_ROBIN_PAID_ACCESS` | `0` |
 | `ROUND_ROBIN_TASK_QUEUE` | `round_robin`; verification uses a separate generated queue |
+| `ROUND_ROBIN_WORKER_READY_DESTINATION` | The supervisor assigns its own unique Celery hostname; separately supervised services can optionally name the expected core worker |
 
 The saved sample remains fictional. Simulated runs process the user's actual saved brief through simulated adapters and retain that label in their reports. Saving or correcting a draft, preflight, reading evidence and exporting an existing report require no inference.
 
@@ -46,7 +56,20 @@ uv run python -m round_robin.ops usage-inspect
 uv run python -m round_robin.ops purge-inspect
 ```
 
-`config-check` validates the configured profile and actual migration head without calling providers. `/health` reports process/configuration state; `/ready` also checks database/schema compatibility and restoration quarantine. A configured funding flag does not prove a provider connection or override policy locks.
+`config-check` validates the configured profile and actual migration head without calling providers. `/health` reports process/configuration state; `/ready` also checks database/schema compatibility and restoration quarantine. PostgreSQL stacks additionally require a fresh response from an active core consumer of the configured task queue, and the configured destination when supplied. An image-only or unrelated worker cannot satisfy that proof. SQLite factories used by offline tests and synthetic restoration retain database-only readiness. A configured funding flag does not prove a provider connection or override policy locks.
+
+Core consumers retry broker connections indefinitely, including startup and
+mid-run reconnects. Publishing retains finite, nonretrying behavior, with work
+intentions preserved in PostgreSQL for reconciliation. A broker outage does not
+renew an active deadline, authorize another paid request or release an uncertain
+charge. A long outage can still exhaust a meeting's existing allowance.
+
+The worker proof uses a short owned probe process, a nonretrying control message
+and an atomic two-second Redis receipt. It creates no reply queue or paid task.
+The API bounds the probe and cleanup, reaps its process, and admits only one probe
+at a time. A failed or concurrent proof returns a fixed unavailable reason;
+existing storage/quarantine reasons retain priority. This health failure does not
+set a durability gate or spending lock. See [Worker recovery](WORKER_RECOVERY_ADR.md).
 
 ```sh
 uv run python -m round_robin.ops drain

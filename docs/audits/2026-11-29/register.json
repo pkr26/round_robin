@@ -246,9 +246,10 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 20,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/side/units/worker-dispatch/probes/p02_worker_runtime_broker_restart.py",
-      "test": "backend/tests/test_audit_supervisor_behavior.py::test_worker_dispatch_1"
+      "test": "backend/tests/test_audit_supervisor_behavior.py::test_worker_dispatch_1",
+      "resolution_scope": "Core worker consumer retries are unlimited while publication remains finite. The local supervisor restarts only an unexpectedly exited text worker with positive capped backoff and owned-group cleanup, preserving healthy siblings and shutdown control. PostgreSQL readiness verifies an active matching core consumer through a bounded probe and expiring receipt; startup requires its own worker identity. SQLite remains an offline fixture profile. No paid authority, deadline or ledger state is renewed by broker recovery."
     },
     {
       "id": "worker-dispatch-2",

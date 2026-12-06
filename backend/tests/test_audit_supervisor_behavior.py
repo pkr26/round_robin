@@ -12,7 +12,7 @@ from scripts import dev
 from scripts.serve_prototype import PreviewHandler
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="worker-dispatch-1")
+@pytest.mark.audit_case("worker-dispatch-1")
 def test_worker_dispatch_1(monkeypatch):
     """A worker that exits during a broker outage should not take the UI and API down."""
     handlers, launches, terminated = {}, [], []
@@ -30,9 +30,11 @@ def test_worker_dispatch_1(monkeypatch):
         return process
 
     iterations = 0
+    clock = 0.0
 
     def step_supervisor(_seconds):
-        nonlocal iterations
+        nonlocal iterations, clock
+        clock += _seconds
         iterations += 1
         workers = [process for command, process in launches if "celery" in command]
         if iterations == 1:
@@ -48,7 +50,7 @@ def test_worker_dispatch_1(monkeypatch):
     monkeypatch.setattr(dev.subprocess, "run", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(dev.subprocess, "Popen", launch)
     monkeypatch.setattr(dev.signal, "signal", handlers.__setitem__)
-    monkeypatch.setattr(dev.time, "sleep", step_supervisor)
+    monkeypatch.setattr(dev, "time", SimpleNamespace(sleep=step_supervisor, monotonic=lambda: clock))
     monkeypatch.setattr(dev, "terminate_owned", lambda processes: terminated.extend(processes))
 
     status = dev.main()
