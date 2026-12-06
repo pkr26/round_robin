@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace
 from uuid import uuid4
 
+from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
 
@@ -143,6 +144,9 @@ def test_backup_rejects_unrestorable_size_before_publication_or_verification(pre
     from round_robin.operations import recovery
     from round_robin.database.models import PolicyBucket
     app, _, _, _, settings = prepared
+    with app.state.session_factory() as session:
+        policy = session.scalar(select(PolicyBucket).where(PolicyBucket.key == 'deployment'))
+        before = policy.spending_locked, dict(policy.metadata_json)
     monkeypatch.setattr(recovery, 'MAX_SNAPSHOT_BYTES', 1)
     destination = tmp_path / 'oversized_backup'
     manifest = settings.artifact_directory.parent / 'deletion-manifest.jsonl'
@@ -152,8 +156,13 @@ def test_backup_rejects_unrestorable_size_before_publication_or_verification(pre
     assert not list(tmp_path.glob('.backup_pending_*'))
     with app.state.session_factory() as session:
         policy = session.scalar(select(PolicyBucket).where(PolicyBucket.key == 'deployment'))
-        assert policy.metadata_json['backup_failure_unresolved']
+        assert not policy.metadata_json.get('backup_failure_unresolved', False)
+        assert not policy.metadata_json.get('durability_compromised', False)
+        assert not policy.metadata_json.get('dispatch_locked', False)
         assert 'last_verified_backup_hash' not in policy.metadata_json
+        assert (policy.spending_locked, policy.metadata_json) == before
+    with TestClient(app) as client:
+        assert client.get('/ready').status_code == 200
 
 
 def test_restore_size_boundary_accepts_exact_limit_and_rejects_one_byte_more(prepared, tmp_path, monkeypatch):

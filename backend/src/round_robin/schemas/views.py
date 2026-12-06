@@ -7,7 +7,7 @@ from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 from round_robin.providers.base import IntakeChange
 
 from .briefs import DraftBrief, PublicTerm
-from .common import Contract, Hash, Id, ShortText
+from .common import Contract, Hash, Id, Money, ShortText
 from .preflight import FinishPolicy, Limits
 from .reports import Readiness
 from .runtime import RuntimeDecisionReport
@@ -83,6 +83,15 @@ class PublicResearchView(Contract):
     query_templates: list[Literal["comparison_v1", "costs_v1", "counterevidence_v1"]] = Field(max_length=3)
 
 
+class FinishCostQuote(Contract):
+    currency: Literal["USD"] = "USD"
+    maximum_usd: Money
+    protected_finish_usd: Money
+    expected_usd: Money | None = None
+    feasible: bool
+    basis: Literal["conservative_bounds"] = "conservative_bounds"
+
+
 class PreflightView(Contract):
     id: Id
     meeting_id: Id
@@ -101,6 +110,7 @@ class PreflightView(Contract):
     mode: Literal["simulated", "live"]
     limits: Limits
     finish_policy: FinishPolicy
+    cost_estimate: FinishCostQuote | None = Field(default=None, exclude_if=lambda value: value is None)
     configuration: dict[str, Any]
     created_at: AwareDatetime
     expires_at: AwareDatetime
@@ -162,6 +172,12 @@ class StoredEvidence(Contract):
         return self
 
 
+class RetryReserve(Contract):
+    amount_usd: Money
+    expires_at: AwareDatetime
+    release_available: bool
+
+
 class Snapshot(Contract):
     run: RunView
     brief: DraftBrief | None
@@ -174,6 +190,7 @@ class Snapshot(Contract):
     proposed_changes: list[IntakeChange] = Field(default_factory=list, max_length=5)
     retry_eligible: bool
     retryable_stages: list[Literal["synthesis", "audit"]] = Field(max_length=2)
+    retry_reserve: RetryReserve | None = Field(default=None, exclude_if=lambda value: value is None)
     change_summary: list[str] = Field(max_length=20)
 
 

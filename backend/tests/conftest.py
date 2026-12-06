@@ -9,11 +9,23 @@ permits only loopback disposable services, including a post-resolution IP check.
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import socket
+from pathlib import Path
 from typing import Any
 
 import pytest
+
+from backend.tests.audit_register import (
+    AUDIT_REGISTER,
+    AuditBehaviorFailure,
+    ROOT,
+    index_test_cases,
+    require_backend_binding,
+    require_backend_outcome,
+    test_runner,
+)
 
 
 PROVIDER_CREDENTIAL_NAMES = (
@@ -34,6 +46,11 @@ class OfflineNetworkBlocked(RuntimeError):
 
 
 _SESSION_BOUNDARY = pytest.MonkeyPatch()
+_AUDIT_CASE = pytest.StashKey[dict]()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "audit_case(id): bind a passing test to its audit register case")
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
@@ -45,6 +62,60 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _SESSION_BOUNDARY.undo()
+
+
+def _is_full_backend_collection(config: pytest.Config) -> bool:
+    if any(config.getoption(option) for option in ("keyword", "markexpr", "ignore", "ignore_glob", "deselect", "lf")):
+        return False
+    test_root = ROOT / "backend/tests"
+    return any(
+        "::" not in arg and test_root.is_relative_to((config.invocation_params.dir / Path(arg)).resolve())
+        for arg in config.args
+    )
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    try:
+        register = json.loads(AUDIT_REGISTER.read_text(encoding="utf-8"))
+        backend = {
+            selector: case for selector, case in index_test_cases(register).items()
+            if test_runner(selector) == "backend"
+        }
+        if _is_full_backend_collection(session.config):
+            missing = backend.keys() - {item.nodeid for item in session.items}
+            assert not missing, f"Registered backend tests were not collected: {sorted(missing)}"
+
+        for item in session.items:
+            case = backend.get(item.nodeid)
+            xfail_marks = list(item.iter_markers("xfail"))
+            audit_marks = list(item.iter_markers("audit_case"))
+            if case is None:
+                claims_evidence = any(mark.kwargs.get("raises") is AuditBehaviorFailure for mark in xfail_marks)
+                assert not audit_marks and not claims_evidence, f"Unregistered audit test: {item.nodeid}"
+                continue
+            require_backend_binding(case, xfail_marks, audit_marks)
+            if not session.config.getoption("runxfail"):
+                item.stash[_AUDIT_CASE] = case
+    except (AssertionError, OSError, ValueError, KeyError, TypeError) as error:
+        raise pytest.UsageError(f"Invalid audit register test evidence: {error}") from error
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
+    report = yield
+    case = item.stash.get(_AUDIT_CASE, None)
+    if case is not None and not report.failed and (report.when == "call" or report.skipped):
+        try:
+            require_backend_outcome(
+                case, item.get_closest_marker("xfail"), phase=report.when, outcome=report.outcome,
+                exception=call.excinfo.value if call.excinfo else None, was_xfail=hasattr(report, "wasxfail"),
+            )
+        except AssertionError as error:
+            report.outcome = "failed"
+            report.longrepr = str(error)
+            if hasattr(report, "wasxfail"):
+                del report.wasxfail
+    return report
 
 
 def _loopback_host(host: Any) -> bool:

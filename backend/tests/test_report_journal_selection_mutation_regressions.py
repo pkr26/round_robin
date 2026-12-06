@@ -11,6 +11,7 @@ from round_robin.providers.simulated import SimulatedProvider
 from round_robin.schemas.contributions import DiscussionObjection, ObjectionResponse
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from backend.tests.test_orchestration import drain, seed
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 
@@ -59,6 +60,7 @@ def test_journal_event_at_saved_cutoff_remains_in_scope(factory, tmp_path):
     run_id = _saved_with_journal(factory)
     with factory.begin() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+        mark_report_pre_cutover(session, report)
         last_journal = session.scalar(select(Event).where(Event.run_id == run_id, Event.event_type == 'discussion.obligation_recorded').order_by(Event.sequence.desc()))
         assert last_journal is not None and last_journal.sequence < report.event_cutoff
         at_cutoff = session.scalar(select(Event).where(Event.run_id == run_id, Event.sequence == report.event_cutoff))

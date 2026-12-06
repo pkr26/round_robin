@@ -29,8 +29,17 @@ def test_run_reports_active_time_and_fails_closed_for_invalid_clock(client, appl
     with application.state.session_factory.begin() as session:
         run = session.get(Run, run_id)
         run.active_started_at = now + timedelta(seconds=30)
+        version = run.version
 
-    assert client.get(f"/api/runs/{run_id}").json()["remaining_limits"]["active_seconds"] == 100
+    invalid = client.get(f"/api/runs/{run_id}")
+    assert invalid.status_code == 200
+    assert invalid.json()["active_seconds"] == 20
+    assert invalid.json()["remaining_limits"]["active_seconds"] == 0
+    assert client.get(f"/api/runs/{run_id}/snapshot").json()["run"]["remaining_limits"]["active_seconds"] == 0
+    with application.state.session_factory() as session:
+        run = session.get(Run, run_id)
+        assert run.active_seconds == 20 and run.version == version
+        assert not run.configuration.get("active_clock_invalid", False)
 
     with application.state.session_factory.begin() as session:
         run = session.get(Run, run_id)

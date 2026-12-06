@@ -1,6 +1,7 @@
 """Publish identifiers with at-least-once delivery; recover from database state."""
 
 from datetime import timedelta
+import logging
 import os
 import signal
 import threading
@@ -12,10 +13,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from round_robin.database.models import Attempt, BudgetOperation, Meeting, Outbox, PolicyBucket, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue
 from round_robin.database.session import SessionLocal
-from round_robin.orchestration.saved_state import SavedStateUnreadable, read_saved_steps
+from round_robin.orchestration.saved_state import read_saved_steps
 from round_robin.orchestration.admission import TERMINAL, attempt_occupies_capacity, lock_work_run
-from round_robin.orchestration.budget import BudgetDenied, aware, ledger_amount, reconcile_operation, release_unused_finish, remaining_active
-from round_robin.orchestration.controller import advance_run, fence_unreadable_saved_state, finalize_cancelled_safely, finalize_run
+from round_robin.orchestration.budget import BudgetDenied, aware, ledger_amount, reconcile_operation, release_unused_finish, remaining_active, validate_run_ledger
+from round_robin.orchestration.controller import advance_run, guard_run_progress, finalize_cancelled_safely, finalize_run
+from round_robin.orchestration.pauses import PAUSE_KEY
 from round_robin.worker.app import celery_app
 
 
@@ -34,11 +36,11 @@ def dispatch_once(*, session_factory=SessionLocal, sender=None, limit=50):
     sender = sender or _send
     published = 0
     with session_factory() as session, session.begin():
-        from round_robin.operations.durability import marker_pending
-        if marker_pending(session=session):
-            return 0
         deployment = session.scalar(select(PolicyBucket).where(PolicyBucket.key == "deployment"))
         if deployment and (deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine")):
+            return 0
+        from round_robin.operations.durability import marker_pending
+        if marker_pending(session=session):
             return 0
         work = list(session.scalars(select(Outbox).where(Outbox.status == "pending", Outbox.kind.in_(["advance", "execute", "finalize", "research"]), Outbox.due_at <= utcnow()).order_by(Outbox.due_at, Outbox.id).limit(limit).with_for_update(skip_locked=True)))
         for item in work:
@@ -60,6 +62,9 @@ def dispatch_once(*, session_factory=SessionLocal, sender=None, limit=50):
                 argument = item.run_id
                 if item.kind == "execute":
                     argument = {"step_id": item.step_id, "dispatch_generation": item.payload.get("dispatch_generation", 0)}
+                elif item.kind == "finalize" and any(key in item.payload for key in ("reason", "execution_fence", "recovery_generation")):
+                    argument = {"run_id": item.run_id, **{key: item.payload[key] for key in
+                        ("reason", "execution_fence", "recovery_generation") if key in item.payload}}
                 sender(item.kind, argument)
             except Exception:
                 # Redis failure leaves the original committed intention pending.
@@ -84,6 +89,60 @@ def _validate_attempt_ledger(session, run, step, attempt):
         raise BudgetDenied("attempt_identity_unavailable")
     if ledger.status == "settled":
         ledger_amount(ledger.settled_usd)
+    return ledger
+
+
+def _settle_completed_step(session, run, step):
+    """Recover an old discarded receipt without authorizing another send."""
+    if not step.lease_owner or not _execute_scope_valid(session, run, step):
+        raise BudgetDenied("attempt_identity_unavailable")
+    receipts = list(session.scalars(select(Attempt).where(
+        Attempt.step_id == step.id, Attempt.lease_owner == step.lease_owner
+    ).order_by(Attempt.id).with_for_update().execution_options(populate_existing=True)))
+    if len(receipts) != 1:
+        raise BudgetDenied("attempt_identity_unavailable")
+    receipt = receipts[0]
+    configuration, request = receipt.configuration, receipt.request_json
+    if (run.status != "running" or step.status != "authorized"
+            or not receipt.completed_at or receipt.status not in {"succeeded", "failed", "unknown"}
+            or not isinstance(receipt.response_json, dict) or receipt.response_json.get("content_discarded") is not True
+            or receipt.authorization_epoch != run.deployment_epoch
+            or receipt.recovery_generation != step.generation or step.generation != run.recovery_generation
+            or step.stage_iteration != run.configuration.get("stage_iteration", 0)
+            or step.stage != ("proposal" if run.stage == "proposals" else run.stage)
+            or not isinstance(configuration, dict) or type(configuration.get("execution_fence")) is not int
+            or configuration["execution_fence"] != run.execution_fence
+            or configuration.get("mode") != run.configuration.get("mode", "simulated")
+            or not isinstance(configuration.get("model"), str) or not configuration["model"]
+            or configuration["model"] != run.configuration.get("models", {}).get(step.provider)
+            or configuration.get("pricing_version") != run.configuration.get("pricing", {}).get(step.provider, {}).get("version")
+            or not isinstance(request, dict) or request.get("stage") != step.stage or request.get("role") != step.role_slot_id):
+        raise BudgetDenied("attempt_identity_unavailable")
+    if "round" not in configuration and "stage_iteration" not in configuration:
+        # Historical packets do not bind either value. Only the initial
+        # protocol tuple is recoverable without guessing a later authorization.
+        if step.round != 0 or step.stage_iteration != 0:
+            raise BudgetDenied("attempt_identity_unavailable")
+    elif (type(configuration.get("round")) is not int or type(configuration.get("stage_iteration")) is not int
+            or configuration["round"] != step.round or configuration["stage_iteration"] != step.stage_iteration):
+        raise BudgetDenied("attempt_identity_unavailable")
+    ledger = _validate_attempt_ledger(session, run, step, receipt)
+    if receipt.usage_certainty == "unknown":
+        if ledger.status != "unknown" or receipt.settled_usd is not None or ledger.settled_usd is not None:
+            raise BudgetDenied("attempt_identity_unavailable")
+    elif receipt.usage_certainty in {"reported", "proven_not_sent"}:
+        if (ledger.status != "settled" or receipt.settled_usd is None or ledger.settled_usd is None
+                or ledger_amount(receipt.settled_usd) != ledger_amount(ledger.settled_usd)
+                or receipt.usage_certainty == "proven_not_sent" and ledger_amount(receipt.settled_usd) != 0):
+            raise BudgetDenied("attempt_identity_unavailable")
+    else:
+        raise BudgetDenied("attempt_identity_unavailable")
+    # The original receipt already settled its liability. Only its orphaned
+    # current step changes; neither content nor the paid attempt is replayed.
+    step.status, step.error_code = "failed", "late_result_fenced"
+    step.lease_owner, step.lease_expires_at = None, None
+    append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage,
+        "provider": step.provider, "error_code": step.error_code})
 
 
 def _expire_step(session, run, step):
@@ -100,7 +159,8 @@ def _expire_step(session, run, step):
     for attempt in attempts:
         _validate_attempt_ledger(session, run, step, attempt)
     if not attempts and step.status == "authorized":
-        raise BudgetDenied("attempt_identity_unavailable")
+        _settle_completed_step(session, run, step)
+        return
     if attempts:
         # A replacement cannot know whether a prior executor sent. Never blindly
         # send that attempt again. Explicit eligible final-stage retries retain
@@ -119,29 +179,84 @@ def _expire_step(session, run, step):
     step.lease_owner, step.lease_expires_at = None, None
 
 
-def reconcile_once(*, session_factory=SessionLocal):
+TERMINAL_RESERVE_PAGE_SIZE = 100
+TERMINAL_RESERVE_INTERVAL_SECONDS = 60
+
+
+def reconcile_terminal_reserves(*, session_factory=SessionLocal):
+    """Examine one indexed page per minute, independently of active work."""
+    from round_robin.orchestration.policies import retryable_steps
+    from round_robin.orchestration.protocol import verify_policy
+    from round_robin.orchestration.retry_reserve import retry_reserve_expired
+
+    now = utcnow()
+    # Claim the page under the deployment lock, then release it before taking
+    # policy -> owner -> run -> hold locks for each candidate. Advancing past
+    # examined invalid holds prevents one damaged page starving later runs.
+    with session_factory() as session, session.begin():
+        deployment = session.scalar(select(PolicyBucket).where(
+            PolicyBucket.key == "deployment").with_for_update().execution_options(populate_existing=True))
+        if deployment is None:
+            return 0
+        saved = deployment.metadata_json.get("terminal_finish_reserves")
+        state = saved if isinstance(saved, dict) else {}
+        try:
+            from datetime import datetime
+            last_checked = aware(datetime.fromisoformat(state["last_checked_at"]))
+        except (KeyError, ValueError, TypeError):
+            last_checked = None
+        if last_checked is not None and 0 <= (now - last_checked).total_seconds() < TERMINAL_RESERVE_INTERVAL_SECONDS:
+            return 0
+        query = select(Run.id).join(BudgetOperation, BudgetOperation.run_id == Run.id).where(
+            Run.status.in_(TERMINAL), BudgetOperation.kind == "finish_hold",
+            BudgetOperation.status == "held", BudgetOperation.id == "finish_" + Run.id)
+        cursor = state.get("cursor")
+        if isinstance(cursor, str):
+            query = query.where(Run.id > cursor)
+        retained_ids = list(session.scalars(query.order_by(Run.id).limit(TERMINAL_RESERVE_PAGE_SIZE)))
+        deployment.metadata_json = {**deployment.metadata_json, "terminal_finish_reserves": {
+            "last_checked_at": now.isoformat(),
+            "cursor": retained_ids[-1] if len(retained_ids) == TERMINAL_RESERVE_PAGE_SIZE else None}}
     changed = 0
-    with session_factory() as session:
-        run_ids = list(session.scalars(select(Run.id).where(Run.status.in_(["queued", "running", "awaiting_input", "cancel_requested"]))))
-        orphan_ids = list(session.scalars(select(Attempt.id).join(Run, Run.id == Attempt.run_id).where(Run.status.in_(TERMINAL), Attempt.status == "authorized", Attempt.completed_at.is_(None))))
-        retained_ids = list(session.scalars(select(Run.id).join(BudgetOperation, BudgetOperation.run_id == Run.id).where(
-            Run.status.in_(TERMINAL), BudgetOperation.kind == "finish_hold", BudgetOperation.status == "held")))
     for run_id in retained_ids:
         try:
             with session_factory() as session, session.begin():
                 run = lock_work_run(session, run_id)
                 if not run or run.status not in TERMINAL:
                     continue
-                from round_robin.orchestration.policies import retryable_steps
-                hold = session.get(BudgetOperation, f"finish_{run_id}")
-                if hold and hold.status == "held" and not run.configuration.get("saved_state_unavailable") and not retryable_steps(session, run):
-                    # This is unused authorization, not an unresolved attempt.
-                    # Unknown sent exposure remains in its separate ledger row.
-                    if release_unused_finish(session, run):
-                        append_event(session, run, "run.retry_reserve_released", {"reason": "retry_no_longer_eligible"})
-                        changed += 1
+                configuration = run.configuration
+                if (not isinstance(configuration, dict) or not verify_policy(configuration)
+                        or configuration.get("mode", "simulated") not in {"live", "simulated"}):
+                    continue
+                expired = retry_reserve_expired(run, now=now)
+                emergency = configuration.get("saved_state_unavailable") or configuration.get("report_publication_blocked")
+                if not expired and (emergency or retryable_steps(session, run)):
+                    continue
+                validate_run_ledger(list(session.scalars(select(BudgetOperation).where(
+                    BudgetOperation.run_id == run.id))), simulated=configuration.get("mode", "simulated") == "simulated")
+                # Only the separately validated unused canonical hold changes.
+                # Unknown sent exposure and saved reports retain their records.
+                if release_unused_finish(session, run):
+                    reason = "retry_window_expired" if expired else "retry_no_longer_eligible"
+                    append_event(session, run, "run.retry_reserve_released", {"reason": reason})
+                    changed += 1
         except (SQLAlchemyError, BudgetDenied):
             continue
+        except Exception:
+            logging.getLogger(__name__).warning("A meeting's retained reserve could not be reconciled.")
+    return changed
+
+
+def reconcile_once(*, session_factory=SessionLocal):
+    changed = 0
+    # A slow reserve-maintenance failure must not stop active/orphan recovery.
+    try:
+        changed += reconcile_terminal_reserves(session_factory=session_factory)
+    except Exception:
+        logging.getLogger(__name__).warning("Terminal reserve maintenance is unavailable.")
+    with session_factory() as session:
+        run_ids = list(session.scalars(select(Run.id).where(Run.status.in_(["queued", "running", "awaiting_input", "cancel_requested"]))))
+        orphan_ids = list(session.scalars(select(Attempt.id).join(Run, Run.id == Attempt.run_id).where(Run.status.in_(TERMINAL), Attempt.status == "authorized", Attempt.completed_at.is_(None))))
     # A run may be cancelled or finalized while its worker is lost. Those runs
     # no longer enter the ordinary step reconciler, but their authorizations
     # still need an honest unknown outcome after the bounded executor lease.
@@ -164,6 +279,8 @@ def reconcile_once(*, session_factory=SessionLocal):
                 changed += 1
         except (SQLAlchemyError, BudgetDenied):
             continue
+        except Exception:
+            logging.getLogger(__name__).warning("A meeting's outstanding attempt could not be reconciled.")
     for run_id in run_ids:
         try:
             with session_factory() as session, session.begin():
@@ -171,44 +288,57 @@ def reconcile_once(*, session_factory=SessionLocal):
                 if not run or run.status in TERMINAL:
                     continue
                 previous_changed = changed
-                try:
-                    with session.begin_nested():
-                        now = utcnow()
-                        if run.status == "cancel_requested":
-                            finalize_cancelled_safely(session, run)
+                previous_fence = run.execution_fence
+                with guard_run_progress(session, run):
+                    now = utcnow()
+                    if run.status == "cancel_requested":
+                        finalize_cancelled_safely(session, run)
+                        changed += 1
+                        continue
+                    if run.status == "awaiting_input":
+                        if run.input_expires_at and aware(run.input_expires_at) <= now:
+                            finalize_run(session, run, reason="input_expired")
                             changed += 1
+                        continue
+                    from round_robin.orchestration.pauses import sync_durability_pause_state
+                    pause = sync_durability_pause_state(session, run, now=now)
+                    if (pause.cutoff_pending and (pause.paused or run.first_admitted_at is not None)
+                            and not run.configuration.get("active_clock_invalid")):
+                        continue
+                    try:
+                        expired = bool(run.first_admitted_at and remaining_active(run, now=now) <= 0)
+                    except BudgetDenied as failure:
+                        if str(failure) != "clock_regression":
+                            raise
+                        finalize_run(session, run, reason="clock_regression")
+                        changed += 1
+                        continue
+                    if expired:
+                        finalize_run(session, run, reason="active_deadline_exceeded")
+                        changed += 1
+                    else:
+                        if pause.paused:
+                            # A genuine pause stops active time, not an already
+                            # reached deadline. Executor leases stay bounded;
+                            # recovery handles them after the gate clears.
                             continue
-                        if run.status == "awaiting_input":
-                            if run.input_expires_at and aware(run.input_expires_at) <= now:
-                                finalize_run(session, run, reason="input_expired")
-                                changed += 1
-                            continue
+                        # A refused or ambiguous lease recovery cannot suspend
+                        # the run's bounded active deadline indefinitely.
                         for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(["claimed", "authorized"]))):
                             if step.lease_expires_at is None or aware(step.lease_expires_at) <= now:
                                 _expire_step(session, run, step)
                                 changed += 1
-                        try:
-                            expired = bool(run.first_admitted_at and remaining_active(run) <= 0)
-                        except BudgetDenied as failure:
-                            if str(failure) != "clock_regression":
-                                raise
-                            finalize_run(session, run, reason="clock_regression")
-                            changed += 1
-                            continue
-                        if expired:
-                            finalize_run(session, run, reason="active_deadline_exceeded")
-                            changed += 1
-                        else:
-                            from round_robin.research.service import reconcile_public_research
-                            reconcile_public_research(session, run)
-                            advance_run(session, run)
-                except SavedStateUnreadable:
+                        from round_robin.research.service import reconcile_public_research
+                        reconcile_public_research(session, run)
+                        advance_run(session, run)
+                if run.execution_fence != previous_fence:
                     changed = previous_changed
-                    fence_unreadable_saved_state(session, run)
                     changed += 1
         except (SQLAlchemyError, BudgetDenied):
             # An unrelated run must not be blocked by unconfirmed work.
             continue
+        except Exception:
+            logging.getLogger(__name__).warning("A meeting's progress could not be reconciled.")
     with session_factory() as session, session.begin():
         seen_advances = set()
         for item in session.scalars(select(Outbox).where(Outbox.kind == "advance", Outbox.status.in_(["pending", "published"]))
@@ -239,7 +369,25 @@ def reconcile_once(*, session_factory=SessionLocal):
                 if not step or step.status in {"authorized", "succeeded", "failed", "skipped"} or item.payload.get("dispatch_generation", 0) != current_generation:
                     item.status = "done"
                     continue
-            elif run.status != "queued":
+            elif item.kind == "research" and run.status == "running":
+                research_state = run.configuration.get("research_state")
+                if research_state == "running":
+                    # A lease can still return to pending before sending.
+                    continue
+                if research_state != "pending":
+                    item.status = "done"
+                    continue
+                if session.scalar(select(Outbox.id).where(
+                    Outbox.run_id == run.id, Outbox.kind == "research", Outbox.status == "pending",
+                ).limit(1)) is not None:
+                    # A recoverable delivery already exists.
+                    item.status = "done"
+                    continue
+                if PAUSE_KEY in run.configuration:
+                    # The run reconciler releases the saved pause when its
+                    # gates reopen. Keep the published intent during that hold.
+                    continue
+            elif run.status != "queued" and item.kind != "finalize":
                 item.status = "done"
                 continue
             if item.published_at and aware(item.published_at) + timedelta(seconds=15) <= utcnow():
@@ -248,27 +396,33 @@ def reconcile_once(*, session_factory=SessionLocal):
     return changed
 
 
+def _reconcile_images():
+    from round_robin.worker.image_tasks import reconcile_image_operations
+    reconcile_image_operations()
+
+
+def _dispatch_images():
+    from round_robin.worker.image_tasks import dispatch_pending_image_operations
+    dispatch_pending_image_operations()
+
+
 def main():
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     signal.signal(signal.SIGINT, lambda *_: stopped.set())
     last_maintenance = 0.0
     while not stopped.is_set():
-        try:
-            reconcile_once()
-            dispatch_once()
-            from round_robin.worker.image_tasks import dispatch_pending_image_operations, reconcile_image_operations
-            reconcile_image_operations()
-            dispatch_pending_image_operations()
-        except SQLAlchemyError:
-            pass
+        for phase in (reconcile_once, dispatch_once, _reconcile_images, _dispatch_images):
+            try:
+                phase()
+            except Exception:
+                logging.getLogger(__name__).warning("A dispatcher phase is unavailable; continuing independent work.")
         if time.monotonic() - last_maintenance >= 60:
             try:
                 from round_robin.operations.maintenance import maintenance
                 from round_robin.configuration import Settings
                 maintenance(SessionLocal, Settings().artifact_directory)
             except Exception:
-                import logging
                 logging.getLogger(__name__).warning('Artifact cleanup unavailable; inspect the protected operator purge state.')
             last_maintenance = time.monotonic()
         stopped.wait(float(os.getenv("ROUND_ROBIN_DISPATCH_INTERVAL_SECONDS", "1")))

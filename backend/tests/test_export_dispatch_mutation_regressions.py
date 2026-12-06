@@ -5,11 +5,12 @@ from copy import deepcopy
 from uuid import uuid4
 
 import pytest
-from round_robin.database.models import ExportRecord, ReportVersion
+from round_robin.database.models import ExportRecord, ReportVersion, Run
 from round_robin.reports.exports import MAX_EXPORT_BYTES, render_saved_report
 from round_robin.schemas.runtime import RuntimeDecisionReport
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_existing_records_pre_cutover
 from backend.tests.test_artifacts_api import artifacts as artifacts  # noqa: PLC0414
 from backend.tests.test_assessment_command_integrity_regressions import (
     attestation as attestation,  # noqa: PLC0414
@@ -20,7 +21,7 @@ from backend.tests.test_assessment_command_integrity_regressions import (
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 
 
-def save_objective(artifacts, note, *, validate=True):
+def save_objective(artifacts, note, *, validate=True, historical=True):
     app, _, _, _, report = artifacts
     with app.state.session_factory.begin() as session:
         row = session.get(ReportVersion, report['id'])
@@ -31,6 +32,8 @@ def save_objective(artifacts, note, *, validate=True):
         if validate:
             RuntimeDecisionReport.model_validate(content)
         row.content = content
+        if historical:
+            mark_existing_records_pre_cutover(session, session.get(Run, row.run_id))
 
 
 def export(artifacts):
@@ -50,7 +53,7 @@ def test_json_renderer_rejects_nonfinite_numbers_before_producing_bytes(value):
 
 @pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf')])
 def test_nonfinite_nested_saved_value_is_unavailable_on_every_report_reader(artifacts, value):
-    save_objective(artifacts, {'nested': [0, {'corrupt': value, 'sentinel': 'PRIVATE_CORRUPT_VALUE'}]})
+    save_objective(artifacts, {'nested': [0, {'corrupt': value, 'sentinel': 'PRIVATE_CORRUPT_VALUE'}]}, historical=False)
     app, client, meeting_id, run_id, report = artifacts
     detail = client.get(f'/api/runs/{run_id}')
     assert detail.status_code == 200 and detail.json()['readiness'] is None
@@ -115,7 +118,7 @@ def test_nested_saved_structure_remains_bounded_and_sanitized(artifacts, depth):
     nested = 'bounded sentinel'
     for _ in range(depth):
         nested = [nested]
-    save_objective(artifacts, nested, validate=False)
+    save_objective(artifacts, nested, validate=False, historical=depth == 40)
     _, client, _, run_id, _ = artifacts
     response = client.get(f'/api/runs/{run_id}/report')
     if depth == 40:

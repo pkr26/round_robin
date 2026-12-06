@@ -40,6 +40,7 @@ def main():
     args = parser.parse_args()
     app_env = {**os.environ, 'PYTHONPATH': str(ROOT / 'backend/src'), 'NEXT_TELEMETRY_DISABLED': '1', 'CI': 'true', 'ROUND_ROBIN_ENV': 'development', 'ROUND_ROBIN_EXECUTION_MODE': 'simulated', 'ROUND_ROBIN_PAID_ACCESS': '0', 'ROUND_ROBIN_TEST_ALLOW_LOOPBACK': '0', 'ROUND_ROBIN_TEST_NATIVE_RENDERER': '0', 'ROUND_ROBIN_NATIVE_INTERFACE_ENABLED': '0'}
     app_env.pop('ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY', None)
+    app_env.pop('ROUND_ROBIN_WORKER_READY_DESTINATION', None)
     record = {'recorded_at_utc': datetime.now(timezone.utc).isoformat(), 'scope': 'Phase-by-phase implementation; simulated product execution and bounded disposable services', 'service_profile': args.services, 'native_profile': args.native, 'docker_broker_fault_profile': args.services and os.environ.get('ROUND_ROBIN_TEST_DOCKER_FAULTS') == '1', 'phase_or_release_gates_passed': False, 'live_provider_calls': 0, 'environment': {'python': platform.python_version(), 'platform': platform.system(), 'machine': platform.machine()}, 'checks': []}
     def save_record():
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +68,7 @@ def main():
     processes, log_handles = [], []
     test_engine, schema, schema_created = None, None, False
 
-    def check(command, environment=None):
+    def check(command, environment=None, *, show_summary=False):
         nonlocal failed
         started = time.monotonic()
         result = subprocess.run(command, cwd=ROOT, env=environment or app_env, capture_output=True, text=True)
@@ -79,6 +80,8 @@ def main():
             print(output[-18000:], file=sys.stderr)
             failed = True
             raise RuntimeError('verification_failed')
+        if show_summary and result.stdout.strip():
+            print(clean(result.stdout).strip().splitlines()[-1], flush=True)
 
     def services_alive():
         if any(process.poll() is not None for process in processes):
@@ -88,11 +91,13 @@ def main():
         if args.services and (not free_port(8000) or not free_port(3000)):
             raise RuntimeError('Stop the dev supervisor before isolated verification; ports 8000 and 3000 must be free')
         # Credential/network guards run before any service or worker launch.
+        check(['uv', 'run', 'pytest', '-q'], show_summary=True)
+        check(['uv', 'run', '--frozen', 'python', '-m', 'backend.tests.tier0', '--check', '--samples', '100',
+               '--output', str(args.output.with_name(args.output.stem + '-tier0.json'))])
         for command in [
-            ['uv', 'run', 'pytest', '-q'],
             ['uv', 'run', 'python', '-m', 'round_robin.export_contracts', '--check'],
             ['node', 'scripts/check_client.mjs'],
-            ['node', '--test', 'scripts/frontend_coverage.test.mjs'],
+            ['node', '--test', 'scripts/frontend_coverage.test.mjs', 'scripts/verify_frontend.test.mjs'],
             ['uv', 'run', 'python', '-m', 'experiments.evaluation', 'validate'],
             ['uv', 'run', 'python', 'scripts/scenario_summary.py', '--check'],
             ['pnpm', 'typecheck'], ['pnpm', 'build'],
@@ -135,7 +140,7 @@ def main():
             for _ in range(100):
                 services_alive()
                 try:
-                    with urlopen('http://127.0.0.1:8000/ready', timeout=.3) as response:
+                    with urlopen('http://127.0.0.1:8000/ready', timeout=1.0) as response:
                         if response.status == 200:
                             break
                 except OSError:

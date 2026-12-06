@@ -547,6 +547,7 @@ Open decisions before or during that work:
 This folder (`docs/audits/2026-11-29/`) holds:
 - `REPORT.md`: this report;
 - `IMPROVEMENT_PLAN.md`: the full plan, including the Council design, target architecture, real-model readiness, evaluation strategy, roadmap, the classification of all 49 verified critical and high findings, the fix order, decisions and risks.
+- [Audit findings register](REGISTER.md): current remediation tracking and links to the executable checks.
 
 The detailed evidence is kept outside the repository by the owner. It contains:
 - the database of 329 findings with verification votes;

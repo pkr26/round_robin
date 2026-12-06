@@ -3,9 +3,10 @@
 from dataclasses import dataclass
 import hashlib
 import json
+from round_robin.errors import RoundRobinError
 
 
-class QueryRejected(ValueError):
+class QueryRejected(RoundRobinError):
     pass
 
 

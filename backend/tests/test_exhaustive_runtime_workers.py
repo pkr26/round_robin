@@ -99,7 +99,12 @@ def test_provider_boundary_and_result_persistence_faults_never_resend(factory,mo
             with factory() as session:
                 attempt=session.scalar(select(Attempt))
                 assert attempt.status=='unknown' and attempt.usage_certainty=='unknown'
-                assert attempt.response_json=={'error_code':'unclassified_provider_failure'}
+                assert attempt.response_json == {
+                    'error_code': 'unclassified_provider_failure', 'requested_model': 'simulated-openai-v1',
+                    'reported_model': None, 'reasoning_tokens': None,
+                    'provider_request_id': None, 'provider_response_id': None,
+                    'provider_request_id_source': None,
+                }
     assert adapter.calls==1
 
 
@@ -208,11 +213,15 @@ def test_dispatch_loop_owns_signals_and_sanitizes_maintenance_failure(monkeypatc
     monkeypatch.setattr(service.signal,'signal',lambda signum,handler:signals.append(handler))
     def reconcile():calls.append('reconcile');raise SQLAlchemyError('private statement')
     monkeypatch.setattr(service,'reconcile_once',reconcile)
+    monkeypatch.setattr(service,'dispatch_once',lambda:calls.append('dispatch'))
+    monkeypatch.setattr(image_tasks,'reconcile_image_operations',lambda:calls.append('images_reconcile'))
+    monkeypatch.setattr(image_tasks,'dispatch_pending_image_operations',lambda:calls.append('images_dispatch'))
     monkeypatch.setattr(service.time,'monotonic',lambda:100)
     def cleanup(*a):calls.append('cleanup');raise RuntimeError('private filesystem')
     monkeypatch.setattr(maintenance,'maintenance',cleanup)
     service.main()
-    assert calls==['reconcile','cleanup','reconcile']
+    assert calls==['reconcile','dispatch','images_reconcile','images_dispatch','cleanup',
+                   'reconcile','dispatch','images_reconcile','images_dispatch']
     assert 'private' not in caplog.text
     assert 'cleanup unavailable' in caplog.text
     assert len(signals)==2
@@ -315,5 +324,10 @@ def test_claim_persistence_failure_does_not_drop_completed_receipt_or_authorize_
     with factory() as session:
         attempt=session.scalar(select(Attempt))
         assert attempt.status=='failed' and attempt.usage_certainty=='reported'
-        assert attempt.response_json=={'error_code':'claim_integrity_failed'}
+        assert attempt.response_json == {
+            'error_code': 'claim_integrity_failed', 'requested_model': 'simulated-openai-v1',
+            'reported_model': None, 'reasoning_tokens': None,
+            'provider_request_id': None, 'provider_response_id': None,
+            'provider_request_id_source': None,
+        }
         assert session.get(BudgetOperation,attempt.id).status=='settled'

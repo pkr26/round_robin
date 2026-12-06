@@ -12,6 +12,7 @@ from round_robin.configuration import Settings
 from round_robin.database.models import Command, Event, Meeting, Run, Step
 from round_robin.database.services import append_event
 from round_robin.fixtures import sample_brief
+from round_robin.orchestration.budget import reserve_finish
 
 
 @pytest.fixture
@@ -78,6 +79,7 @@ def test_retry_does_not_use_other_stages_eligibility_to_repeat_refusal(client, a
     _, run = create_run(client)
     with application.state.session_factory.begin() as session:
         row = session.get(Run, run["id"])
+        reserve_finish(session, row)
         row.status = "completed_with_limitations"
         refused = add_failed_step(session, row.id, "synthesis", "refusal")
         refused_id = refused.id
@@ -94,6 +96,7 @@ def test_historical_failed_stage_cannot_reopen_after_later_iteration(client, app
     _, run = create_run(client)
     with application.state.session_factory.begin() as session:
         row = session.get(Run, run["id"])
+        reserve_finish(session, row)
         row.status = "completed_with_limitations"
         row.configuration = {**row.configuration, "stage_iteration": 1}
         add_failed_step(session, row.id, "synthesis", "timeout", iteration=0)
@@ -108,6 +111,7 @@ def test_retry_honors_lower_original_call_limit(client, application):
     _, run = create_run(client)
     with application.state.session_factory.begin() as session:
         row = session.get(Run, run["id"])
+        reserve_finish(session, row)
         row.status = "completed_with_limitations"
         row.configuration = {**row.configuration, "limits": {**row.configuration["limits"], "max_calls_per_step": 1}}
         add_failed_step(session, row.id, "synthesis", "timeout")
@@ -122,6 +126,7 @@ def test_retryable_current_stage_can_still_resume_once_idempotently(client, appl
     _, run = create_run(client)
     with application.state.session_factory.begin() as session:
         row = session.get(Run, run["id"])
+        reserve_finish(session, row)
         row.status = "completed_with_limitations"
         add_failed_step(session, row.id, "synthesis", "timeout")
     payload = command(expected_run_version=run["version"], stage="synthesis")
@@ -194,6 +199,7 @@ def test_retry_honors_infrastructure_claims_across_role_iterations(client, appli
     _, run = create_run(client)
     with application.state.session_factory.begin() as session:
         row = session.get(Run, run["id"])
+        reserve_finish(session, row)
         row.status = "completed_with_limitations"
         row.configuration = {**row.configuration, "stage_iteration": 1}
         prior = add_failed_step(session, row.id, "synthesis", "timeout", calls=0, iteration=0)
@@ -208,6 +214,7 @@ def test_retry_stage_availability_does_not_depend_on_the_bounded_event_page(clie
     _, run = create_run(client)
     with application.state.session_factory.begin() as session:
         row = session.get(Run, run["id"])
+        reserve_finish(session, row)
         row.status = "completed_with_limitations"
         for _ in range(105):
             append_event(session, row, "audit.test_progress", {})

@@ -3,9 +3,11 @@
 from datetime import date
 from decimal import Decimal
 import hashlib
+import json
 from zoneinfo import ZoneInfo
 
 from round_robin.database.models import utcnow
+from round_robin.providers.base import receipt_provenance
 from round_robin.reports.readiness import derive_readiness
 from round_robin.reports.insights import comparison_blocker_note, decision_insights
 from round_robin.reports.questions import STANDARD_COST_KINDS, rank_question_worklist
@@ -29,6 +31,47 @@ def _derived_id(prefix, original):
     # A single encoding prevents a short source alias from impersonating the
     # digest assigned to a longer alias in the same report.
     return prefix + hashlib.sha256(original.encode()).hexdigest()
+
+
+def _with_advisory_requests(requests, steps):
+    """Keep adviser requests visible without changing the ranked decision lead."""
+    retained = {}
+    for step in steps:
+        for item in step.result_json.get("advisories", []):
+            if item["code"] == "stray_question":
+                question = item["question"]
+                text = question
+            else:
+                change = item["change"]
+                question = f"Should the decision owner revise {change['field'].replace('_', ' ')}? {change['reason']}"
+                text = "Unconfirmed advisory suggestion; review before making any brief change. " + json.dumps(
+                    change, ensure_ascii=False, separators=(",", ":"),
+                )
+            key = question, text
+            if key in retained:
+                if step.id not in retained[key]["basis_refs"]:
+                    retained[key]["basis_refs"].append(step.id)
+                continue
+            retained[key] = {
+                "id": _derived_id("next_advisory_", json.dumps(key, ensure_ascii=False)),
+                "question": question,
+                "affected_conclusion": "Unconfirmed adviser advice; it does not change the confirmed brief or establish a fact.",
+                "verification_method": "Have the decision owner verify the question or suggestion before changing the brief.",
+                "request_text": _display(text, 4000), "responsible_person": "Decision owner",
+                "basis_refs": [step.id],
+            }
+    if not retained:
+        return requests
+    advice = list(retained.values())
+    merged = []
+    # Interleave rather than letting either kind consume every display slot.
+    # The complete count and source contributions retain everything beyond 20.
+    for index in range(max(len(requests), len(advice))):
+        if index < len(requests):
+            merged.append(requests[index])
+        if index < len(advice):
+            merged.append(advice[index])
+    return merged
 
 
 def comparison_as_of(run, *, at=None):
@@ -78,12 +121,27 @@ def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
     return comparisons, calculations
 
 
-def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, version, usage, evidence, parent_report=None, parent_report_id=None, parent_report_unavailable=False, parent_brief_unavailable=False, invalid_brief=True, invalid_discussion=False, published_at=None):
+def _coverage(steps, simulated, attempt_receipts=None):
+    """Snapshot the selected receipt without hydrating older saved reports."""
+    records = []
+    for step in steps:
+        record = {"provider": step.provider, "role": step.stage,
+                  "status": "simulated" if simulated and step.status == "succeeded" else step.status,
+                  "notes": step.error_code or "Actual saved stage coverage."}
+        selected = step.result_json if step.status == "succeeded" else (attempt_receipts or {}).get(step.id)
+        provenance = receipt_provenance(selected)
+        if provenance:
+            record["provenance"] = provenance
+        records.append(record)
+    return records
+
+
+def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, version, usage, evidence, parent_report=None, parent_report_id=None, parent_report_unavailable=False, parent_brief_unavailable=False, invalid_brief=True, invalid_discussion=False, invalid_evidence=False, published_at=None, attempt_receipts=None):
     """Publish a partial record without interpreting corrupt saved inputs or obligations."""
     simulated = usage["simulated"]
     # Use UTC for a partial report whose underlying brief cannot be interpreted.
     zone = "UTC" if invalid_brief else DraftBrief.model_validate(run.configuration.get("resolved_brief", run.input_snapshot)).timezone
-    succeeded = [step for step in steps if step.status == "succeeded" and step.result_json]
+    succeeded = [] if invalid_discussion else [step for step in steps if step.status == "succeeded" and step.result_json]
     saved_issues = run.configuration.get("discussion_issues", [])
     if isinstance(saved_issues, dict):
         saved_issues = list(saved_issues.values())
@@ -96,6 +154,8 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         reason = "The saved decision inputs and discussion ledger cannot be validated, so no comparison or readiness assessment is available."
     elif invalid_discussion:
         reason = "The saved discussion ledger cannot be validated, so no comparison or readiness assessment is available. Unreviewed obligations are treated as unresolved."
+    elif invalid_evidence:
+        reason = "The saved evidence or claims cannot be validated, so no comparison or readiness assessment is available."
     else:
         reason = "The saved decision inputs cannot be validated, so no comparison or readiness assessment is available."
     main_reasons = [reason, "Saved contribution and issue details were not assessed for this partial report."]
@@ -114,8 +174,7 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         "comparison": [], "calculations": [], "hard_requirement_ids": [],
         "evidence_ids": sorted(item["id"] for item in evidence), "contribution_ids": [step.id for step in succeeded],
         "claim_ids": [], "essential_dependencies": [], "dissent": [], "next_evidence": [],
-        "coverage": [{"provider": step.provider, "role": step.stage, "status": "simulated" if simulated and step.status == "succeeded" else step.status,
-                      "notes": step.error_code or "Actual saved stage coverage."} for step in steps],
+        "coverage": [] if invalid_discussion else _coverage(steps, simulated, attempt_receipts),
         "assessment": {"synthesis_valid": False, "audit_succeeded": False, "unresolved_critical_defect": unresolved},
         "usage": usage, "stop_reason": stop_reason, "change_summary": (["The prior report is unavailable; its recommendation and readiness were not compared."] if parent_report_unavailable else []) + (["The prior decision inputs are unavailable; input changes were not compared."] if parent_brief_unavailable else []),
         "research_summary": run.configuration.get("research_summary", {"status": "not_requested", "queries": 0, "pages": 0}),
@@ -125,7 +184,7 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         "parent_report_id": body["parent_report_id"]}).model_dump(mode="json")
 
 
-def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, version: int, usage: dict, evidence=None, claims=None, parent_report=None, parent_report_id=None, parent_brief=None, parent_report_unavailable=False, parent_brief_unavailable=False, published_at=None):
+def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, version: int, usage: dict, evidence=None, claims=None, parent_report=None, parent_report_id=None, parent_brief=None, parent_report_unavailable=False, parent_brief_unavailable=False, published_at=None, attempt_receipts=None, published_issues=None):
     saved_brief = run.configuration.get("resolved_brief", run.input_snapshot)
     brief = DraftBrief.model_validate(saved_brief)
     published_at = published_at or utcnow()
@@ -146,7 +205,7 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
     evidence_expiries = [component.quote_valid_until for option in brief.options for component in option.cost_components
                          if component.quote_valid_until is not None]
     evidence_expiries.extend(date.fromisoformat(receipt["valid_until"]) for receipt in accepted_assessments if receipt["valid_until"])
-    issues = discussion_issues(run, succeeded)
+    issues = discussion_issues(run, succeeded, published_issues=published_issues)
     unresolved = [item for item in issues if item["status"] in {"open", "answered_pending_review"} and item["severity"] in {"material", "critical"}]
     assessment.unresolved_critical_defect = assessment.unresolved_critical_defect or bool(unresolved)
     cost_requirement_ids = {item.id for item in brief.hard_requirements if item.metric == "total_cost"}
@@ -238,6 +297,7 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
         dissent.extend(step.result_json["output"].get("dissent", []))
     dissent = list(dict.fromkeys(dissent))
     worklist = rank_question_worklist(brief, comparisons, insights, as_of=as_of, chosen=chosen)
+    next_evidence = _with_advisory_requests(worklist.requests, succeeded)
     narrative, scenario_calculations = explain_tradeoff(
         brief, comparisons, insights, as_of=as_of, chosen=chosen,
         question=worklist.lead_question, lead_option_id=worklist.lead_option_id,
@@ -289,8 +349,8 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
             "distinct_review": assessment.audit_succeeded and bool(assessment.auditor and assessment.synthesizer and assessment.auditor != assessment.synthesizer),
             "material_objections_resolved": not unresolved, "basis_scope": "Exact supplied inputs and explicit owner attestations; model review is attributed and is not independent factual certification."},
         "decision_insights": insights,
-        "next_evidence_count": len(worklist.requests) if comparisons else None,
-        "next_evidence": worklist.requests[:20], "coverage": [{"provider": step.provider, "role": step.stage, "status": "simulated" if simulated and step.status == "succeeded" else step.status, "notes": step.error_code or "Actual saved stage coverage."} for step in steps],
+        "next_evidence_count": len(next_evidence) if comparisons or next_evidence else None,
+        "next_evidence": next_evidence[:20], "coverage": _coverage(steps, simulated, attempt_receipts),
         "assessment": assessment.model_dump(mode="json"), "usage": usage, "stop_reason": stop_reason, "change_summary": changes[:20],
         "research_summary": run.configuration.get("research_summary", {"status": "not_requested", "queries": 0, "pages": 0}),
     }

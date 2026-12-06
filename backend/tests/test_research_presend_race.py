@@ -1,5 +1,6 @@
 """A post-authorization race must preserve honest search accounting."""
 
+from decimal import Decimal
 from round_robin.database.models import BudgetOperation, ReportVersion, Run
 from round_robin.reports.read_adapters import read_runtime_report
 from round_robin.research import service
@@ -52,8 +53,11 @@ def test_input_change_at_presend_commit_never_falsely_refunds_a_search(research_
         assert run.status == "failed" and report["comparison"] == []
         assert "synthetic-invalid-secret" not in str(report)
         if search.queries:
-            assert operation.status == "unknown"
-            assert operation.id in report["usage"]["unknown_operation_ids"]
+            assert operation.status == "settled"
+            assert Decimal(operation.settled_usd) == Decimal(operation.reserved_usd) == Decimal("0.01")
+            assert report["usage"]["unknown_operation_ids"] == []
+            assert report["usage"]["status"] == "reported"
+            assert report["usage"]["actual_cost"] == "0.01"
             assert report["usage"]["conservative_exposure_usd"] == "0.01"
         elif operation is not None:
             assert operation.status == "settled" and operation.settled_usd == "0"

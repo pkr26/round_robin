@@ -11,7 +11,12 @@ from round_robin.database.models import (
     Step,
     utcnow,
 )
-from round_robin.orchestration.admission import lock_work_run
+from round_robin.orchestration.admission import (
+    attempt_occupies_capacity,
+    capacity_delay_seconds,
+    lock_work_run,
+    provider_capacity_available,
+)
 from round_robin.orchestration.controller import advance_run
 from round_robin.orchestration.policies import plan_recovery
 from round_robin.providers.base import ProviderFailure
@@ -27,6 +32,8 @@ from backend.tests.test_orchestration import seed
     ("authentication", 350, False, 0),
     ("timeout", 350, False, 0),
     ("authentication", 0, True, 1),
+    ("authentication", 300, False, 0),
+    ("timeout", 300, False, 0),
 ])
 def test_worker_fallback_respects_mandatory_time_reserve(factory, failure, elapsed, expected_pending, expected_fallback_calls):
     run_id = seed(factory)
@@ -44,9 +51,22 @@ def test_worker_fallback_respects_mandatory_time_reserve(factory, failure, elaps
         assert (step.status == "pending") is expected_pending
         if expected_pending:
             assert step.provider == "anthropic"
+        if elapsed == 350:
+            # The old 35-second intake window is refused before authorization.
+            assert step.calls == 0
+            assert session.scalar(select(Attempt).where(Attempt.step_id == step_id)) is None
+            assert session.scalar(select(BudgetOperation).where(
+                BudgetOperation.run_id == run_id, BudgetOperation.kind == "model")) is None
+        else:
+            # At 300 elapsed seconds the first useful 85-second call fits,
+            # while recovery still cannot fit its full 90-second allowance.
+            assert step.calls == 1
     if expected_pending:
         execute_step(step_id, session_factory=factory, adapter_registry=registry)
-    assert first.calls == 1 and second.calls == expected_fallback_calls
+    if elapsed == 350:
+        assert first.calls == 0 and second.calls == expected_fallback_calls
+    else:
+        assert first.calls == 1 and second.calls == expected_fallback_calls
 
 
 @pytest.mark.parametrize("stage,required", [("intake", 305), ("synthesis", 210), ("audit", 115)])
@@ -66,20 +86,67 @@ def test_fallback_time_boundary_includes_request_tail_and_capacity(stage, requir
 @pytest.mark.parametrize("occupied,expected_pending", [(False, True), (True, False)])
 def test_worker_accounts_for_an_existing_capacity_lease(factory, occupied, expected_pending):
     run_id = seed(factory)
+    occupied_run_id = seed(factory, suffix="occupied_capacity") if occupied else None
     with factory.begin() as session:
         advance_run(session, lock_work_run(session, run_id))
         run = session.get(Run, run_id)
         run.active_seconds, run.active_started_at = 280, utcnow()
         step_id = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "intake"))
         if occupied:
-            session.add(Step(id="occupied_step", run_id=run_id, stage="proposal", role_slot_id="google", provider="google", status="authorized", lease_expires_at=utcnow() + timedelta(seconds=30)))
+            # A stopped independent run may retain an unresolved paid lease.
+            # It still delays this run; the current run's own siblings do not.
+            other = session.get(Run, occupied_run_id)
+            other.status, other.stage = "failed", "finished"
+            session.add(Step(id="occupied_step", run_id=occupied_run_id, stage="proposal", role_slot_id="google", provider="google", status="authorized", lease_expires_at=utcnow() + timedelta(seconds=30)))
             session.flush()
-            session.add(Attempt(id="occupied_attempt", run_id=run_id, step_id="occupied_step", provider="google", status="authorized"))
-    first = SimulatedProvider("openai", "authentication")
-    execute_step(step_id, session_factory=factory, adapter_registry={"openai": first, "anthropic": SimulatedProvider("anthropic")})
-    assert first.calls == 1
+            session.add(Attempt(id="occupied_attempt", run_id=occupied_run_id, step_id="occupied_step", provider="google", status="authorized"))
+    first, fallback = SimulatedProvider("openai", "authentication"), SimulatedProvider("anthropic")
+    outcome = execute_step(step_id, session_factory=factory, adapter_registry={"openai": first, "anthropic": fallback})
+    assert outcome["status"] == "persisted" and first.calls == 1 and fallback.calls == 0
     with factory() as session:
-        assert (session.get(Step, step_id).status == "pending") is expected_pending
+        step = session.get(Step, step_id)
+        assert (step.status == "pending") is expected_pending
+        assert step.calls == 1 and step.infrastructure_claims == 1
+        attempt = session.scalars(select(Attempt).where(Attempt.step_id == step_id)).one()
+        ledger = session.get(BudgetOperation, attempt.id)
+        assert attempt.completed_at and attempt.status == "failed" and attempt.usage_certainty == "reported"
+        assert ledger.status == "settled" and Decimal(ledger.settled_usd) == 0
+        if occupied:
+            held = session.get(Attempt, "occupied_attempt")
+            assert held.run_id == occupied_run_id and held.run_id != run_id
+            assert held.status == "authorized" and held.completed_at is None
+            assert attempt_occupies_capacity(session, held)
+            assert 20 < capacity_delay_seconds(session, exclude_run_id=run_id) <= 30
+
+
+def test_worker_excludes_own_lease_from_recovery_delay_but_keeps_its_capacity(factory):
+    run_id = seed(factory)
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, run_id))
+        run = session.get(Run, run_id)
+        run.active_seconds, run.active_started_at = 280, utcnow()
+        step_id = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "intake"))
+        session.add(Step(id="occupied_step", run_id=run_id, stage="proposal", role_slot_id="google", provider="google", status="authorized", lease_expires_at=utcnow() + timedelta(seconds=30)))
+        session.flush()
+        session.add(Attempt(id="occupied_attempt", run_id=run_id, step_id="occupied_step", provider="google", status="authorized"))
+    first, fallback = SimulatedProvider("openai", "authentication"), SimulatedProvider("anthropic")
+    outcome = execute_step(step_id, session_factory=factory, adapter_registry={"openai": first, "anthropic": fallback})
+    assert outcome["status"] == "persisted" and first.calls == 1 and fallback.calls == 0
+    with factory() as session:
+        step = session.get(Step, step_id)
+        assert step.status == "pending" and step.provider == "anthropic"
+        assert step.calls == 1 and step.infrastructure_claims == 1
+        attempt = session.scalars(select(Attempt).where(Attempt.step_id == step_id)).one()
+        ledger = session.get(BudgetOperation, attempt.id)
+        assert attempt.completed_at and attempt.status == "failed" and attempt.usage_certainty == "reported"
+        assert ledger.status == "settled" and Decimal(ledger.settled_usd) == 0
+        held = session.get(Attempt, "occupied_attempt")
+        assert held.run_id == run_id and held.status == "authorized" and held.completed_at is None
+        assert attempt_occupies_capacity(session, held)
+        assert 20 < capacity_delay_seconds(session) <= 30
+        assert capacity_delay_seconds(session, exclude_run_id=run_id) == 0
+        assert provider_capacity_available(session, "google", mandatory=True)
+        assert provider_capacity_available(session, "openai", mandatory=True)
 
 
 @pytest.mark.parametrize("failure", ["authentication", "timeout"])

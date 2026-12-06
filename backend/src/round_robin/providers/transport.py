@@ -7,6 +7,7 @@ not interruptible. The transport performs no retries or environment proxy use.
 """
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import socket
 import threading
 import time
@@ -14,8 +15,11 @@ import time
 import httpcore
 import httpx
 
+from .base import ProviderFailure
+
 
 _DNS_CAPACITY = threading.BoundedSemaphore(3)
+_WRITE_WINDOW_EXTENSION = "round_robin_provider_write_window"
 
 
 def _remaining(deadline, timeout=None):
@@ -51,9 +55,25 @@ def _addresses(host, port, deadline):
     return outcome[0]
 
 
+class _RequestWriteWindow:
+    def __init__(self, deadline, is_open):
+        self.deadline = deadline
+        self.is_open = is_open
+        self.write_attempted = False
+        self.denial = None
+
+    def before_write(self, deadline):
+        if (self.is_open is not None and not self.is_open()) or time.monotonic() >= deadline:
+            self.denial = ProviderFailure("timeout", retryable=True, may_have_sent=self.write_attempted)
+            raise self.denial
+        # sendall can fail after transmitting a partial buffer.
+        self.write_attempted = True
+
+
 class _DeadlineStream(httpcore.NetworkStream):
-    def __init__(self, stream, deadline):
+    def __init__(self, stream, deadline, write_window=None):
         self.stream, self.deadline = stream, deadline
+        self.write_window = write_window
 
     def read(self, max_bytes, timeout=None):
         return self.stream.read(max_bytes, timeout=_remaining(self.deadline, timeout))
@@ -64,6 +84,10 @@ class _DeadlineStream(httpcore.NetworkStream):
         sock = self.stream.get_extra_info("socket")
         try:
             sock.settimeout(_remaining(self.deadline, timeout))
+            if buffer and self.write_window is not None:
+                window = self.write_window.get()
+                if window is not None:
+                    window.before_write(self.deadline)
             sock.sendall(buffer)
         except socket.timeout as exc:
             raise httpcore.WriteTimeout("Provider write deadline exceeded") from exc
@@ -72,7 +96,7 @@ class _DeadlineStream(httpcore.NetworkStream):
 
     def start_tls(self, ssl_context, server_hostname=None, timeout=None):
         stream = self.stream.start_tls(ssl_context, server_hostname, timeout=_remaining(self.deadline, timeout))
-        return _DeadlineStream(stream, self.deadline)
+        return _DeadlineStream(stream, self.deadline, self.write_window)
 
     def get_extra_info(self, info):
         return self.stream.get_extra_info(info)
@@ -82,17 +106,20 @@ class _DeadlineStream(httpcore.NetworkStream):
 
 
 class _DeadlineBackend(httpcore.NetworkBackend):
-    def __init__(self, deadline):
+    def __init__(self, deadline, write_window=None):
         self.deadline = deadline
+        self.write_window = write_window
         self.backend = httpcore.SyncBackend()
 
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
-        addresses = _addresses(host, port, self.deadline)
+        window = self.write_window.get() if self.write_window is not None else None
+        deadline = min(self.deadline, window.deadline) if window is not None else self.deadline
+        addresses = _addresses(host, port, deadline)
         failure = None
         for address in addresses:
             try:
-                stream = self.backend.connect_tcp(address, port, timeout=_remaining(self.deadline, timeout), local_address=local_address, socket_options=socket_options)
-                return _DeadlineStream(stream, self.deadline)
+                stream = self.backend.connect_tcp(address, port, timeout=_remaining(deadline, timeout), local_address=local_address, socket_options=socket_options)
+                return _DeadlineStream(stream, deadline, self.write_window)
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 failure = exc
         raise failure
@@ -153,13 +180,36 @@ class _ResponseStream(httpx.SyncByteStream):
 
 class DeadlineHTTPTransport(httpx.BaseTransport):
     def __init__(self, deadline, *, ssl_context=None):
-        self.pool = httpcore.ConnectionPool(ssl_context=ssl_context, max_connections=1, max_keepalive_connections=0, retries=0, network_backend=_DeadlineBackend(deadline))
+        self._write_window = ContextVar("provider_write_window", default=None)
+        self.pool = httpcore.ConnectionPool(ssl_context=ssl_context, max_connections=1, max_keepalive_connections=0, retries=0, network_backend=_DeadlineBackend(deadline, self._write_window))
 
     def handle_request(self, request):
+        # Consume the runtime extension here rather than passing the authority
+        # callback to httpcore as protocol metadata.
+        window = request.extensions.pop(_WRITE_WINDOW_EXTENSION, None)
         core_request = httpcore.Request(method=request.method, url=httpcore.URL(scheme=request.url.raw_scheme, host=request.url.raw_host, port=request.url.port, target=request.url.raw_path), headers=request.headers.raw, content=request.stream, extensions=request.extensions)
-        with _httpx_errors():
-            response = self.pool.handle_request(core_request)
+        token = self._write_window.set(window)
+        try:
+            with _httpx_errors():
+                response = self.pool.handle_request(core_request)
+        except httpx.HTTPError as error:
+            if window is not None:
+                # Connection cleanup can mask the original denial inside httpcore.
+                if window.denial is not None:
+                    raise window.denial from None
+                if (not window.write_attempted and isinstance(error, httpx.TimeoutException)
+                        and time.monotonic() >= window.deadline):
+                    raise ProviderFailure("timeout", retryable=True, may_have_sent=False) from None
+            raise
+        finally:
+            self._write_window.reset(token)
         return httpx.Response(response.status, headers=response.headers, stream=_ResponseStream(response.stream), extensions=response.extensions)
 
     def close(self):
         _close_with_httpx_errors(self.pool)
+
+
+def bind_provider_write_window(transport, wire_request, deadline, is_open):
+    """Supply runtime authority only to the transport that enforces it."""
+    if isinstance(transport, DeadlineHTTPTransport):
+        wire_request.extensions[_WRITE_WINDOW_EXTENSION] = _RequestWriteWindow(deadline, is_open)

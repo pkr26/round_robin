@@ -4,6 +4,7 @@ from copy import deepcopy
 from round_robin.api import events
 from round_robin.database.models import BudgetOperation, ReportVersion, Run
 
+from backend.tests.saved_report_fixtures import mark_existing_records_pre_cutover
 from backend.tests.test_artifacts_api import artifacts as artifacts  # noqa: PLC0414
 
 
@@ -55,9 +56,11 @@ def test_snapshot_selects_newest_saved_report_for_this_run(artifacts):
     newer['id'] = 'report_newest_fixture'
     newer['version'] = 2
     with app.state.session_factory.begin() as session:
-        session.get(Run, run_id).report_version = 2
+        run = session.get(Run, run_id)
+        run.report_version = 2
         session.add(ReportVersion(id=newer['id'], run_id=run_id, version=2,
                                   event_cutoff=newer['event_cutoff'], content=newer))
+        mark_existing_records_pre_cutover(session, run)
     snapshot = client.get(f'/api/runs/{run_id}/snapshot')
     assert snapshot.status_code == 200, snapshot.text
     assert snapshot.json()['report'] is not None

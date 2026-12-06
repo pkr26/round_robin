@@ -116,3 +116,22 @@ def test_image_refusal_and_url_only_result_never_regenerate_or_fetch(image_confi
         adapter.submit(generation_packet(), authorization(), idempotency_key=None)
     with pytest.raises(ImageFundingLocked, match="no recoverable"):
         adapter.lookup("invented_async_job", authorization())
+
+
+def test_invalid_paid_raster_keeps_provider_failure_and_request_identity(image_configuration):
+    sent = []
+
+    def send(request):
+        sent.append(request)
+        return httpx.Response(200, headers={"x-request-id": "image_invalid_pixels"},
+                              json={"data": [{"b64_json": base64.b64encode(b"private-invalid-image-bytes").decode()}]})
+
+    adapter = HTTPImageProvider("openai", image_configuration,
+                                transport=httpx.MockTransport(send), api_key="synthetic-key")
+    with pytest.raises(ProviderFailure) as caught:
+        adapter.submit(generation_packet(), authorization(), idempotency_key=None)
+    assert caught.value.code == "invalid_image_result"
+    assert caught.value.provider_request_id == "image_invalid_pixels"
+    assert caught.value.may_have_sent is True and not caught.value.retryable
+    assert "private-invalid-image-bytes" not in str(caught.value)
+    assert len(sent) == 1

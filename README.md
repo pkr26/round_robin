@@ -37,14 +37,25 @@ Open **http://127.0.0.1:3000/live**. The supervisor starts PostgreSQL and Redis,
 - Authlib OIDC/invitations, opaque sessions, CSRF/expiry/revocation, private artifact access, retention cleanup, operator commands, coherent backups and quarantined synthetic restore.
 - Gated raster versions, pixel-bound review contracts, bounded image jobs and native-source rendering. Actual provider/image quality and improvement need their own funded evaluation.
 
+Across core meetings, optional proposal cutoff requires two successful distinct providers and skips only provably unsent work. The cutoff preserves authorized proposals and their leases through settlement. Finish and retry planning exclude the meeting's own Attempts from estimated capacity delay while actual global/provider slot limits and paid exposure remain enforced. This behavior also applies without the experimental real-model flag.
+
+Text dispatch also requires a useful response window before authorization and again before sending. The default stage p50 is an explicitly uncalibrated 50-second assumption: its 1.2 multiplier requires 60 seconds, with a 45-second minimum for configured estimates. New preflight checks that intake, proposals and the protected finish can fit the original active allowance. Manual Retry retains the stricter full-request recovery requirement. Already-paid receipts remain settleable. The optional operator latency settings are described in [the runbook](docs/OPERATIONS.md).
+
 ## Verify
 
-The [fresh exhaustive audit](docs/evidence/exhaustive-audit/REPORT.md) starts from
-the implementation itself and does not reuse prior audit conclusions. It records
-independent domain reviews and cross-reviews, adversarial regressions, actual
-service/browser/native checks, dependency scans and strict coverage evidence.
-Earlier audits remain historical records. Engineering verification does not
-establish complete phase or release acceptance.
+The [findings register](docs/audits/2026-11-29/register.json) carries findings
+forward by stable ID. The [remediation workflow](docs/audits/2026-11-29/REGISTER.md)
+explains how to reproduce and close a finding. The [exhaustive audit](docs/evidence/exhaustive-audit/REPORT.md)
+records the independent reviews, regression tests, service checks and coverage
+evidence for its source snapshot. Engineering verification does not establish
+complete phase or release acceptance.
+
+The [Tier 0 meeting benchmark](docs/audits/2026-11-29/TIER0.md) measures nine
+realistic offline model profiles through the worker, HTTP adapters, spend ledger
+and saved reports. It runs 100 meetings per profile in `pnpm verify`,
+`pnpm audit:full` and the dedicated PR/push job, and 500 nightly. It records the
+current poor meeting outcomes and detects regressions; a passing benchmark
+does not establish product readiness or real-model quality.
 
 The native renderer image was reduced to its required Chromium runtime and
 rescanned. Its remaining upstream OS advisories have no vendor fixes and are
@@ -54,7 +65,7 @@ those advisories for public release.
 ```sh
 pnpm exec playwright install chromium   # once
 pnpm contracts                         # regenerate authoritative browser contracts
-pnpm verify                            # offline unit/fault/contracts/build + sample browser checks
+pnpm verify                            # offline units/Tier 0/fault/contracts/build + sample browser checks
 pnpm verify --services                 # stop dev first; isolated actual-service + connected browser checks
 pnpm audit:full                        # all profiles + source-bound coverage; build native image first
 ```
@@ -89,11 +100,66 @@ Useful checks and tools:
 
 ```sh
 uv run pytest -q
+PYTHONPATH=backend/src uv run --frozen python -m backend.tests.tier0 --check
 pnpm contracts:check
 uv run python scripts/scenario_summary.py --check
 uv run python -m experiments.evaluation validate
 PYTHONPATH=backend/src uv run python -m round_robin.ops config-check
 ```
+
+## Experimental real-model policies
+
+Set `ROUND_ROBIN_REAL_MODEL_V0=1` before starting the API to enable the temporary
+real-model policies for new preflights. The context policy accepts complete,
+schema-valid answers without the legacy 8,000-byte contribution footprint and raises provider
+packet ceilings to 400,000 UTF-8 bytes (200,000 for intake and proposals).
+Preflight and Start freeze separate `real_model_policy`, `advisory_policy` and
+`final_role_policy` markers into the saved run. The final-role marker is
+`real-model-v0-final-role-failover-v1` and requires the context and advisory
+markers. Legacy runs and previously accepted context-only, context-and-advisory
+or final-role runs keep their saved behavior across restarts and future policy changes.
+Changing the setting between preflight and Start requires a fresh preflight.
+
+Outside intake, harmless questions and suggested changes are retained as
+unconfirmed advice, with contribution warnings and report next-evidence items.
+During intake, complete valid typed suggestions remain available for confirmation;
+invalid inner values and duplicate-field suggestions are retained as unconfirmed
+advice and omitted from confirmation, while valid siblings remain available.
+Advice never changes the brief. The public provider-output schema is unchanged.
+
+For synthesis and audit, a retryable failure sends the remaining call to a
+different declared, circuit-eligible vendor. Selection follows the frozen
+fallback order, excludes saved failed targets (including failures before paid
+authorization), and keeps the auditor different from the successful synthesizer.
+Selection makes no paid health requests. The replacement starts with its own
+frozen initial inference profile; it does not inherit the failed vendor's
+truncation adjustment. Unflagged runs retain the same-provider truncation ladder.
+Recovery still has at most two paid calls and three infrastructure claims per
+logical role, including earlier iterations, and respects any lower configured
+call cap. If no eligible replacement fits the remaining time and budget, the
+role stops with its existing limited outcome.
+
+Temporary Fix 12 also freezes `finish_reserve_policy` as
+`real-model-v0-finish-reserve-v1` and a hashed finish cost plan for new live
+preflights under this flag. It derives the maximum and protected finishing hold
+from the frozen operator prices, packet/wire bounds and billable output bounds
+across the allowed synthesis/audit retry and vendor fallback paths. The UI shows
+both USD bounds; expected cost remains unavailable until calibrated. These are
+safe conservative overestimates, not measured expected costs. If the worst-case
+plan cannot fit the original allowance or a required path cannot be bounded,
+preflight and Start refuse before paid authorization. They make no provider call
+to test affordability. Existing saved runs keep their frozen policy; the change
+does not increase `per_run_usd` or any owner/deployment funding limit.
+Public research must stay disabled for this temporary cost plan; enabled or malformed research settings refuse Start before any spending.
+
+This setting does not grant funding or enable public research. Provider context,
+output-token and response-size limits, 24 passages with at most 2,000 characters
+each, citation and objection validation, execution fences and spending caps still
+apply to substantive content. Refusals and other terminal safety or context stops
+remain terminal. Final-role failover does not make intake optional: an outage
+starting at intake can still prevent proposals and a recommendation. Intake
+continuation belongs to the Council redesign. Leave the variable unset for the
+legacy policy.
 
 ## Plans and remaining acceptance
 

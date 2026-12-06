@@ -1,7 +1,7 @@
 """Nonsecret, explicitly funded operator configuration; never inferred from keys."""
 from datetime import date
 from decimal import Decimal
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
 
@@ -46,6 +46,23 @@ class ResearchConfiguration(Contract):
         return self
 
 
+class LatencyConfiguration(Contract):
+    """Planning estimates, not a vendor latency guarantee or calibration claim."""
+
+    version: Literal["stage-latency-v1"] = "stage-latency-v1"
+    basis: Literal["uncalibrated_assumption", "measured_p50"] = "uncalibrated_assumption"
+    stage_p50_seconds: dict[
+        Literal["intake", "proposal", "synthesis", "audit"],
+        Annotated[float, Field(gt=0, le=600, allow_inf_nan=False, strict=True)],
+    ] = Field(default_factory=lambda: dict.fromkeys(("intake", "proposal", "synthesis", "audit"), 50.0))
+
+    @model_validator(mode="after")
+    def complete_stage_scope(self) -> Self:
+        if set(self.stage_p50_seconds) != {"intake", "proposal", "synthesis", "audit"}:
+            raise ValueError("Declare p50 planning estimates for every paid stage")
+        return self
+
+
 class ProviderConfiguration(Contract):
     schema_version: Literal["1.0"] = "1.0"
     version: ShortText
@@ -62,6 +79,9 @@ class ProviderConfiguration(Contract):
     expires_at: AwareDatetime
     fallbacks: dict[Literal["intake", "synthesis", "audit"], list[Provider]]
     research: ResearchConfiguration = Field(default_factory=ResearchConfiguration)
+    # Omitting this new policy must preserve accepted legacy operator hashes,
+    # including while an already-paid receipt verifies its original funding.
+    latency: LatencyConfiguration | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def complete_three_provider_scope(self) -> Self:

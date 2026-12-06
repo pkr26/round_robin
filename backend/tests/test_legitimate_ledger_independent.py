@@ -32,6 +32,9 @@ def test_legitimate_open_answer_and_independent_resolution_keep_working(factory,
             result = super().generate(request)
             values = {}
             if request.stage == "proposal" and self.provider == "openai":
+                # This scripted opening tests claim/objection provenance and
+                # deliberately makes no requirement assessments of its own.
+                values["constraints"] = []
                 source = request.evidence[0]["id"]
                 calculation = request.calculations[0]["id"]
                 values["claims"] = [Claim(alias="new_claim_1", proposition="A scoped assertion", kind="fact", evidence_status="not_checked", reference_ids=[source])]

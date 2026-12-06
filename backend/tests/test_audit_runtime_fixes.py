@@ -245,7 +245,10 @@ def test_expired_terminal_retry_releases_only_unused_hold(factory, monkeypatch):
         assert session.get(BudgetOperation, f"finish_{run_id}").status == "released"
         unknown = session.get(BudgetOperation, "attempt_still_unknown")
         assert unknown.status == "unknown" and unknown.reserved_usd == "0.02"
-        assert operations_exposure(list(session.scalars(select(BudgetOperation))), period="daily", now=now + timedelta(days=2)) == Decimal("0.02")
+        operations = list(session.scalars(select(BudgetOperation)))
+        assert operations_exposure(operations) == Decimal("0.02")
+        assert operations_exposure(operations, period="daily", now=now + timedelta(days=2)) == 0
+        assert operations_exposure([unknown], period="daily", now=unknown.authorized_at) == Decimal("0.02")
 
 
 def test_terminal_cancel_abandons_retry_without_releasing_unknown_exposure(client, application):

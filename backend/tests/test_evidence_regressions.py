@@ -140,7 +140,8 @@ def test_circular_claim_support_fails_both_provider_and_identity_boundaries(clai
 
 def test_claim_support_requires_a_source_path_and_keeps_valid_alias_chains():
     request = replace(packet(), evidence=[{"id": "evidence_owned", "text": "A source passage.", "verification_status": "user_supplied"}])
-    content = {**output(), "claims": [claim(refs=["evidence_owned"]), claim("new_claim_2", ["new_claim_1"]), claim("new_claim_3"), claim("new_claim_4", kind="preference")]}
+    # Isolate the four-claim support graph within the contribution envelope.
+    content = {**output(), "constraints": [], "claims": [claim(refs=["evidence_owned"]), claim("new_claim_2", ["new_claim_1"]), claim("new_claim_3"), claim("new_claim_4", kind="preference")]}
     checked = validate_output(ProviderOutput.model_validate(content), request)
     assert [item.evidence_status for item in checked.claims] == ["supported", "supported", "not_checked", "supported"]
     prior = {"id": "claim_prior", "reference_ids": ["evidence_owned"]}

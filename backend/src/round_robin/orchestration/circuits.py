@@ -3,9 +3,12 @@
 from datetime import datetime, timedelta
 import hashlib
 
-from round_robin.database.models import utcnow
+from sqlalchemy import select
+
+from round_robin.database.models import PolicyBucket, utcnow
 from round_robin.database.services import lock_policies
 from round_robin.providers.base import ProviderFailure
+from round_robin.providers.inference import ORDINARY_LEASE_SECONDS
 from .budget import aware
 
 
@@ -18,7 +21,23 @@ def _scope(run, provider):
     return hashlib.sha256(f"{provider}:{model}:{credential}".encode()).hexdigest()
 
 
-def before_attempt(session, run, provider):
+def provider_eligible(session, run, provider):
+    """Read circuit admission without claiming a half-open probe.
+
+    Selection is advisory: before_attempt still checks the deployment-scoped
+    circuit inside the paid authorization savepoint.
+    """
+    bucket = session.scalar(select(PolicyBucket).where(PolicyBucket.key == "deployment"))
+    circuit = bucket.metadata_json.get("circuits", {}).get(_scope(run, provider), {}) if bucket else {}
+    if not circuit.get("open_until"):
+        return True
+    now = utcnow()
+    until = aware(datetime.fromisoformat(circuit["open_until"]))
+    probe_until = aware(datetime.fromisoformat(circuit["probe_expires_at"])) if circuit.get("probe_expires_at") else now
+    return not (until > now or circuit.get("probe_in_flight") and probe_until > now)
+
+
+def before_attempt(session, run, provider, *, execution_lease_seconds=ORDINARY_LEASE_SECONDS):
     bucket, _ = lock_policies(session, run.owner_id)
     circuits = dict(bucket.metadata_json.get("circuits", {}))
     scope = _scope(run, provider)
@@ -29,7 +48,7 @@ def before_attempt(session, run, provider):
         if aware(until) > utcnow() or circuit.get("probe_in_flight") and aware(probe_until) > utcnow():
             raise ProviderFailure("circuit_open", may_have_sent=False, cost_usd=None)
         circuit["probe_in_flight"] = True
-        circuit["probe_expires_at"] = (utcnow() + timedelta(seconds=150)).isoformat()
+        circuit["probe_expires_at"] = (utcnow() + timedelta(seconds=execution_lease_seconds)).isoformat()
         circuits[scope] = circuit
         bucket.metadata_json = {**bucket.metadata_json, "circuits": circuits}
 

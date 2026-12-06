@@ -1,19 +1,26 @@
+from dataclasses import dataclass
 from datetime import timezone
-import hashlib
 import hmac
-import json
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from round_robin.database.command_receipts import ReceiptUnavailable, resolve_assessment_receipt
 from round_robin.database.models import Command, Meeting, Run
+from round_robin.database.record_integrity import command_body_hash
 from round_robin.database.services import owner_lock
 from round_robin.schemas.views import AbandonCommandView, CommandView
 from .auth import get_db, require_owner
 
 router = APIRouter()
+
+
+@dataclass(frozen=True)
+class CommandReplay:
+    result: dict
+    status_code: int
 
 
 def fail(code: str, message: str, status: int = 409, retry_scope: str = "none"):
@@ -52,34 +59,55 @@ def meeting_receipt_scope_valid(session: Session, command: Command) -> bool:
     return True
 
 
-def receipt_result(session: Session, command: Command) -> dict:
+def _resolved_result(session: Session, command: Command) -> dict:
     from round_robin.visual.views import public_result
+    if isinstance(command.result, dict) and command.result.get("receipt_expired") is True:
+        raise ReceiptUnavailable
     if not meeting_receipt_scope_valid(session, command):
-        return {"receipt_unavailable": True, "message": "The command committed, but its saved meeting result cannot be safely displayed."}
-    return public_result(command.result)
+        raise ReceiptUnavailable
+    result = resolve_assessment_receipt(session, command) if command.command_type == "attest_inputs" else command.result
+    return public_result(result)
 
 
-def command_begin(session: Session, request: Request, owner_id: str, command_id, kind: str, body: dict) -> Command | None:
+def receipt_result(session: Session, command: Command) -> dict:
+    try:
+        return _resolved_result(session, command)
+    except ReceiptUnavailable:
+        result = {"receipt_unavailable": True, "message": "The command committed, but its saved result cannot be safely displayed."}
+        if isinstance(command.result, dict) and command.result.get("receipt_expired") is True:
+            result["receipt_expired"] = True
+        return result
+
+
+def command_begin(session: Session, request: Request, owner_id: str, command_id, kind: str, body: dict) -> CommandReplay | None:
     owner_lock(session, owner_id)
-    encoded = json.dumps({"kind": kind, "body": body}, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-    body_hash = hmac.new(request.app.state.settings.command_hash_key.encode(), encoded, hashlib.sha256).hexdigest()
+    body_hash = command_body_hash(session, kind, body, assessment_reference=kind == "attest_inputs")
     prior = session.get(Command, (owner_id, str(command_id)))
     if prior:
         if prior.command_type == "abandoned":
             fail("command_abandoned", "This uncommitted action was abandoned; its original UUID cannot be executed", 410)
-        if not hmac.compare_digest(prior.body_hash, body_hash) or prior.command_type != kind:
+        expected_hashes = [body_hash]
+        if kind == "attest_inputs":
+            expected_hashes.append(command_body_hash(session, kind, body))
+        if (not isinstance(prior.body_hash, str) or not prior.body_hash.isascii()
+                or not any(hmac.compare_digest(prior.body_hash, expected) for expected in expected_hashes)
+                or prior.command_type != kind):
             fail("command_conflict", "This command UUID was already used for a different operation")
         if prior.gone:
             fail("command_resource_gone", "The original command's meeting was deleted", 410)
-        if not meeting_receipt_scope_valid(session, prior):
-            raise HTTPException(409, detail={"code": "committed_receipt_unavailable", "message": "The command committed, but its saved meeting result cannot be safely displayed.", "retry_scope": "none", "command_outcome": "committed"})
-        return prior
+        try:
+            result = _resolved_result(session, prior)
+        except ReceiptUnavailable:
+            raise HTTPException(409, detail={"code": "committed_receipt_unavailable", "message": "The command committed, but its saved result cannot be safely displayed.", "retry_scope": "none", "command_outcome": "committed"}) from None
+        return CommandReplay(result=result, status_code=prior.status_code)
     request.state.command_hash = body_hash
     return None
 
 
 def command_commit(session: Session, request: Request, owner: str, command_id, kind: str, result: dict, *, resource_id: str, meeting_id: str | None, status_code=200):
-    session.add(Command(owner_id=owner, command_id=str(command_id), command_type=kind, body_hash=request.state.command_hash, resource_id=resource_id, meeting_id=meeting_id, result=result, status_code=status_code))
+    command = Command(owner_id=owner, command_id=str(command_id), command_type=kind, body_hash=request.state.command_hash, resource_id=resource_id, meeting_id=meeting_id, result=result, status_code=status_code)
+    session.add(command)
+    return command
 
 
 def owned_meeting(session: Session, meeting_id: str, owner_id: str, *, lock=False) -> Meeting:

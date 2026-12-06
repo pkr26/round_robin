@@ -1,3 +1,4 @@
+from decimal import Decimal
 from dataclasses import replace
 
 import pytest
@@ -145,8 +146,12 @@ def test_public_research_fences_corrupted_ledger_and_accounts_for_send(research_
         operation = session.scalar(select(BudgetOperation).where(BudgetOperation.kind == "public_search"))
         report = read_runtime_report(session, session.scalar(select(ReportVersion).where(ReportVersion.run_id == run.id)))
         assert run.stop_reason == "discussion_integrity_failed"
-        assert operation.status == ("unknown" if after_send else "settled")
-        assert report["usage"]["unknown_operation_ids"] == ([operation.id] if after_send else [])
+        assert operation.status == "settled"
+        assert Decimal(operation.settled_usd) == (Decimal(operation.reserved_usd) if after_send else Decimal("0"))
+        assert Decimal(operation.reserved_usd) == Decimal("0.01")
+        assert report["usage"]["unknown_operation_ids"] == []
+        assert report["usage"]["status"] == "reported"
+        assert Decimal(report["usage"]["conservative_exposure_usd"]) == (Decimal("0.01") if after_send else Decimal("0"))
 
 
 def test_snapshot_shows_disclosed_partial_and_excludes_unreadable_evidence(artifacts):

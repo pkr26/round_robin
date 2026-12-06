@@ -19,7 +19,14 @@ def configuration(provider):
 
 
 def output():
-    return ProviderOutput(summary="Supplied facts remain conditional.", recommendation_option_id="option_a", reference_ids=["evidence_owned"], questions=[], assumptions=[], constraints=[], audit_passed=None, critical_defects=[], dissent=[]).model_dump(mode="json")
+    brief = sample_brief()
+    constraints = [
+        {"option_id": option.id, "requirement_id": requirement.id, "result": "unknown",
+         "reason": "Unverified.", "basis_refs": ["evidence_owned"]}
+        for option in brief.options
+        for requirement in brief.hard_requirements
+    ]
+    return ProviderOutput(summary="Supplied facts remain conditional.", recommendation_option_id="option_a", reference_ids=["evidence_owned"], questions=[], assumptions=[], constraints=constraints, audit_passed=None, critical_defects=[], dissent=[]).model_dump(mode="json")
 
 
 def response_for(provider, content=None):
@@ -46,6 +53,11 @@ def test_http_adapter_exactly_one_bounded_request_and_sanitized_secret_location(
     assert adapter.conservative_bound(packet()) > Decimal("0")
     result = adapter.generate(packet())
     assert result.output.recommendation_option_id == "option_a"
+    assert {(item.option_id, item.requirement_id) for item in result.output.constraints} == {
+        (option["id"], requirement["id"])
+        for option in packet().brief["options"]
+        for requirement in packet().brief["hard_requirements"]
+    }
     assert result.cost_usd == Decimal("0.0007")
     assert result.provider_request_id == "provider-request-owned-123"
     assert len(received) == 1

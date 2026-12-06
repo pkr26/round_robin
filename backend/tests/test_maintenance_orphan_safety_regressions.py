@@ -122,4 +122,11 @@ def test_empty_maintenance_reports_no_work_or_provider_requests(state):
         "orphaned_export_files": 0,
         "deletion_records_reapplied": 0,
         "provider_requests": 0,
+        "compacted_commands": 0,
+        "compacted_assessment_receipts": 0,
+        "compacted_attempt_requests": 0,
+        "purged_outbox": 0,
+        "expired_sessions": 0,
+        "expired_login_states": 0,
+        "scanned_security_rows": 0,
     }

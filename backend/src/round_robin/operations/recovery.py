@@ -3,6 +3,7 @@ from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -22,11 +23,31 @@ from round_robin.database import visual_models  # Operator CLI must include opti
 from round_robin.database.claim_models import ClaimVersion, ReuseRecord
 from round_robin.database.services import lock_policies, new_id
 from round_robin.reports.storage import ArtifactStore
+from round_robin.storage_failures import DurableStorageFailure, preserve_storage_failure
 from .artifact_lifecycle import artifact_lifecycle, hold_artifact_lifecycle
+from round_robin.errors import RoundRobinError
 
 
-class OperationError(ValueError):
+class OperationError(RoundRobinError):
     pass
+
+
+class BackupTooLarge(OperationError):
+    """A capacity refusal leaves existing durability and backup authority intact."""
+
+    def __init__(self, limit_bytes, observed_bytes, *, last_verified_backup=None):
+        super().__init__("Backup snapshot exceeds the supported restoration size")
+        self.limit_bytes = limit_bytes
+        self.observed_bytes = observed_bytes
+        self.last_verified_backup = last_verified_backup
+
+    def as_result(self):
+        return {
+            "status": "backup_too_large", "saved": False,
+            "limit_bytes": self.limit_bytes, "observed_bytes": self.observed_bytes,
+            "last_verified_backup": self.last_verified_backup,
+            "action": "Run retention for configured cleanup or delete unneeded meetings, then retry backup; preserve existing backups.",
+        }
 
 
 MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024
@@ -141,8 +162,10 @@ def purge_record(session, meeting_id: str, owner_id: str, fence: int, store: Art
     run_ids = [run.id for run in runs]
     for run in runs:
         from round_robin.orchestration.budget import release_unused_finish
+        from round_robin.orchestration.retry_reserve import mark_first_terminal
         release_unused_finish(session, run)
         run.execution_fence = max(run.execution_fence + 1, fence)
+        mark_first_terminal(run, now=utcnow())
         run.status, run.stop_reason = "cancelled", "meeting_deleted"
         run.input_snapshot, run.configuration = {}, {"deleted": True}
         run.active_started_at = None
@@ -155,7 +178,7 @@ def purge_record(session, meeting_id: str, owner_id: str, fence: int, store: Art
     for row in session.scalars(select(PreflightRecord).where(PreflightRecord.meeting_id == meeting_id)):
         row.payload = {}
     for step in session.scalars(select(Step).where(Step.run_id.in_(run_ids))):
-        step.result_json = None
+        step.result_json, step.result_sha256, step.result_mac = None, None, None
     for attempt in session.scalars(select(Attempt).where(Attempt.run_id.in_(run_ids))):
         attempt.request_json, attempt.response_json, attempt.configuration = {}, None, {}
     for work in session.scalars(select(Outbox).where(Outbox.run_id.in_(run_ids))):
@@ -175,47 +198,121 @@ def purge_record(session, meeting_id: str, owner_id: str, fence: int, store: Art
 
 
 def purge_pending(session_factory, artifact_directory: Path, manifest_path: Path, *, limit: int | None = None) -> dict:
+    try:
+        with preserve_storage_failure() as remember:
+            return _purge_pending(session_factory, artifact_directory, manifest_path, limit=limit, remember=remember)
+    except DurableStorageFailure:
+        from .durability import mark_failure
+        mark_failure(session_factory, "artifact_storage_failed", artifact_directory=artifact_directory)
+        raise
+
+
+def _purge_pending(session_factory, artifact_directory: Path, manifest_path: Path, *, limit: int | None, remember) -> dict:
     if limit is not None and not 1 <= limit <= 100:
         raise ValueError("Routine deletion batches must contain between one and one hundred records")
     records = read_manifest(manifest_path) if limit is None else None
     store = ArtifactStore(artifact_directory)
     applied = 0
     with session_factory.begin() as session:
-        policy, _ = lock_policies(session, "owner_operator")
-        hold_artifact_lifecycle(session, store.directory)
-        if limit is not None:
-            records, cursor = _manifest_batch(manifest_path, policy.metadata_json.get("deletion_manifest_cursor"), limit)
-        # Validate every selected record before unlinking any files.
-        from round_robin.operations.deletion_scope import deletion_scopes_consistent
-        existing_by_id = {}
-        if limit is not None and records:
-            existing_by_id = {item.meeting_id: item for item in session.scalars(select(DeletionRecord).where(
-                DeletionRecord.meeting_id.in_({record["meeting_id"] for record in records})))}
-        selected = []
-        for record in records:
-            existing = existing_by_id.get(record["meeting_id"])
-            if limit is not None and existing and existing.status == "purged" and existing.owner_id == record["owner_id"] and existing.execution_fence >= record["execution_fence"]:
-                continue
-            selected.append((record["meeting_id"], record["owner_id"]))
-        if not deletion_scopes_consistent(session, selected):
-            raise OperationError("Deletion manifest cannot be applied to inconsistent saved ownership")
-        for record in records:
-            existing = session.get(DeletionRecord, record["meeting_id"])
-            if limit is not None and existing and existing.status == "purged" and existing.owner_id == record["owner_id"] and existing.execution_fence >= record["execution_fence"]:
-                continue
-            purge_record(session, record["meeting_id"], record["owner_id"], record["execution_fence"], store)
-            applied += 1
-        if limit is not None:
-            policy.metadata_json = {**policy.metadata_json, "deletion_manifest_cursor": cursor}
+        with remember():
+            policy, _ = lock_policies(session, "owner_operator")
+            hold_artifact_lifecycle(session, store.directory)
+            if limit is not None:
+                records, cursor = _manifest_batch(manifest_path, policy.metadata_json.get("deletion_manifest_cursor"), limit)
+            # Validate every selected record before unlinking any files.
+            from round_robin.operations.deletion_scope import deletion_scopes_consistent
+            existing_by_id = {}
+            if limit is not None and records:
+                existing_by_id = {item.meeting_id: item for item in session.scalars(select(DeletionRecord).where(
+                    DeletionRecord.meeting_id.in_({record["meeting_id"] for record in records})))}
+            selected = []
+            for record in records:
+                existing = existing_by_id.get(record["meeting_id"])
+                if limit is not None and existing and existing.status == "purged" and existing.owner_id == record["owner_id"] and existing.execution_fence >= record["execution_fence"]:
+                    continue
+                selected.append((record["meeting_id"], record["owner_id"]))
+            if not deletion_scopes_consistent(session, selected):
+                raise OperationError("Deletion manifest cannot be applied to inconsistent saved ownership")
+            for record in records:
+                existing = session.get(DeletionRecord, record["meeting_id"])
+                if limit is not None and existing and existing.status == "purged" and existing.owner_id == record["owner_id"] and existing.execution_fence >= record["execution_fence"]:
+                    continue
+                purge_record(session, record["meeting_id"], record["owner_id"], record["execution_fence"], store)
+                applied += 1
+            if limit is not None:
+                policy.metadata_json = {**policy.metadata_json, "deletion_manifest_cursor": cursor}
     return {"records_reapplied": applied, "status": "active_storage_purged", "backup_erasure": "expires_under_retention_policy"}
 
 
-def _private_write(path: Path, content: bytes):
+def _private_write(path: Path, content):
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "wb") as handle:
-        handle.write(content)
+        for chunk in (content,) if isinstance(content, bytes) else content:
+            handle.write(chunk)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def _snapshot_chunks(connection, artifact_directory, temporary, external, state):
+    """Encode the existing restore envelope without retaining table contents."""
+    encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False,
+        default=lambda value: value.isoformat() if isinstance(value, datetime) else str(value))
+    artifacts, visual_artifacts, seen_visual = [], [], set()
+    store = ArtifactStore(artifact_directory)
+    (temporary / "artifacts").mkdir(mode=0o700)
+    yield '{"format_version": 1, "schema_revision": '
+    yield from encoder.iterencode(state["schema_revision"])
+    yield ', "created_at": '
+    yield from encoder.iterencode(utcnow().isoformat())
+    yield ', "tables": {'
+    for table_index, table in enumerate(Base.metadata.sorted_tables):
+        if table_index:
+            yield ', '
+        yield from encoder.iterencode(table.name)
+        yield ': ['
+        statement = select(table).execution_options(yield_per=100)
+        with connection.execute(statement) as result:
+            for row_index, mapping in enumerate(result.mappings()):
+                if row_index:
+                    yield ', '
+                row = dict(mapping)
+                yield from encoder.iterencode(row)
+                if table.name == "exports" and row["status"] == "ready" and row["path"]:
+                    _private_write(temporary / "artifacts" / row["path"], store.read(row["path"], row["sha256"]))
+                    artifacts.append({"key": row["path"], "sha256": row["sha256"]})
+                elif table.name == "design_versions":
+                    from round_robin.visual.service import backup_visual_assets
+                    for item in backup_visual_assets({"design_versions": [row]}, artifact_directory, temporary):
+                        if item["original_path"] not in seen_visual:
+                            visual_artifacts.append(item)
+                            seen_visual.add(item["original_path"])
+        yield ']'
+    yield '}, "artifacts": '
+    yield from encoder.iterencode(artifacts)
+    yield ', "visual_artifacts": '
+    yield from encoder.iterencode(visual_artifacts)
+    yield ', "deletion_snapshot_sha256": '
+    yield from encoder.iterencode(hashlib.sha256(external).hexdigest())
+    yield '}'
+    _private_write(temporary / "deletion-manifest.snapshot.jsonl", external)
+    state["artifacts"] = len(artifacts)
+
+
+def _bounded_snapshot(chunks, state):
+    digest = hashlib.sha256()
+    observed = 0
+    for fragment in chunks:
+        # JSONEncoder can yield an entire string column in one fragment. Bound
+        # the encoded chunks too, including four-byte Unicode characters.
+        for offset in range(0, len(fragment), 16 * 1024):
+            chunk = fragment[offset:offset + 16 * 1024].encode("utf-8", errors="backslashreplace")
+            observed += len(chunk)
+            if observed > MAX_SNAPSHOT_BYTES:
+                raise BackupTooLarge(MAX_SNAPSHOT_BYTES, observed,
+                    last_verified_backup=state["last_verified_backup"])
+            digest.update(chunk)
+            yield chunk
+    state["snapshot_bytes"], state["sha256"] = observed, digest.hexdigest()
 
 
 def _capture_backup(engine, artifact_directory, temporary, manifest_path):
@@ -230,30 +327,28 @@ def _capture_backup(engine, artifact_directory, temporary, manifest_path):
                 # Legacy sqlite3 transaction mode does not begin a physical
                 # snapshot for SELECTs. Pin one before reading related tables.
                 connection.exec_driver_sql("BEGIN")
-            tables = {table.name: [dict(row) for row in connection.execute(select(table)).mappings()] for table in Base.metadata.sorted_tables}
+            revision = schema_head()
             if engine.dialect.name == "postgresql":
                 actual = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-                if actual != schema_head():
+                if actual != revision:
                     raise OperationError("Backup requires the current compatible migrated schema")
-        if not manifest_path.exists() and not tables["deletion_records"]:
-            manifest_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            descriptor = os.open(manifest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            os.close(descriptor)
-        external, _ = _manifest_snapshot(manifest_path)
-        store = ArtifactStore(artifact_directory)
-        (temporary / "artifacts").mkdir(mode=0o700)
-        artifacts = []
-        for row in tables["exports"]:
-            if row["status"] != "ready" or not row["path"]:
-                continue
-            content = store.read(row["path"], row["sha256"])
-            _private_write(temporary / "artifacts" / row["path"], content)
-            artifacts.append({"key": row["path"], "sha256": row["sha256"]})
-        visual_artifacts = []
-        if tables.get("design_versions"):
-            from round_robin.visual.service import backup_visual_assets
-            visual_artifacts = backup_visual_assets(tables, artifact_directory, temporary)
-        return tables, external, artifacts, visual_artifacts
+            if not manifest_path.exists() and connection.execute(select(DeletionRecord.meeting_id).limit(1)).first() is None:
+                manifest_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                descriptor = os.open(manifest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.close(descriptor)
+            external, _ = _manifest_snapshot(manifest_path)
+            policy = connection.execute(select(PolicyBucket.metadata_json).where(PolicyBucket.key == "deployment")).scalar_one_or_none() or {}
+            verified = {"at": policy.get("last_verified_backup_at"), "sha256": policy.get("last_verified_backup_hash")}
+            state = {"schema_revision": revision, "tables": len(Base.metadata.tables),
+                "last_verified_backup": verified if any(verified.values()) else None}
+            chunks = _snapshot_chunks(connection, artifact_directory, temporary, external, state)
+            snapshot = _bounded_snapshot(chunks, state)
+            try:
+                _private_write(temporary / "snapshot.json", snapshot)
+            finally:
+                snapshot.close()
+                chunks.close()
+            return state
 
 
 def backup(engine, artifact_directory: Path, destination: Path, manifest_path: Path, *, control_directory: Path | None = None) -> dict:
@@ -263,14 +358,14 @@ def backup(engine, artifact_directory: Path, destination: Path, manifest_path: P
     try:
         destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary.mkdir(mode=0o700)
-        tables, external, artifacts, visual_artifacts = _capture_backup(engine, artifact_directory, temporary, manifest_path)
-        _private_write(temporary / "deletion-manifest.snapshot.jsonl", external)
-        packet = {"format_version": 1, "schema_revision": schema_head(), "created_at": utcnow().isoformat(), "tables": tables, "artifacts": artifacts, "visual_artifacts": visual_artifacts, "deletion_snapshot_sha256": hashlib.sha256(external).hexdigest()}
-        serialized = json.dumps(packet, sort_keys=True, default=lambda value: value.isoformat() if isinstance(value, datetime) else str(value)).encode()
-        if len(serialized) > MAX_SNAPSHOT_BYTES:
-            raise OperationError("Backup snapshot exceeds the supported restoration size")
-        _private_write(temporary / "snapshot.json", serialized)
-        _private_write(temporary / "snapshot.sha256", hashlib.sha256(serialized).hexdigest().encode())
+        try:
+            captured = _capture_backup(engine, artifact_directory, temporary, manifest_path)
+        except BackupTooLarge:
+            # A genuine cleanup I/O failure still reaches the ordinary failure
+            # handler. A size refusal alone never changes durability authority.
+            shutil.rmtree(temporary)
+            raise
+        _private_write(temporary / "snapshot.sha256", captured["sha256"].encode())
         for directory_path in (temporary / "artifacts", temporary):
             directory_fd = os.open(directory_path, os.O_RDONLY)
             try:
@@ -284,8 +379,12 @@ def backup(engine, artifact_directory: Path, destination: Path, manifest_path: P
         finally:
             os.close(descriptor)
         from .durability import record_backup
-        record_backup(sessionmaker(engine, expire_on_commit=False), hashlib.sha256(serialized).hexdigest())
-        return {"status": "backup_saved", "schema_revision": packet["schema_revision"], "tables": len(tables), "artifacts": len(artifacts), "sha256": hashlib.sha256(serialized).hexdigest()}
+        record_backup(sessionmaker(engine, expire_on_commit=False), captured["sha256"])
+        return {"status": "backup_saved", **{key: captured[key] for key in
+            ("schema_revision", "tables", "artifacts", "sha256", "snapshot_bytes")}}
+    except BackupTooLarge as exception:
+        logging.getLogger(__name__).warning("Backup not saved: snapshot exceeds the %s-byte restoration limit (observed at least %s bytes); apply retention and retry", exception.limit_bytes, exception.observed_bytes)
+        raise
     except Exception:
         shutil.rmtree(temporary, ignore_errors=True)
         from .durability import mark_failure
@@ -367,6 +466,8 @@ def restore_verify(source: Path, target_url: str, artifact_directory: Path, mani
                 run.execution_fence += 1
                 run.active_started_at = None
                 if run.status in {"queued", "running", "awaiting_input", "cancel_requested"}:
+                    from round_robin.orchestration.retry_reserve import mark_first_terminal
+                    mark_first_terminal(run, now=utcnow())
                     run.status, run.stop_reason = "failed", "restore_quarantine"
                     from round_robin.orchestration.budget import release_unused_finish
                     release_unused_finish(session, run)

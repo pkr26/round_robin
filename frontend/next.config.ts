@@ -1,4 +1,5 @@
 import type { NextConfig } from 'next';
+import { PHASE_DEVELOPMENT_SERVER } from 'next/constants';
 import path from 'node:path';
 
 const config: NextConfig = {
@@ -12,4 +13,19 @@ const config: NextConfig = {
   },
   productionBrowserSourceMaps: process.env.ROUND_ROBIN_AUDIT_SOURCE_MAPS === '1',
 };
-export default config;
+
+export default function nextConfig(phase: string): NextConfig {
+  if (phase !== PHASE_DEVELOPMENT_SERVER) return config;
+  return {
+    ...config,
+    async headers() {
+      return [{
+        source: '/:path*',
+        headers: [
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+          { key: 'X-Frame-Options', value: 'DENY' },
+        ],
+      }];
+    },
+  };
+}

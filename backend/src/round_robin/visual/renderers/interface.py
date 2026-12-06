@@ -20,16 +20,17 @@ from pydantic import Field, model_validator
 
 from round_robin.schemas.common import Contract, Hash, ShortText
 from ..assets import Raster, validate_raster
+from round_robin.errors import RoundRobinError
 
 RENDERER_VERSION = "native-interface-browser-v1"
 MAX_STDOUT = 12 * 1024 * 1024
 
 
-class IsolatedRendererRequired(RuntimeError):
+class IsolatedRendererRequired(RoundRobinError, RuntimeError):
     pass
 
 
-class NativeRendererError(RuntimeError):
+class NativeRendererError(RoundRobinError, RuntimeError):
     pass
 
 
