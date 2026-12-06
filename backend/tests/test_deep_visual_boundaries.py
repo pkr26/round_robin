@@ -24,6 +24,7 @@ from round_robin.visual.iterations import VisualLimit, VisualState
 from round_robin.visual.renderers import interface
 from round_robin.visual.renderers.interface import NativeRendererConfiguration, NativeRendererError
 from round_robin.worker.image_tasks import execute_image_operation
+from backend.tests.legacy_native_route import permit_synthetic_native_route
 
 
 @pytest.mark.parametrize("payload", [None, [], "unexpected", {"data": [None]}, {"data": [42]}, {"data": [[]]}])
@@ -164,6 +165,8 @@ def test_native_conflict_releases_hold_and_terminalizes_original_receipt(visual_
             return real_diagram(args[0])
         return SimpleNamespace()
     monkeypatch.setattr(routes, "render_diagram" if domain == "structured_diagram" else "render_interface", conflict)
+    if domain == "native_interface":
+        permit_synthetic_native_route(monkeypatch)
     command = str(uuid4())
     diagram = {"width": 500, "height": 200, "nodes": [{"id": "node_one", "label": "Input", "x": 20, "y": 20}]}
     body = {"command_id": command, "expected_revision": created["revision"], **({"diagram": diagram} if domain == "structured_diagram" else {"source": "<p>Private source</p>"})}

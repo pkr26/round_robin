@@ -200,7 +200,7 @@ def test_reconciler_expires_input_deadline_and_republishes_only_pending_owned_in
 
 
 def test_dispatch_loop_owns_signals_and_sanitizes_maintenance_failure(monkeypatch,caplog):
-    from round_robin.worker import image_tasks
+    from round_robin.visual import recovery
     from round_robin.operations import maintenance
     signals=[];calls=[]
     class Stop:
@@ -214,14 +214,13 @@ def test_dispatch_loop_owns_signals_and_sanitizes_maintenance_failure(monkeypatc
     def reconcile():calls.append('reconcile');raise SQLAlchemyError('private statement')
     monkeypatch.setattr(service,'reconcile_once',reconcile)
     monkeypatch.setattr(service,'dispatch_once',lambda:calls.append('dispatch'))
-    monkeypatch.setattr(image_tasks,'reconcile_image_operations',lambda:calls.append('images_reconcile'))
-    monkeypatch.setattr(image_tasks,'dispatch_pending_image_operations',lambda:calls.append('images_dispatch'))
+    monkeypatch.setattr(recovery,'reconcile_visual_liabilities',lambda **_kwargs:calls.append('visual_recovery'))
     monkeypatch.setattr(service.time,'monotonic',lambda:100)
     def cleanup(*a):calls.append('cleanup');raise RuntimeError('private filesystem')
     monkeypatch.setattr(maintenance,'maintenance',cleanup)
     service.main()
-    assert calls==['reconcile','dispatch','images_reconcile','images_dispatch','cleanup',
-                   'reconcile','dispatch','images_reconcile','images_dispatch']
+    assert calls==['reconcile','dispatch','visual_recovery','cleanup',
+                   'reconcile','dispatch','visual_recovery']
     assert 'private' not in caplog.text
     assert 'cleanup unavailable' in caplog.text
     assert len(signals)==2
@@ -229,11 +228,10 @@ def test_dispatch_loop_owns_signals_and_sanitizes_maintenance_failure(monkeypatc
     stop.n=0;calls.clear()
     monkeypatch.setattr(service,'reconcile_once',lambda:calls.append('reconcile'))
     monkeypatch.setattr(service,'dispatch_once',lambda:calls.append('dispatch'))
-    monkeypatch.setattr(image_tasks,'reconcile_image_operations',lambda:calls.append('images_reconcile'))
-    monkeypatch.setattr(image_tasks,'dispatch_pending_image_operations',lambda:calls.append('images_dispatch'))
+    monkeypatch.setattr(recovery,'reconcile_visual_liabilities',lambda **_kwargs:calls.append('visual_recovery'))
     monkeypatch.setattr(maintenance,'maintenance',lambda *a:calls.append('cleanup'))
     service.main()
-    assert calls.count('images_dispatch')==2 and calls.count('cleanup')==1
+    assert calls.count('visual_recovery')==2 and calls.count('cleanup')==1
 
 
 def test_dispatcher_module_entrypoint_handles_immediate_stop_without_connecting(monkeypatch):

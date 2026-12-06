@@ -171,6 +171,9 @@ def test_verification_failure_paths_cannot_leave_success_evidence(verifier, monk
 
 def test_offline_and_native_profiles_use_explicit_inert_environment(verifier, monkeypatch):
     monkeypatch.setattr(verify.sys, "argv", ["verify", "--native", "--output", str(verifier["output"])])
+    # Keep the retained environment-normalization algorithm under inert fixture
+    # transports. Public native-profile rejection is tested without this bypass.
+    monkeypatch.setattr(verify, "reject_native_profile", lambda parser, requested: None)
     assert verify.main() == 0
     assert not verifier["processes"]
     commands = [command for command, _ in verifier["commands"]]

@@ -2,7 +2,7 @@
 // No source, selector, page console, or exception stack is printed to logs.
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
-import { chromium, errors } from "playwright";
+import { chromium, errors, NativeRendererQuarantined } from "./native-renderer-runtime.mjs";
 
 const require = createRequire(import.meta.url);
 const playwrightVersion = require("playwright/package.json").version;
@@ -131,6 +131,6 @@ catch (error) {
   expired = expired || error instanceof errors.TimeoutError;
   clearTimeout(timeout);
   await browser?.close().catch(() => {});
-  process.stdout.write(JSON.stringify({ schema_version: "1.0", error: expired ? "render_timeout" : "render_failed" }));
+  process.stdout.write(JSON.stringify({ schema_version: "1.0", error: error instanceof NativeRendererQuarantined ? "native_renderer_disabled" : expired ? "render_timeout" : "render_failed" }));
   process.exitCode = expired ? 124 : 1;
 }

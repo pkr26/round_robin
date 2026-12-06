@@ -32,12 +32,18 @@ def free_port(port):
             return False
 
 
+def reject_native_profile(parser, requested):
+    if requested:
+        parser.error("The native renderer is quarantined; --native is unavailable")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / '.local/evidence/implementation-checks.json')
     parser.add_argument('--services', action='store_true', help='Also check actual service processes and connected browser journeys in a disposable schema')
-    parser.add_argument('--native', action='store_true', help='Also execute the explicitly built native-renderer Docker sandbox checks')
+    parser.add_argument('--native', action='store_true', help='Unavailable while executable native rendering is quarantined')
     args = parser.parse_args()
+    reject_native_profile(parser, args.native)
     app_env = {**os.environ, 'PYTHONPATH': str(ROOT / 'backend/src'), 'NEXT_TELEMETRY_DISABLED': '1', 'CI': 'true', 'ROUND_ROBIN_ENV': 'development', 'ROUND_ROBIN_EXECUTION_MODE': 'simulated', 'ROUND_ROBIN_PAID_ACCESS': '0', 'ROUND_ROBIN_TEST_ALLOW_LOOPBACK': '0', 'ROUND_ROBIN_TEST_NATIVE_RENDERER': '0', 'ROUND_ROBIN_NATIVE_INTERFACE_ENABLED': '0'}
     app_env.pop('ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY', None)
     app_env.pop('ROUND_ROBIN_WORKER_READY_DESTINATION', None)

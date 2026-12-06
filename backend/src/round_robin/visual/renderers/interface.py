@@ -160,6 +160,8 @@ class RenderedInterface:
 
 
 def _bounded_process(arguments: list[str], content: bytes, *, timeout: float, stdout_limit: int, stderr_limit=8192):
+    if arguments and os.path.basename(arguments[0]).lower() in {"docker", "docker.exe"}:
+        raise IsolatedRendererRequired("Native interface renderer is quarantined; Docker execution is disabled")
     try:
         process = subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as error:

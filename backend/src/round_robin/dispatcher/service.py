@@ -396,14 +396,9 @@ def reconcile_once(*, session_factory=SessionLocal):
     return changed
 
 
-def _reconcile_images():
-    from round_robin.worker.image_tasks import reconcile_image_operations
-    reconcile_image_operations()
-
-
-def _dispatch_images():
-    from round_robin.worker.image_tasks import dispatch_pending_image_operations
-    dispatch_pending_image_operations()
+def _reconcile_visual_liabilities():
+    from round_robin.visual.recovery import reconcile_visual_liabilities
+    reconcile_visual_liabilities(session_factory=SessionLocal)
 
 
 def main():
@@ -412,7 +407,7 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stopped.set())
     last_maintenance = 0.0
     while not stopped.is_set():
-        for phase in (reconcile_once, dispatch_once, _reconcile_images, _dispatch_images):
+        for phase in (reconcile_once, dispatch_once, _reconcile_visual_liabilities):
             try:
                 phase()
             except Exception:

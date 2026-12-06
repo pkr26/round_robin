@@ -283,7 +283,7 @@ def test_visual_core_3(funded_visual_routes, image_configuration):
     assert len(requests) == 6
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="visual-renderers-native-3")
+@pytest.mark.audit_case("visual-renderers-native-3")
 def test_visual_renderers_native_3(hosted, monkeypatch):
     from round_robin.api import visual
 

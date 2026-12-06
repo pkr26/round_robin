@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from backend.tests.test_visual import visual_app, png, upload_original, caps, critique
 from backend.tests.test_image_provider import image_configuration
+from backend.tests.legacy_native_route import permit_synthetic_native_route
 from round_robin.api import visual as routes
 from round_robin.database.models import Command, utcnow
 from round_robin.database.visual_models import DesignOperation, DesignReview, DesignSession, DesignVersion
@@ -169,6 +170,12 @@ def test_native_command_gates_and_failure_receipts(visual_app,monkeypatch,kind,f
             row=session.get(DesignSession,created['id']);row.state={**row.state,'renderer_attempts':6}
     if failure=='quota':monkeypatch.setattr(routes,'reserve_asset_storage',lambda *_:(_ for _ in ()).throw(VisualLimit('quota')))
     if failure=='renderer':monkeypatch.setattr(routes,'render_diagram' if kind=='diagram' else 'render_interface',lambda *a,**k:(_ for _ in ()).throw(ValueError('PRIVATE synthetic error')))
+    if kind == 'interface' and failure != 'gate':
+        if failure != 'renderer':
+            def unexpected_render(*_args, **_kwargs):
+                raise AssertionError('Earlier validation must prevent native rendering')
+            monkeypatch.setattr(routes, 'render_interface', unexpected_render)
+        permit_synthetic_native_route(monkeypatch)
     response=client.post(f"/api/design-sessions/{created['id']}/native-{kind}",json=body)
     expected={'gate':404,'scope':409,'limit':409,'required':422,'quota':429,'renderer':422}[failure]
     assert response.status_code==expected,response.text;assert 'PRIVATE' not in response.text

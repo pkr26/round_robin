@@ -417,6 +417,10 @@ Verify two real staging identities across routes, streams, source downloads and 
 
 Keep visual features off during this audit. The retained implementation details below do not establish the required re-enablement gates.
 
+The core dispatcher no longer imports the optional image worker or publishes image jobs. It runs broker-independent recovery for saved image authorizations even while visual features are disabled. Existing authorized work that outlives its saved lease becomes an unknown outcome without clearing its reserved or recorded exposure; only the correctly linked storage hold is released. Saved admission/active deadlines and terminal unused review holds continue to be cleaned up. Deleted operation tombstones and unknown billing are retained. Missing image funding variables in the text dispatcher do not quarantine otherwise current visual sessions.
+
+Keep visual features disabled during the ordered quarantine. This change does not start an image maintenance/dispatch service or re-enable images. Any future image re-enablement must explicitly provide and verify image-only maintenance/dispatch, its funding environment and broker isolation; the text dispatcher will not deliver queued image operations. The synthetic image-process integration fixture owns a separate image-only maintenance loop solely to retain its existing recovery/at-most-once regression coverage. Existing authorized calls may already have reached a provider, and disabling future dispatch neither cancels those requests nor refunds uncertain charges.
+
 `ROUND_ROBIN_VISUAL_ENABLED=1` opens the optional visual workspace. Live generation/editing/vision additionally requires `ROUND_ROBIN_PAID_ACCESS=1` and a validated `ROUND_ROBIN_IMAGE_CONFIG_FILE`. Inspect [ImageProviderConfiguration](../backend/src/round_robin/providers/images.py) for the authoritative schema. It binds actual generator/critic models, capabilities, conservative whole-request image/vision bounds, reasoning exposure, expiry and owner/deployment caps. Two distinct actual critics outside the generator are required for complete generated-image review. Keys remain server-side.
 
 Use the same explicit `spend-lock --unlock --owner ...` workflow. Image-only funding is supported; if text and image files are both configured, their lower aggregate caps apply. Image funding does not authorize a user session or start inference by itself.
@@ -436,23 +440,29 @@ Optional design controls cap V1–V3, four image submissions, twenty-four shared
 
 Structured diagrams additionally require `ROUND_ROBIN_NATIVE_DIAGRAM_ENABLED=1`. They accept bounded typed nodes/relationships rather than executable SVG input.
 
-### Isolated native interfaces
+### Quarantined native interfaces
 
-Build the local renderer explicitly. The Dockerfile pins the official Playwright base digest and package version:
+Executable native interfaces are disabled in local and hosted modes. Neither
+`ROUND_ROBIN_NATIVE_INTERFACE_ENABLED=1` nor a configured
+`ROUND_ROBIN_NATIVE_RENDERER_IMAGE` enables them. Capabilities report the native
+interface renderer as disabled. A valid native-interface command is rejected
+before command replay, renderer reservations, attempt counters or source execution.
 
-```sh
-docker build --pull=false -f scripts/native-renderer.Dockerfile -t round-robin-native-renderer:local .
-export ROUND_ROBIN_NATIVE_INTERFACE_ENABLED=1
-export ROUND_ROBIN_NATIVE_RENDERER_IMAGE=round-robin-native-renderer:local
-```
+Direct Python rendering also refuses Docker invocation, and the standalone Node
+runner uses a fixed disabled runtime that cannot launch Chromium. The renderer
+image definition and synthetic validation/receipt tests are retained pending the
+visual subsystem's archive/removal; they do not authorize execution or establish
+a secure browser isolation boundary. Do not grant the API access to the Docker
+daemon or build/run a native-renderer container to bypass this quarantine.
 
-The renderer is closed by default and never pulls an image during a render. It inspects the configured local image and executes its immutable image ID. HTML is sent as JSON over Docker stdin, with no host mounts, operator environment, cookies or source files exposed to the container.
+Existing saved interface sources remain owner-scoped `text/plain` attachments
+with the download sandbox and framing protections. Their bytes are not executed
+on the application origin. Structured diagram rendering retains its separate
+domain gate. The old actual-native Docker verification profile is unavailable
+during quarantine; default skipped cases are not successful render evidence.
 
-Each invocation runs nonroot with network disabled, a read-only filesystem, all capabilities dropped, no-new-privileges, 512 MiB memory, 128 PIDs, one CPU and a limited 128 MiB `/tmp`. Browser service workers and external requests/WebSockets are blocked. Chromium's process sandbox is disabled inside this container; the Docker boundary provides the execution isolation.
-
-The renderer accepts at most 128 KiB HTML, sixteen megapixels, twenty allowlisted click/fill/press actions, a twenty-second browser deadline and a twenty-five-second host process deadline. The complete serialized renderer packet is bounded at 160 KiB; the API's 128 KiB JSON body limit can impose a lower source allowance. Timeout cleanup targets only that invocation's generated UUID container. Screenshots and return JSON are bounded.
-
-Saved provenance includes the exact source SHA, Docker image ID, Playwright/browser versions, renderer/configuration hash, raw and canonical screenshot hashes, viewport, declared assertions and blocked-request hashes. Appearance and passing declared assertions do not establish complete functionality, accessibility or engineering correctness. Downloadable HTML remains an attachment; execution belongs only in the isolated renderer.
+Re-enablement requires its own reviewed isolation design and the owner decisions
+recorded in the improvement plan. There is no runtime flag for re-enablement.
 
 ## Reproduce verification
 
@@ -475,24 +485,24 @@ docker compose exec -T postgres createdb -U round_robin round_robin_test
 Stop the dev supervisor so ports 3000 and 8000 are free, then run:
 
 ```sh
-uv run python scripts/verify.py --services --native
+uv run python scripts/verify.py --services
 ```
 
-The service lane creates disposable schemas/queues and generated restore-test databases, runs actual workers/dispatcher and browser journeys, and removes only resources it created. The native lane requires the explicitly built renderer image. The combined record is written to `.local/evidence/implementation-checks.json` by default and retains command outcomes and sanitized diagnostics.
+The service lane creates disposable schemas/queues and generated restore-test databases, runs actual workers/dispatcher and browser journeys, and removes only resources it created. The executable native profile is quarantined: `--native` exits with status 2 before checks or resource creation. Retained synthetic native tests use inert transports and do not establish actual browser execution. The combined record is written to `.local/evidence/implementation-checks.json` by default and retains command outcomes and sanitized diagnostics.
 
-For the complete audit profile, use the same disposable services and renderer, leave ports 3000 and 8000 free, and run:
+For the complete audit profile, use the same disposable services, leave ports 3000 and 8000 free, and run:
 
 ```sh
 pnpm audit:full
 ```
 
-Each invocation requires a new output directory and exclusively owns fresh coverage captures. To choose a location, use `pnpm audit:full --output test-results/audit-unique-run`; an existing directory is rejected. The profile runs service/native verification, frontend unit and browser checks, source-instrumented frontend/native coverage and Python branch coverage, then requires **strictly greater than 95% line and branch coverage in every service group**. Python groups are each backend package plus application, migrations, experiments and tooling; frontend and native renderer are separate groups. Aggregate repository coverage cannot hide a failing group. The frontend source checker also requires its aggregate statement and function coverage to exceed 95%.
+Each invocation requires a new output directory and exclusively owns fresh coverage captures. To choose a location, use `pnpm audit:full --output test-results/audit-unique-run`; an existing directory is rejected. The profile runs service verification, frontend unit and browser checks, source-instrumented frontend/native coverage and Python branch coverage, then requires **strictly greater than 95% line and branch coverage in every service group**. Python groups are each backend package plus application, migrations, experiments and tooling; frontend and native renderer are separate groups. Aggregate repository coverage cannot hide a failing group. The frontend source checker also requires its aggregate statement and function coverage to exceed 95%.
 
-The gate binds production sources and verification inputs to the captured manifest, rejects changed/missing source or mismatched captures, and includes unexecuted current production files in the denominator. Only nonexecutable Protocol declarations may use the existing Python omission. A successful subprocess exit without affirmative final verification and coverage records is insufficient. Inspect `audit-checks.json`, `checks.json`, `service-coverage.json`, source manifests and per-step logs in the invocation directory. The [services CI job](../.github/workflows/verification.yml) runs this same full profile with PostgreSQL, Redis and the built renderer; the offline CI lane remains separate.
+The gate binds production sources and verification inputs to the captured manifest, rejects changed/missing source or mismatched captures, and includes unexecuted current production files in the denominator. Only nonexecutable Protocol declarations may use the existing Python omission. A successful subprocess exit without affirmative final verification and coverage records is insufficient. Inspect `audit-checks.json`, `checks.json`, `service-coverage.json`, source manifests and per-step logs in the invocation directory. The [services CI job](../.github/workflows/verification.yml) runs this same full profile with PostgreSQL and Redis; the offline CI lane remains separate.
 
 The [fresh audit report](evidence/exhaustive-audit/REPORT.md) records the final invocation and its actual results. Coverage measures exercised code, not the absence of vulnerabilities or every concurrency ordering. The local audit also demonstrated that Docker VM disk exhaustion can stop PostgreSQL: check available VM space before building comparison images, preserve database volumes, and remove only identified disposable artifacts when recovering. Do not use a global prune as a substitute for identifying ownership.
 
-The native renderer now uses a minimal, pinned Ubuntu 26.04 runtime with the exact Node and Chromium binaries from the supported pinned Playwright image. The [container security record](evidence/exhaustive-audit/container-security.md) identifies the immutable tested image, binary hashes, current Chrome Beta provenance, and all unresolved OS advisories. At the recorded scan, 40 medium/low package matches across 27 CVEs had no vendor fixes. Runtime isolation mitigates impact; it does not clear those findings or authorize public native delivery. Rebuild, run actual native checks and rescan when vendor fixes become available.
+The [historical container security record](evidence/exhaustive-audit/container-security.md) records the tested image, binary hashes, Chrome Beta provenance and unresolved advisories at that scan. It does not establish current isolation or authorize native execution. The renderer image definition is retained for archival work; current verification does not build or run it.
 
 | Surface | Reproducible checks |
 | --- | --- |
@@ -502,6 +512,6 @@ The native renderer now uses a minimal, pinned Ubuntu 26.04 runtime with the exa
 | Actual separate image queue, committed authorization, pixel critics and killed-worker uncertainty | `backend/tests/integration/test_image_processes.py` |
 | Session isolation/expiry/CSRF and conservative recovery | `backend/tests/test_hosted.py`, `test_operations.py` |
 | Actual pinned TLS, SNI/Host, certificate and deadline behavior | `backend/tests/test_fetcher_transport.py`, with `ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1` |
-| Actual sandboxed browser actions, network denial and timeout cleanup | `backend/tests/integration/test_native_renderer.py`, with `ROUND_ROBIN_TEST_NATIVE_RENDERER=1` |
+| Native execution quarantine; retained synthetic packet and receipt checks | `backend/tests/test_native_quarantine.py`, `test_native_verifier_quarantine.py`; `test_native_renderer.py` remains a historical opt-in suite, skipped by default and not successful render evidence |
 
 Human discovery/comprehension, bounded funded provider comparisons, held-out quality, measured product economics and hosted staging remain separate evidence obligations. No command here contacts participants, sends messages, deploys a service or authorizes a paid evaluation batch merely by being documented.

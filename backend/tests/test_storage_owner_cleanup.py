@@ -21,6 +21,7 @@ from round_robin.database.visual_models import DesignOperation, DesignVersion
 from round_robin.operations import durability
 from round_robin.visual.assets import validate_raster
 from round_robin.worker import image_tasks
+from backend.tests.legacy_native_route import permit_synthetic_native_route
 
 
 OWNER_CASES = [("raster", "outer"), ("raster", "close"), ("diagram", "outer"), ("diagram", "nested"), ("diagram", "close"), ("interface", "outer"), ("interface", "nested"), ("interface", "close"), ("export", "commit"), ("export", "close"), ("read", "outer"), ("read", "close")]
@@ -88,6 +89,7 @@ def test_native_owner_cleanup_preserves_only_real_mutation_provenance(artifacts,
                 digest = hashlib.sha256(source.encode()).hexdigest()
                 rendered = SimpleNamespace(source=source, source_hash=digest, raster=validate_raster(png()), renderer_version="synthetic-native-fixture", configuration_hash="a"*64, checks=[{"status":"passed"}], snapshot=SimpleNamespace(model_dump=lambda **kwargs:{"source_sha256":digest,"fixture":True}))
                 patch.setattr(routes,"render_interface",lambda *args,**kwargs:rendered)
+                permit_synthetic_native_route(patch)
             target_sessions = None
             if origin == "export":
                 from round_robin.api import artifacts as export_routes

@@ -21,12 +21,14 @@ from round_robin.operations.maintenance import maintenance
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.visual.renderers.diagram import Diagram, render_diagram
 from round_robin.visual.renderers.interface import InterfaceAction, IsolatedRendererRequired
+from backend.tests.legacy_native_route import permit_synthetic_native_route
 
 
 ROOT = Path(__file__).resolve().parents[2]
 PROVIDERS = ("openai", "anthropic", "google")
 FAKE_BROWSER = r"""
 export const errors = { TimeoutError: class TimeoutError extends Error {} };
+export class NativeRendererQuarantined extends Error {};
 
 export const chromium = {
   async launch() {
@@ -86,6 +88,7 @@ export const chromium = {
 def _browser_result(tmp_path, monkeypatch, *, fixture, actions=()):
     if not (tmp_path / "native-renderer.mjs").exists():
         shutil.copyfile(ROOT / "scripts/native-renderer.mjs", tmp_path / "native-renderer.mjs")
+        (tmp_path / "native-renderer-runtime.mjs").write_text(FAKE_BROWSER, encoding="utf-8")
         browser = tmp_path / "node_modules/playwright"
         browser.mkdir(parents=True)
         (browser / "package.json").write_text(
@@ -172,6 +175,7 @@ def test_visual_renderers_native_5(visual_app, monkeypatch):
         raise IsolatedRendererRequired("The synthetic renderer is not installed")
 
     monkeypatch.setattr(routes, "render_interface", unavailable)
+    permit_synthetic_native_route(monkeypatch)
     result = client.post(f"/api/design-sessions/{design['id']}/native-interface", json=command(
         source="<p>Supplier comparison</p>", actions=[], expected_revision=design["revision"],
     ))
@@ -277,6 +281,7 @@ def test_visual_renderers_native_10(visual_app, monkeypatch):
         raise RuntimeError("synthetic renderer interrupted before publication")
 
     monkeypatch.setattr(routes, "render_interface", interrupted)
+    permit_synthetic_native_route(monkeypatch)
     with pytest.raises(RuntimeError, match="synthetic renderer interrupted"):
         client.post(f"/api/design-sessions/{design['id']}/native-interface", json={
             "command_id": str(identity), "expected_revision": design["revision"], "source": "<p>Comparison</p>", "actions": [],

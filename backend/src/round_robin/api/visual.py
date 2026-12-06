@@ -63,6 +63,9 @@ def visual_enabled():
     if os.environ.get("ROUND_ROBIN_VISUAL_ENABLED") != "1":
         fail("visual_disabled", "Visual workspace is disabled until its separate demand and access decision", 404)
 
+def require_native_interface():
+    fail("native_renderer_disabled", "Native interface rendering is currently unavailable", 404)
+
 
 def owned_design(session: Session, identity: str, owner: str, *, lock=False):
     if lock:
@@ -93,8 +96,8 @@ def visual_capabilities(request: Request, owner=Depends(require_owner)):
             "supported_sizes": configuration.get("supported_sizes", []),
             "owner_storage_bytes": 256 * 1024 * 1024, "deployment_storage_bytes": 1024 * 1024 * 1024,
             "native_diagram_enabled": enabled and os.environ.get("ROUND_ROBIN_NATIVE_DIAGRAM_ENABLED") == "1",
-            "native_interface_enabled": enabled and os.environ.get("ROUND_ROBIN_NATIVE_INTERFACE_ENABLED") == "1" and bool(os.environ.get("ROUND_ROBIN_NATIVE_RENDERER_IMAGE")),
-            "native_diagram_renderer": "structured_source_only", "executable_interface_renderer": "isolated_docker" if enabled and os.environ.get("ROUND_ROBIN_NATIVE_INTERFACE_ENABLED") == "1" and os.environ.get("ROUND_ROBIN_NATIVE_RENDERER_IMAGE") else "disabled",
+            "native_interface_enabled": False,
+            "native_diagram_renderer": "structured_source_only", "executable_interface_renderer": "disabled",
             "limitations": ["Demand and human quality evaluation remain pending."] + ([] if configuration else ["No live visual dispatch is configured."])}
 
 
@@ -551,6 +554,7 @@ def native_diagram_json(version_id: str, request: Request, owner=Depends(require
 @router.post("/api/design-sessions/{session_id}/native-interface", status_code=201, response_model=NativeRenderView)
 def native_interface(session_id: str, body: NativeInterfaceCommand, request: Request, owner=Depends(require_owner), session: Session = Depends(get_db)):
     visual_enabled()
+    require_native_interface()
     if os.environ.get("ROUND_ROBIN_NATIVE_INTERFACE_ENABLED") != "1" or not os.environ.get("ROUND_ROBIN_NATIVE_RENDERER_IMAGE"):
         fail("native_renderer_disabled", "Native interfaces require the explicitly configured isolated renderer", 404)
     reservation_id = f"visualrender_{body.command_id.hex}"

@@ -303,7 +303,8 @@
       "fix_order": 25,
       "verification": "passing",
       "source_probe": "probes/audit/units/visual-image-worker/probe_dispatcher_import.py",
-      "test": "backend/tests/test_audit_supervisor_behavior.py::test_visual_image_worker_9"
+      "test": "backend/tests/test_audit_supervisor_behavior.py::test_visual_image_worker_9",
+      "resolution_scope": "The core dispatcher neither imports the optional image worker nor publishes image work. Broker-independent recovery preserves saved authorization/unknown liabilities, scoped storage cleanup and saved deadline/terminal hold cleanup without judging image funding from the text process."
     },
     {
       "id": "visual-renderers-native-3",
@@ -311,9 +312,10 @@
       "severity": "medium",
       "class": "c-visual",
       "fix_order": 25,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/batch-visual-renderers-native-3/v3_hosted_docker_spawn.py",
-      "test": "backend/tests/test_audit_session_visual.py::test_visual_renderers_native_3"
+      "test": "backend/tests/test_audit_session_visual.py::test_visual_renderers_native_3",
+      "resolution_scope": "Executable native interfaces are unconditionally quarantined at the API, Docker transport and standalone Node runtime. Verification rejects the unavailable native profile before work. This does not establish upgraded browser isolation or authorize re-enablement."
     },
     {
       "id": "gap-decision-quality-1",

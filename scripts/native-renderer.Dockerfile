@@ -35,6 +35,7 @@ COPY --from=browser /usr/bin/node /usr/bin/node
 COPY --from=browser /opt/renderer/node_modules /opt/renderer/node_modules
 COPY --from=browser /opt/chromium-runtime /ms-playwright
 COPY scripts/native-renderer.mjs /opt/renderer/native-renderer.mjs
+COPY scripts/native-renderer-runtime.mjs /opt/renderer/native-renderer-runtime.mjs
 LABEL org.roundrobin.native-renderer="native-interface-browser-v1"
 USER 10001:10001
 ENTRYPOINT ["node", "/opt/renderer/native-renderer.mjs"]

@@ -18,6 +18,10 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_ROOTS = ("backend/src/round_robin", "backend/migrations", "experiments", "scripts")
 FRONTEND_ROOT = "frontend/app"
+NATIVE_SOURCES = (
+    "scripts/native-renderer.mjs",
+    "scripts/native-renderer-runtime.mjs",
+)
 INPUT_DIRECTORIES = ("backend/tests", "tests", "frontend/tests", "contracts", "packages/api-client/src", "experiments/fixtures", ".github/workflows", "frontend/public")
 INPUT_NAMES = (".coveragerc", "pyproject.toml", "uv.lock", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "playwright.config.ts", "compose.yaml", "alembic.ini", ".python-version", ".dockerignore", "backend/migrations/script.py.mako")
 REGISTER_TEST_DIRECTORIES = ("docs/evidence", "docs/audits")
@@ -59,7 +63,7 @@ def input_files(root: Path) -> dict[str, str]:
 def source_files(root: Path) -> dict[str, str]:
     paths = [path for directory in PYTHON_ROOTS for path in (root / directory).rglob("*.py")]
     paths += [path for path in (root / FRONTEND_ROOT).rglob("*") if path.suffix in {".ts", ".tsx"}]
-    paths += [root / "scripts/native-renderer.mjs"]
+    paths += [root / name for name in NATIVE_SOURCES]
     return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted(paths) if path.is_file() and "__pycache__" not in path.parts}
 
@@ -72,7 +76,7 @@ def service_for(path: str) -> str:
         return "migrations"
     if path.startswith("frontend/app/"):
         return "frontend"
-    if path == "scripts/native-renderer.mjs":
+    if path in NATIVE_SOURCES:
         return "native_renderer"
     return "tooling" if path.startswith("scripts/") else "experiments"
 
@@ -215,7 +219,7 @@ def evaluate(root: Path, manifest: dict, python: dict, frontend: dict | None = N
     js_inventory = json.loads(inventory_result.stdout)
     for name, report, expected in (
         ("frontend", frontend, {path for path in current if path.startswith(FRONTEND_ROOT + "/")}),
-        ("native_renderer", native, {path for path in current if path == "scripts/native-renderer.mjs"}),
+        ("native_renderer", native, {path for path in current if path in NATIVE_SOURCES}),
     ):
         if report is None:
             failures.append(f"Source-instrumented {name} coverage is required")

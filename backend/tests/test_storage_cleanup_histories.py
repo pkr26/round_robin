@@ -36,6 +36,7 @@ from round_robin.operations import durability
 from round_robin.ops import set_policy_flag
 from round_robin.reports.storage import ArtifactStore
 from round_robin.visual.assets import store_raster, validate_raster
+from backend.tests.legacy_native_route import permit_synthetic_native_route
 
 
 PRIVATE = "PRIVATE_COMPOUND_STORAGE_HISTORY"
@@ -484,6 +485,7 @@ def test_existing_native_source_and_manifest_boundaries_keep_protected_primary(a
                 source_hash = hashlib.sha256(source.encode()).hexdigest()
                 rendered = SimpleNamespace(source=source, source_hash=source_hash, raster=validate_raster(png()), renderer_version="synthetic-native-fixture", configuration_hash="a" * 64, checks=[{"status": "passed"}], snapshot=SimpleNamespace(model_dump=lambda **kwargs: {"source_sha256": source_hash, "fixture": True}))
                 patch.setattr(routes, "render_interface", lambda *args, **kwargs: rendered)
+                permit_synthetic_native_route(patch)
             fault = WriterFault(app.state.settings.artifact_directory, suffix, origin, errno.EIO, stream_close=errno.EMFILE if origin == "file_sync" else None, directory_close=errno.EBADF if origin == "directory_sync" else None)
             with fault.installed(patch):
                 if suffix == ".jsonl":
@@ -580,6 +582,7 @@ def test_native_source_close_preserves_saved_candidate(artifacts, monkeypatch, s
                     )
 
                 patch.setattr(routes, "render_interface", render_fixture)
+                permit_synthetic_native_route(patch)
             else:
                 patch.setenv("ROUND_ROBIN_NATIVE_DIAGRAM_ENABLED", "1")
                 domain, route = "structured_diagram", "native-diagram"

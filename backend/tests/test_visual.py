@@ -27,6 +27,7 @@ from round_robin.visual.reviews import PixelView, coverage, independent_review_p
 from round_robin.visual.schemas import Critique, Finding, ImageCapabilities, Region, VisualBrief
 from round_robin.visual.service import backup_visual_assets, commit_review, commit_version, purge_designs, quarantine_restored_designs, reap_asset_reservations, reserve_asset_storage, restore_visual_assets
 from round_robin.worker.image_tasks import IMAGE_HEARTBEAT_SECONDS, IMAGE_LEASE_SECONDS, image_app, image_request_timeout
+from backend.tests.legacy_native_route import permit_synthetic_native_route
 
 
 def png(size=(48, 32), *, metadata=False):
@@ -422,6 +423,7 @@ def test_native_interface_api_stores_checks_and_downloads_source_without_executi
     source_hash = hashlib.sha256(source.encode()).hexdigest()
     returned = SimpleNamespace(source=source, source_hash=source_hash, raster=validate_raster(png()), renderer_version="synthetic-native-fixture", configuration_hash="a" * 64, checks=[{"status": "passed"}], snapshot=SimpleNamespace(model_dump=lambda **kwargs: {"source_sha256": source_hash, "fixture": True}))
     monkeypatch.setattr(routes, "render_interface", lambda *args, **kwargs: returned)
+    permit_synthetic_native_route(monkeypatch)
     created = client.post(f"/api/meetings/{meeting['id']}/design-sessions", json={"command_id": str(uuid4()), "mode": "review_only", "brief": {"purpose": "Inspect a button", "audience": "Test reviewer", "domain": "native_interface"}, "maximum_usd": "0"}).json()
     response = client.post(f"/api/design-sessions/{created['id']}/native-interface", json={"command_id": str(uuid4()), "expected_revision": created["revision"], "source": source, "actions": []})
     assert response.status_code == 201, response.text

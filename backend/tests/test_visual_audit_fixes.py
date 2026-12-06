@@ -31,6 +31,7 @@ from round_robin.visual.renderers.diagram import Diagram, render_diagram
 from round_robin.visual.reviews import PixelView, independent_review_packet, issue_review_receipt
 from round_robin.visual.schemas import ImageCapabilities, VisualBrief
 from round_robin.worker import image_tasks as worker
+from backend.tests.legacy_native_route import permit_synthetic_native_route
 
 
 def test_anthropic_critic_wire_subset_preserves_full_local_validation(image_configuration):
@@ -244,6 +245,7 @@ def test_native_interface_exact_actions_survive_saved_version_reopen(visual_app,
     digest = hashlib.sha256(source.encode()).hexdigest()
     returned = SimpleNamespace(source=source, source_hash=digest, raster=validate_raster(png()), renderer_version="synthetic", configuration_hash="a" * 64, checks=[{"status": "passed"}], snapshot=SimpleNamespace(model_dump=lambda **kwargs: {"source_sha256": digest}))
     monkeypatch.setattr(routes, "render_interface", lambda *args, **kwargs: returned)
+    permit_synthetic_native_route(monkeypatch)
     design = create(client, meeting, maximum="0", domain="native_interface")
     actions = [{"action": "click", "selector": "#submit", "assertion": {"selector": "#result", "text": "Saved"}}]
     response = client.post(f"/api/design-sessions/{design['id']}/native-interface", json={"command_id": str(uuid4()), "expected_revision": design["revision"], "source": source, "actions": actions})

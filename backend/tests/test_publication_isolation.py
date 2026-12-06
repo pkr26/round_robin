@@ -228,10 +228,10 @@ def test_publication_guard_does_not_swallow_process_interrupt(factory, monkeypat
         assert session.get(Run, run_id).stop_reason != "report_publication_blocked"
 
 
-@pytest.mark.parametrize("failed_phase", ["reconcile", "dispatch", "image_reconcile", "image_dispatch"])
+@pytest.mark.parametrize("failed_phase", ["reconcile", "dispatch", "visual_recovery"])
 def test_dispatch_loop_isolates_each_ordinary_phase_failure(monkeypatch, caplog, failed_phase):
     from round_robin.operations import maintenance
-    from round_robin.worker import image_tasks
+    from round_robin.visual import recovery
 
     calls = []
 
@@ -254,7 +254,7 @@ def test_dispatch_loop_isolates_each_ordinary_phase_failure(monkeypatch, caplog,
     monkeypatch.setattr(maintenance, "maintenance", lambda *_: None)
 
     def phase(name):
-        def perform():
+        def perform(**_kwargs):
             calls.append(name)
             if name == failed_phase:
                 raise RuntimeError(PRIVATE_SENTINEL)
@@ -262,10 +262,9 @@ def test_dispatch_loop_isolates_each_ordinary_phase_failure(monkeypatch, caplog,
 
     monkeypatch.setattr(service, "reconcile_once", phase("reconcile"))
     monkeypatch.setattr(service, "dispatch_once", phase("dispatch"))
-    monkeypatch.setattr(image_tasks, "reconcile_image_operations", phase("image_reconcile"))
-    monkeypatch.setattr(image_tasks, "dispatch_pending_image_operations", phase("image_dispatch"))
+    monkeypatch.setattr(recovery, "reconcile_visual_liabilities", phase("visual_recovery"))
     service.main()
-    assert calls == ["reconcile", "dispatch", "image_reconcile", "image_dispatch"] * 2
+    assert calls == ["reconcile", "dispatch", "visual_recovery"] * 2
     assert PRIVATE_SENTINEL not in caplog.text
 
 
