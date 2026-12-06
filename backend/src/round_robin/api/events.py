@@ -315,7 +315,9 @@ def cancel(run_id: str, body: RunCommand, request: Request, owner=Depends(requir
             return prior.result
         lock_policies(session, owner)
         run = owned_run(session, run_id, owner, lock=True)
-        if run.version != body.expected_run_version:
+        if body.expected_run_version > run.version or (
+            run.status in TERMINAL and run.version != body.expected_run_version
+        ):
             fail("run_conflict", "Run version changed; reload before cancelling", retry_scope="read")
         if run.status not in TERMINAL:
             from round_robin.orchestration.pauses import freeze_for_durability
@@ -393,7 +395,7 @@ def retry(run_id: str, body: RetryStage, request: Request, owner=Depends(require
         lock_policies(session, owner)
         run = owned_run(session, run_id, owner, lock=True)
         if run.version != body.expected_run_version:
-            fail("retry_ineligible", "This stage cannot be retried within its original limits")
+            fail("run_conflict", "Run version changed; reload before retrying", retry_scope="read")
         step = next((item for item in retryable_steps(session, run) if item.stage == body.stage), None)
         if step is None:
             fail("retry_ineligible", "Requested stage has no eligible failed execution")

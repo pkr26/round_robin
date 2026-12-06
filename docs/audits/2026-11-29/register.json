@@ -279,9 +279,10 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 23,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/batch-api-meetings-events-4/probe_f8_stop.py",
-      "test": "backend/tests/test_audit_meeting_behavior.py::test_api_meetings_events_8"
+      "test": "backend/tests/test_audit_meeting_behavior.py::test_api_meetings_events_8",
+      "resolution_scope": "Stop accepts a previously observed version no newer than the locked current version for non-terminal runs, while future versions and terminal retry-discard mismatches remain read/reload conflicts. Exact command replay, owner scope, execution fences, unknown charges and saved reports retain their existing contracts. Retry version mismatches now return run_conflict/read separately from a genuinely ineligible current-stage retry."
     },
     {
       "id": "security-5",

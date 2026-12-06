@@ -202,7 +202,10 @@ def test_retry_rejects_stale_version_or_nonexistent_stage_without_mutation(appli
         session.add(Step(id='retry_synthesis',run_id=row.id,stage='synthesis',role_slot_id='synthesizer',provider='openai',status='failed',error_code='timeout',calls=1,infrastructure_claims=1))
     body=command(expected_run_version=99 if case=='version' else 1,stage='synthesis' if case=='version' else 'audit')
     response=client.post(f"/api/runs/{run['id']}/retries",json=body)
-    assert response.status_code==409 and response.json()['error']['code']=='retry_ineligible'
+    assert response.status_code==409 and response.json()['error']['code']==('run_conflict' if case=='version' else 'retry_ineligible')
+    if case=='version':
+        assert response.json()['error']['retry_scope']=='read'
+        assert 'reload' in response.json()['error']['message'].lower()
     with application.state.session_factory() as session:
         row=session.get(Run,run['id']);step=session.get(Step,'retry_synthesis')
         assert row.recovery_generation==0 and row.version==1 and step.status=='failed'

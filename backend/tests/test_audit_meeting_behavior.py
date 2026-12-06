@@ -28,7 +28,7 @@ def _snapshot(client, run_id):
     return response.json()["run"]
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="api-meetings-events-8")
+@pytest.mark.audit_case("api-meetings-events-8")
 def test_api_meetings_events_8(client, application):
     session_factory = application.state.session_factory
     started = start(client, create(client))
