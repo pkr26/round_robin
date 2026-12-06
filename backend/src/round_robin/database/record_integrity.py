@@ -17,16 +17,22 @@ _PUBLICATION_TYPES = {"report.published", "report.reassessed"}
 
 
 def integrity_session_info(command_hash_key: str) -> dict:
-    key = hmac.digest(command_hash_key.encode(), b"round-robin/saved-record-key/v1", "sha256")
+    command_key = command_hash_key.encode()
+    key = hmac.digest(command_key, b"round-robin/saved-record-key/v1", "sha256")
 
     def sign(value: bytes) -> str:
         return hmac.new(key, value, hashlib.sha256).hexdigest()
 
-    # A callable keeps the derived key out of session factory representations.
-    return {"record_integrity_signer": sign}
+    def hash_command(value: bytes, *, assessment_reference=False) -> str:
+        domain = b"round-robin/assessment-command-reference/v1\0" if assessment_reference else b""
+        return hmac.new(command_key, domain + value, hashlib.sha256).hexdigest()
+
+    # Callables keep the keys out of session factory representations.
+    return {"record_integrity_signer": sign, "command_body_hasher": hash_command}
 
 
-_DEFAULT_SIGNER = integrity_session_info(settings.command_hash_key)["record_integrity_signer"]
+_DEFAULT_SESSION_INFO = integrity_session_info(settings.command_hash_key)
+_DEFAULT_SIGNER = _DEFAULT_SESSION_INFO["record_integrity_signer"]
 
 
 def _canonical(value) -> bytes:
@@ -43,6 +49,19 @@ def _sha256(value) -> str:
 
 def _signer(session):
     return session.info.get("record_integrity_signer", _DEFAULT_SIGNER)
+
+
+def command_receipt_mac(session, value) -> str:
+    """Authenticate reference receipts in a domain separate from saved records."""
+    return _signer(session)(b"round-robin/command-receipt/v1\0" + _canonical(value))
+
+
+def command_body_hash(session, kind, body, *, assessment_reference=False) -> str:
+    """Retain the original request hash and version new assessment acceptance."""
+    encoded = json.dumps({"kind": kind, "body": body}, sort_keys=True,
+        separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    hash_command = session.info.get("command_body_hasher", _DEFAULT_SESSION_INFO["command_body_hasher"])
+    return hash_command(encoded, assessment_reference=assessment_reference)
 
 
 def _mac(session, run, identity, event, digest) -> str:

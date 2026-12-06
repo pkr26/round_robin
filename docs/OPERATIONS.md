@@ -203,6 +203,33 @@ uv run python -m round_robin.ops purge-inspect --apply
 
 The apply command reapplies the independent manifest and runs bounded retention cleanup. Temporary/failed uploads expire after one hour; regenerable exports after seven days. Saved reports, source history and outcomes remain until explicit meeting deletion. Active-storage purge and backup expiry are separate states. Retain the complete deletion manifest independently of database snapshots.
 
+The dispatcher also runs cleanup once per minute. To run a bounded batch manually:
+
+```sh
+uv run python -m round_robin.ops retention
+```
+
+Command response payloads have a thirty-day replay window. After that window,
+cleanup retains the owner, command UUID, request hash and committed outcome with
+a payload digest. A repeated UUID cannot execute again; lookup and abandonment
+report that its committed response is unavailable. This does not mark a live
+meeting deleted. Unfinished resource receipts remain protected, and late
+finalizers cannot restore expired payloads. Saved attestation responses use
+authenticated references to their original event history and report version,
+preserving exact replay without copying earlier notes into every receipt.
+Compatible legacy responses are converted only when their saved response can be
+reconstructed exactly. See [Receipt and backup retention](RECEIPT_RETENTION_ADR.md).
+
+Each batch scans at most one hundred commands, eligible attempts, and hosted
+session/login records per class, with retained cursors so protected rows do not
+starve later cleanup. Only completed or cancelled outbox entries older than seven
+days are removed. Request packets older than thirty days are compacted only for
+terminal runs with completed, consistently settled accounting; scope fields and
+the original request digest remain. Successful responses, reports, events,
+steps, execution fences and unresolved charges remain intact. Expired, revoked
+or malformed session/login records are removed; valid sessions remain usable.
+Cleanup does not unlock spending or clear a durability failure.
+
 ## Storage or backup failure
 
 An `ENOSPC`, `EDQUOT`, `EIO`, `EROFS`, `EACCES` or `EPERM` at a protected
@@ -210,7 +237,9 @@ artifact/deletion write or durability-proof boundary records a persistent durabi
 gate: `/ready` returns 503, new application writes and dispatch stop, and spending
 is locked. Descriptor exhaustion (`EMFILE`/`ENFILE`), rendering errors and
 read-only or unrelated route errors fail only the affected operation. A failed
-backup retains its existing gate and replacement-backup requirement.
+backup retains its existing gate and replacement-backup requirement. A backup
+refused solely because its snapshot exceeds the restoration size limit is a
+capacity alert and preserves the previous durability and spending state.
 Existing readable reports remain available, and Stop may still
 commit its cancellation fence when the database is healthy. An export with failed
 storage never becomes ready. Alerts contain fixed failure codes rather than
@@ -291,6 +320,17 @@ uv run python -m round_robin.ops backup "$RR_BACKUP_DIRECTORY"
 ```
 
 The backup uses a consistent PostgreSQL snapshot and includes referenced export and optional native/visual assets with hashes. It refuses to overwrite an existing backup. Keep the current deletion manifest independently available after the snapshot; restoring only the old manifest would resurrect later deletions.
+
+Database rows are streamed into the version-one JSON snapshot with incremental
+UTF-8 byte counting and SHA-256 hashing. The restoration limit remains 512 MiB;
+non-ASCII text is stored directly rather than expanded into ASCII escapes.
+Crossing that limit removes the unpublished backup and produces
+`status: backup_too_large`, `saved: false`, the byte limit, an observed lower
+bound, and the last verified backup identity when available. The CLI exits with
+code 2. Preserve existing backups, run retention or delete unneeded meetings,
+then retry into a new directory. A size refusal neither advances verification
+nor clears an existing gate. Actual I/O, database, manifest or integrity failures
+still require the storage recovery procedure above.
 
 `restore-verify` deliberately accepts only a new synthetic SQLite `restore_test` file or an empty loopback PostgreSQL database whose name ends `_restore_test`. It refuses production/nonempty targets. Set `ROUND_ROBIN_RESTORE_TEST_DATABASE_URL` to that explicit disposable target and choose an empty artifact directory:
 

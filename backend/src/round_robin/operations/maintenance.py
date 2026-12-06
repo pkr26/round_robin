@@ -1,4 +1,4 @@
-"""Bounded cleanup of expiring temporary inputs and regenerable exports only."""
+"""Bounded cleanup of expired payloads, temporary inputs and regenerable exports."""
 
 from datetime import timedelta
 from itertools import islice
@@ -13,6 +13,7 @@ from round_robin.reports.storage import ArtifactStore, StorageFailure
 from round_robin.storage_failures import DurableStorageFailure, durable_storage_write, preserve_storage_failure
 from .artifact_lifecycle import artifact_lifecycle, hold_artifact_lifecycle
 from .recovery import _purge_pending
+from .retention import receipt_expired, retain_payloads, update_command_result
 
 
 def maintenance(session_factory, artifact_directory: Path, *, now=None) -> dict:
@@ -32,7 +33,7 @@ def _maintenance(session_factory, artifact_directory: Path, *, now, remember) ->
     expired_uploads, expired_exports, interrupted_exports, orphaned_files = 0, 0, 0, 0
     with session_factory.begin() as session:
         with remember():
-            lock_policies(session, "owner_operator")
+            deployment, _ = lock_policies(session, "owner_operator")
             hold_artifact_lifecycle(session, store.directory)
             for row in session.scalars(select(Upload).where(Upload.status.in_(['temporary', 'failed']), Upload.created_at < now - timedelta(hours=1)).order_by(Upload.created_at).limit(100).with_for_update(skip_locked=True)):
                 row.status, row.canonical_text, row.filename, row.byte_size = 'purged', None, '', 0
@@ -50,7 +51,10 @@ def _maintenance(session_factory, artifact_directory: Path, *, now, remember) ->
                     expired_exports += 1
                 row.path = None
                 for command in session.scalars(select(Command).where(Command.resource_id == row.id, Command.gone.is_(False))):
-                    command.result = {**command.result, 'status': row.status, 'error': row.error_code, 'download_url': None}
+                    if not receipt_expired(command.result):
+                        update_command_result(session, command.owner_id, command.command_id,
+                            {**command.result, 'status': row.status, 'error': row.error_code, 'download_url': None})
+            retained = retain_payloads(session, deployment, now=now)
             referenced = {path for path in session.scalars(select(ExportRecord.path).where(ExportRecord.path.is_not(None)))}
     # Only the export namespace is owned here. Visual originals and canonical
     # uploads have separate lifecycle records and are never guessed as orphans.
@@ -74,4 +78,4 @@ def _maintenance(session_factory, artifact_directory: Path, *, now, remember) ->
             store.purge(path.name); orphaned_files += 1
     manifest = artifact_directory.parent / 'deletion-manifest.jsonl'
     purged = _purge_pending(session_factory, artifact_directory, manifest, limit=100, remember=remember)['records_reapplied'] if manifest.exists() else 0
-    return {'expired_uploads':expired_uploads, 'expired_exports':expired_exports, 'interrupted_exports':interrupted_exports, 'orphaned_export_files':orphaned_files, 'deletion_records_reapplied':purged, 'provider_requests':0}
+    return {'expired_uploads':expired_uploads, 'expired_exports':expired_exports, 'interrupted_exports':interrupted_exports, 'orphaned_export_files':orphaned_files, 'deletion_records_reapplied':purged, 'provider_requests':0, **retained}

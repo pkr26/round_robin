@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 from uuid import UUID
 
 from round_robin.storage_failures import preserve_storage_failure
-from round_robin.database.models import Command, utcnow
+from round_robin.database.models import utcnow
 from round_robin.database.services import canonical_hash, lock_policies, new_id
 from round_robin.database.visual_models import DesignOperation, DesignReview, DesignSession, DesignVersion
+from round_robin.operations.retention import update_command_result
 from round_robin.visual.assets import MAX_UPLOAD_BYTES, UnsafeRaster, validate_raster, verified_bytes
 from round_robin.visual.iterations import VisualLimit, VisualState
 from round_robin.visual.renderers.diagram import Diagram, render_diagram
@@ -210,7 +211,7 @@ async def upload_original(session_id: str, request: Request, x_command_id: UUID 
                 reservation.payload = {**reservation.payload, "status": "released"}
                 failure = str(error)
                 result = {**design_view(session, design), "upload_status": "failed"}
-        session.get(Command, (owner, str(x_command_id))).result = result
+        update_command_result(session, owner, x_command_id, result)
     if failure:
         fail("invalid_raster", failure, 422)
     return result
@@ -472,7 +473,7 @@ def native_diagram(session_id: str, body: NativeDiagramCommand, request: Request
             reservation = session.get(DesignOperation, reservation_id)
             reservation.payload = {**reservation.payload, "status": "released"}
             design = owned_design(session, session_id, owner)
-            session.get(Command, (owner, str(body.command_id))).result = {**design_view(session, design), "render_status": "failed"}
+            update_command_result(session, owner, body.command_id, {**design_view(session, design), "render_status": "failed"})
         fail("native_render_failed", "Native output could not be rendered; no candidate is ready", 422)
     failure = None
     with preserve_storage_failure() as remember, session.begin():
@@ -496,7 +497,7 @@ def native_diagram(session_id: str, body: NativeDiagramCommand, request: Request
             reservation = session.get(DesignOperation, reservation_id, populate_existing=True)
             reservation.payload = {**reservation.payload, "status": "released"}
         result = {**design_view(session, design), "render_status": "failed" if failure else "ready"}
-        session.get(Command, (owner, str(body.command_id))).result = result
+        update_command_result(session, owner, body.command_id, result)
     if failure:
         fail("native_scope_changed", failure)
     return result
@@ -580,7 +581,7 @@ def native_interface(session_id: str, body: NativeInterfaceCommand, request: Req
             reservation = session.get(DesignOperation, reservation_id)
             reservation.payload = {**reservation.payload, "status": "released"}
             design = owned_design(session, session_id, owner)
-            session.get(Command, (owner, str(body.command_id))).result = {**design_view(session, design), "render_status": "failed"}
+            update_command_result(session, owner, body.command_id, {**design_view(session, design), "render_status": "failed"})
         fail("native_render_failed", "The isolated renderer is unavailable or the declared checks could not finish; no candidate is ready", 422)
     failure = None
     with preserve_storage_failure() as remember, session.begin():
@@ -605,7 +606,7 @@ def native_interface(session_id: str, body: NativeInterfaceCommand, request: Req
             reservation = session.get(DesignOperation, reservation_id, populate_existing=True)
             reservation.payload = {**reservation.payload, "status": "released"}
         result = {**design_view(session, design), "render_status": "failed" if failure else "ready"}
-        session.get(Command, (owner, str(body.command_id))).result = result
+        update_command_result(session, owner, body.command_id, result)
     if failure:
         fail("native_scope_changed", failure)
     return result

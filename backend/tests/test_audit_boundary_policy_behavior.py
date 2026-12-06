@@ -178,7 +178,7 @@ def test_operations_recovery_9(application, monkeypatch, tmp_path):
     assert durability.marker_pending(config.artifact_directory)
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="persistence-schema-8")
+@pytest.mark.audit_case("persistence-schema-8")
 def test_persistence_schema_8(hosted):
     old = utcnow() - timedelta(days=14)
     expired, _, _, _ = session_client(hosted, "alice", now=old)

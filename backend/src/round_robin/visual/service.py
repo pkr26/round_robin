@@ -10,9 +10,10 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from round_robin.storage_failures import durable_storage_write, preserve_storage_failure, sync_storage_directory
-from round_robin.database.models import BudgetOperation, Command, Meeting, utcnow
+from round_robin.database.models import BudgetOperation, Meeting, utcnow
 from round_robin.database.services import lock_policies, new_id
 from round_robin.database.visual_models import DesignOperation, DesignReview, DesignSession, DesignVersion
+from round_robin.operations.retention import update_command_result
 from .assets import MAX_DIMENSION, Raster, UnsafeRaster, reject_linked_path as _reject_linked_path, store_raster, verified_bytes
 from .iterations import VisualLimit, VisualState
 from .reviews import PixelReceipt, coverage, validate_critique
@@ -429,9 +430,9 @@ def reap_asset_reservations(session: Session, artifact_directory: Path, *, now=N
             identity = str(UUID(operation.id.rsplit("_", 1)[1]))
         except ValueError:
             identity = None
-        command = session.get(Command, (design.owner_id, identity)) if identity else None
-        if command and not command.gone:
-            command.result = {**design_view(session, design), "upload_status": "expired", "render_status": "expired"}
+        if identity:
+            update_command_result(session, design.owner_id, identity,
+                {**design_view(session, design), "upload_status": "expired", "render_status": "expired"})
         reaped += 1
     return reaped
 

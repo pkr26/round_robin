@@ -10,7 +10,7 @@ from .configuration import Settings
 from .database.models import BudgetOperation, DeletionRecord, PolicyBucket, Run, utcnow
 from .database.services import lock_policies
 from .database.session import configure_database
-from .operations.recovery import OperationError, backup, purge_pending, reconcile, restore_verify, schema_head
+from .operations.recovery import BackupTooLarge, OperationError, backup, purge_pending, reconcile, restore_verify, schema_head
 
 
 def funding_configuration(settings):
@@ -83,6 +83,7 @@ def main(argv=None):
     group.add_argument("--provider-receipt", type=Path)
     purge = commands.add_parser("purge-inspect")
     purge.add_argument("--apply", action="store_true", help="Reapply manifest to active storage without erasing backup history")
+    commands.add_parser("retention", help="Run bounded cleanup under the configured retention policy")
     backup_command = commands.add_parser("backup")
     backup_command.add_argument("destination", type=Path)
     restore = commands.add_parser("restore-verify")
@@ -137,6 +138,9 @@ def main(argv=None):
             else:
                 with factory() as session:
                     result = {"items": [{"meeting_id": row.meeting_id, "status": row.status, "execution_fence": row.execution_fence} for row in session.scalars(select(DeletionRecord))], "backup_erasure": "separate_from_active_purge"}
+        elif args.command == "retention":
+            from .operations.maintenance import maintenance
+            result = maintenance(factory, settings.artifact_directory)
         elif args.command == "backup":
             result = backup(engine, settings.artifact_directory, args.destination, manifest, control_directory=settings.durability_control_directory)
         else:
@@ -145,6 +149,9 @@ def main(argv=None):
             result = restore_verify(args.source, args.target_url, args.target_artifacts, manifest)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+    except BackupTooLarge as exception:
+        print(json.dumps(exception.as_result(), indent=2, sort_keys=True))
+        return 2
     except OperationError as exception:
         print(json.dumps({"status": "blocked", "reason": str(exception)}))
         return 1

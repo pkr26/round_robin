@@ -20,7 +20,7 @@ def _backup(application, destination):
     )
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="persistence-schema-2")
+@pytest.mark.audit_case("persistence-schema-2")
 def test_persistence_schema_2(application, client, tmp_path, monkeypatch):
     meeting = create(client)
     assert client.get("/ready").status_code == 200

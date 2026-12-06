@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from round_robin.database.command_receipts import ReceiptUnavailable, assessment_receipt
 from round_robin.database.models import Event, EvidenceRecord, Run, Step, utcnow
 from round_robin.database.record_integrity import seal_report
 from round_robin.database.services import append_event, new_id
@@ -137,6 +138,7 @@ def attest_inputs(run_id: str, body: ScopedAssessmentCommand, request: Request, 
         records.append(value)
         run.configuration = {**run.configuration, "evidence_assessments": records, "assessment_policy_version": "scoped_user_attestation_v1"}
         append_event(session, run, "evidence.attestation_recorded", {"assessment": value})
+        saved_report = None
         if old is not None:
             steps = list(session.scalars(select(Step).where(Step.run_id == run.id).order_by(Step.created_at, Step.id)))
             parent = session.get(Run, run.parent_run_id) if run.parent_run_id else None
@@ -149,9 +151,15 @@ def attest_inputs(run_id: str, body: ScopedAssessmentCommand, request: Request, 
             publication = {"assessment_id": value["id"], "inference_requests": 0}
             if pre_journal:
                 publication["pre_journal_discussion"] = True
-            seal_report(session, run, report, published_at=recorded_at, event_type="report.reassessed", payload=publication)
+            saved_report = seal_report(session, run, report, published_at=recorded_at, event_type="report.reassessed", payload=publication)
         run.version += 1
         result = assessment_view(session, run, now=recorded_at)
         result["report_version"] = run.report_version
-        command_commit(session, request, owner, body.command_id, "attest_inputs", result, resource_id=run.id, meeting_id=run.meeting_id, status_code=201)
+        # Autoflush may occur while validating references. Keep the large page
+        # out of both the stored receipt and intermediate database writes.
+        command = command_commit(session, request, owner, body.command_id, "attest_inputs", {}, resource_id=run.id, meeting_id=run.meeting_id, status_code=201)
+        try:
+            command.result = assessment_receipt(session, command, result, run=run, recorded_at=recorded_at, report=saved_report)
+        except ReceiptUnavailable:
+            fail("saved_result_unavailable", "The assessment history could not be safely saved; no attestation was committed.", 503, "read")
         return result

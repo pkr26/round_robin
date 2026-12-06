@@ -208,7 +208,7 @@ def test_exports_read_adapters_6(client, application):
     assert all(json.dumps(source["text"], ensure_ascii=False) in serialized for source in matching)
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="security-3")
+@pytest.mark.audit_case("security-3")
 def test_security_3(client, application):
     """A replayable command receipt should not copy other signed attestations."""
     from round_robin.database.models import Command

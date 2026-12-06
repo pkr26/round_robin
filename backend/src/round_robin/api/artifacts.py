@@ -14,8 +14,9 @@ from pydantic import Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from round_robin.database.models import Command, Draft, Event, EvidenceRecord, ExportRecord, Meeting, PolicyBucket, ReportVersion, Run, Upload, utcnow
+from round_robin.database.models import Draft, Event, EvidenceRecord, ExportRecord, Meeting, PolicyBucket, ReportVersion, Run, Upload, utcnow
 from round_robin.database.services import lock_policies, new_id, owner_lock
+from round_robin.operations.retention import update_command_result
 from round_robin.reports.exports import ExportFailure, UnsupportedPdfText, render_saved_report
 from round_robin.reports.read_adapters import UnreadableReport, read_stored_evidence
 from round_robin.storage_failures import DurableStorageFailure, preserve_storage_failure
@@ -201,9 +202,7 @@ async def upload_text(meeting_id: str, request: Request, x_command_id: UUID = He
         else:
             row.status, row.canonical_text, row.sha256, row.byte_size = "ready", text, hashlib.sha256(canonical).hexdigest(), len(canonical)
         result = upload_view(row)
-        command = session.get(Command, (owner, str(x_command_id)), populate_existing=True)
-        if not command.gone:
-            command.result = result
+        update_command_result(session, owner, x_command_id, result)
     if failure:
         fail(failure, "Upload is unusable; validation failed or the meeting was deleted", 422 if failure != "command_resource_gone" else 410, "new_upload")
     return result
@@ -293,9 +292,7 @@ def create_export(run_id: str, body: ExportRequest, request: Request, owner=Depe
                     row.status, row.path, row.sha256 = "ready", artifact_key, digest
                 # Deletion can remove the saved report while the renderer finishes.
                 result = {"id": row.id, "status": row.status, "report_id": report_identity, "report_version": row.report_version, "format": row.format, "download_url": f"/api/exports/{row.id}/download" if _export_available(row) else None, "error": row.error_code}
-                command = session.get(Command, (owner, str(body.command_id)), populate_existing=True)
-                if command and not command.gone:
-                    command.result = result
+                update_command_result(session, owner, body.command_id, result)
             committed = True
         finally:
             # The renderer's opaque key is unique to this attempt. A failed DB

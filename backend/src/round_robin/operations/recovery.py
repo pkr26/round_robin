@@ -3,6 +3,7 @@ from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,24 @@ from round_robin.errors import RoundRobinError
 
 class OperationError(RoundRobinError):
     pass
+
+
+class BackupTooLarge(OperationError):
+    """A capacity refusal leaves existing durability and backup authority intact."""
+
+    def __init__(self, limit_bytes, observed_bytes, *, last_verified_backup=None):
+        super().__init__("Backup snapshot exceeds the supported restoration size")
+        self.limit_bytes = limit_bytes
+        self.observed_bytes = observed_bytes
+        self.last_verified_backup = last_verified_backup
+
+    def as_result(self):
+        return {
+            "status": "backup_too_large", "saved": False,
+            "limit_bytes": self.limit_bytes, "observed_bytes": self.observed_bytes,
+            "last_verified_backup": self.last_verified_backup,
+            "action": "Run retention for configured cleanup or delete unneeded meetings, then retry backup; preserve existing backups.",
+        }
 
 
 MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024
@@ -223,12 +242,75 @@ def _purge_pending(session_factory, artifact_directory: Path, manifest_path: Pat
     return {"records_reapplied": applied, "status": "active_storage_purged", "backup_erasure": "expires_under_retention_policy"}
 
 
-def _private_write(path: Path, content: bytes):
+def _private_write(path: Path, content):
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "wb") as handle:
-        handle.write(content)
+        for chunk in (content,) if isinstance(content, bytes) else content:
+            handle.write(chunk)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def _snapshot_chunks(connection, artifact_directory, temporary, external, state):
+    """Encode the existing restore envelope without retaining table contents."""
+    encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False,
+        default=lambda value: value.isoformat() if isinstance(value, datetime) else str(value))
+    artifacts, visual_artifacts, seen_visual = [], [], set()
+    store = ArtifactStore(artifact_directory)
+    (temporary / "artifacts").mkdir(mode=0o700)
+    yield '{"format_version": 1, "schema_revision": '
+    yield from encoder.iterencode(state["schema_revision"])
+    yield ', "created_at": '
+    yield from encoder.iterencode(utcnow().isoformat())
+    yield ', "tables": {'
+    for table_index, table in enumerate(Base.metadata.sorted_tables):
+        if table_index:
+            yield ', '
+        yield from encoder.iterencode(table.name)
+        yield ': ['
+        statement = select(table).execution_options(yield_per=100)
+        with connection.execute(statement) as result:
+            for row_index, mapping in enumerate(result.mappings()):
+                if row_index:
+                    yield ', '
+                row = dict(mapping)
+                yield from encoder.iterencode(row)
+                if table.name == "exports" and row["status"] == "ready" and row["path"]:
+                    _private_write(temporary / "artifacts" / row["path"], store.read(row["path"], row["sha256"]))
+                    artifacts.append({"key": row["path"], "sha256": row["sha256"]})
+                elif table.name == "design_versions":
+                    from round_robin.visual.service import backup_visual_assets
+                    for item in backup_visual_assets({"design_versions": [row]}, artifact_directory, temporary):
+                        if item["original_path"] not in seen_visual:
+                            visual_artifacts.append(item)
+                            seen_visual.add(item["original_path"])
+        yield ']'
+    yield '}, "artifacts": '
+    yield from encoder.iterencode(artifacts)
+    yield ', "visual_artifacts": '
+    yield from encoder.iterencode(visual_artifacts)
+    yield ', "deletion_snapshot_sha256": '
+    yield from encoder.iterencode(hashlib.sha256(external).hexdigest())
+    yield '}'
+    _private_write(temporary / "deletion-manifest.snapshot.jsonl", external)
+    state["artifacts"] = len(artifacts)
+
+
+def _bounded_snapshot(chunks, state):
+    digest = hashlib.sha256()
+    observed = 0
+    for fragment in chunks:
+        # JSONEncoder can yield an entire string column in one fragment. Bound
+        # the encoded chunks too, including four-byte Unicode characters.
+        for offset in range(0, len(fragment), 16 * 1024):
+            chunk = fragment[offset:offset + 16 * 1024].encode("utf-8", errors="backslashreplace")
+            observed += len(chunk)
+            if observed > MAX_SNAPSHOT_BYTES:
+                raise BackupTooLarge(MAX_SNAPSHOT_BYTES, observed,
+                    last_verified_backup=state["last_verified_backup"])
+            digest.update(chunk)
+            yield chunk
+    state["snapshot_bytes"], state["sha256"] = observed, digest.hexdigest()
 
 
 def _capture_backup(engine, artifact_directory, temporary, manifest_path):
@@ -243,30 +325,28 @@ def _capture_backup(engine, artifact_directory, temporary, manifest_path):
                 # Legacy sqlite3 transaction mode does not begin a physical
                 # snapshot for SELECTs. Pin one before reading related tables.
                 connection.exec_driver_sql("BEGIN")
-            tables = {table.name: [dict(row) for row in connection.execute(select(table)).mappings()] for table in Base.metadata.sorted_tables}
+            revision = schema_head()
             if engine.dialect.name == "postgresql":
                 actual = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-                if actual != schema_head():
+                if actual != revision:
                     raise OperationError("Backup requires the current compatible migrated schema")
-        if not manifest_path.exists() and not tables["deletion_records"]:
-            manifest_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            descriptor = os.open(manifest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            os.close(descriptor)
-        external, _ = _manifest_snapshot(manifest_path)
-        store = ArtifactStore(artifact_directory)
-        (temporary / "artifacts").mkdir(mode=0o700)
-        artifacts = []
-        for row in tables["exports"]:
-            if row["status"] != "ready" or not row["path"]:
-                continue
-            content = store.read(row["path"], row["sha256"])
-            _private_write(temporary / "artifacts" / row["path"], content)
-            artifacts.append({"key": row["path"], "sha256": row["sha256"]})
-        visual_artifacts = []
-        if tables.get("design_versions"):
-            from round_robin.visual.service import backup_visual_assets
-            visual_artifacts = backup_visual_assets(tables, artifact_directory, temporary)
-        return tables, external, artifacts, visual_artifacts
+            if not manifest_path.exists() and connection.execute(select(DeletionRecord.meeting_id).limit(1)).first() is None:
+                manifest_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                descriptor = os.open(manifest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.close(descriptor)
+            external, _ = _manifest_snapshot(manifest_path)
+            policy = connection.execute(select(PolicyBucket.metadata_json).where(PolicyBucket.key == "deployment")).scalar_one_or_none() or {}
+            verified = {"at": policy.get("last_verified_backup_at"), "sha256": policy.get("last_verified_backup_hash")}
+            state = {"schema_revision": revision, "tables": len(Base.metadata.tables),
+                "last_verified_backup": verified if any(verified.values()) else None}
+            chunks = _snapshot_chunks(connection, artifact_directory, temporary, external, state)
+            snapshot = _bounded_snapshot(chunks, state)
+            try:
+                _private_write(temporary / "snapshot.json", snapshot)
+            finally:
+                snapshot.close()
+                chunks.close()
+            return state
 
 
 def backup(engine, artifact_directory: Path, destination: Path, manifest_path: Path, *, control_directory: Path | None = None) -> dict:
@@ -276,14 +356,14 @@ def backup(engine, artifact_directory: Path, destination: Path, manifest_path: P
     try:
         destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary.mkdir(mode=0o700)
-        tables, external, artifacts, visual_artifacts = _capture_backup(engine, artifact_directory, temporary, manifest_path)
-        _private_write(temporary / "deletion-manifest.snapshot.jsonl", external)
-        packet = {"format_version": 1, "schema_revision": schema_head(), "created_at": utcnow().isoformat(), "tables": tables, "artifacts": artifacts, "visual_artifacts": visual_artifacts, "deletion_snapshot_sha256": hashlib.sha256(external).hexdigest()}
-        serialized = json.dumps(packet, sort_keys=True, default=lambda value: value.isoformat() if isinstance(value, datetime) else str(value)).encode()
-        if len(serialized) > MAX_SNAPSHOT_BYTES:
-            raise OperationError("Backup snapshot exceeds the supported restoration size")
-        _private_write(temporary / "snapshot.json", serialized)
-        _private_write(temporary / "snapshot.sha256", hashlib.sha256(serialized).hexdigest().encode())
+        try:
+            captured = _capture_backup(engine, artifact_directory, temporary, manifest_path)
+        except BackupTooLarge:
+            # A genuine cleanup I/O failure still reaches the ordinary failure
+            # handler. A size refusal alone never changes durability authority.
+            shutil.rmtree(temporary)
+            raise
+        _private_write(temporary / "snapshot.sha256", captured["sha256"].encode())
         for directory_path in (temporary / "artifacts", temporary):
             directory_fd = os.open(directory_path, os.O_RDONLY)
             try:
@@ -297,8 +377,12 @@ def backup(engine, artifact_directory: Path, destination: Path, manifest_path: P
         finally:
             os.close(descriptor)
         from .durability import record_backup
-        record_backup(sessionmaker(engine, expire_on_commit=False), hashlib.sha256(serialized).hexdigest())
-        return {"status": "backup_saved", "schema_revision": packet["schema_revision"], "tables": len(tables), "artifacts": len(artifacts), "sha256": hashlib.sha256(serialized).hexdigest()}
+        record_backup(sessionmaker(engine, expire_on_commit=False), captured["sha256"])
+        return {"status": "backup_saved", **{key: captured[key] for key in
+            ("schema_revision", "tables", "artifacts", "sha256", "snapshot_bytes")}}
+    except BackupTooLarge as exception:
+        logging.getLogger(__name__).warning("Backup not saved: snapshot exceeds the %s-byte restoration limit (observed at least %s bytes); apply retention and retry", exception.limit_bytes, exception.observed_bytes)
+        raise
     except Exception:
         shutil.rmtree(temporary, ignore_errors=True)
         from .durability import mark_failure

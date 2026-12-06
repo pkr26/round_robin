@@ -224,9 +224,10 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 19,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/lenses/prior-audit-recheck-b/probe_18_backup_lockout.py",
-      "test": "backend/tests/test_audit_backup_behavior.py::test_persistence_schema_2"
+      "test": "backend/tests/test_audit_backup_behavior.py::test_persistence_schema_2",
+      "resolution_scope": "Version-one snapshots stream database rows with incremental UTF-8 byte counting and SHA-256 hashing. Capacity-only refusal preserves service and prior backup/durability authority; actual persistence failures retain the gate. Bounded cleanup expires replay payloads, settled terminal request packets, completed outbox work and expired security state while retaining deduplication, immutable reports, scope and unresolved liabilities."
     },
     {
       "id": "security-3",
@@ -234,9 +235,10 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 19,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/side/units/reuse-lineage-assessments/probes/probe8_attestation_storage_growth.py",
-      "test": "backend/tests/test_audit_saved_report_behavior.py::test_security_3"
+      "test": "backend/tests/test_audit_saved_report_behavior.py::test_security_3",
+      "resolution_scope": "Authenticated assessment receipt references retain the original event prefix, report version and complete response digest without duplicating earlier notes. Exact historical replay, owner binding, request conflicts and at-most-once execution survive; compatible legacy receipts convert only losslessly. Immutable report versions are preserved. Backup capacity alone no longer closes service."
     },
     {
       "id": "worker-dispatch-1",
@@ -585,9 +587,10 @@
       "severity": "high",
       "class": "see severity (class assigned by Claude; confirm)",
       "fix_order": null,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/gaps2/flagged-lows/probes/harness.py",
-      "test": "backend/tests/test_audit_defensive_invariants_behavior.py::test_gap_flagged_lows_2"
+      "test": "backend/tests/test_audit_defensive_invariants_behavior.py::test_gap_flagged_lows_2",
+      "resolution_scope": "Shared Fix19 capacity failure classification: abandonment tombstones crossing the snapshot limit cause an actionable backup capacity refusal while service and spending state remain unchanged. Permanent command UUID deduplication tombstones are retained; this does not claim they are deleted."
     },
     {
       "id": "gap-owner-participation-1",
@@ -3281,8 +3284,9 @@
       "severity": "low",
       "class": "unverified-low: reproduce first",
       "fix_order": null,
-      "verification": "expected-failure",
-      "test": "backend/tests/test_audit_boundary_policy_behavior.py::test_persistence_schema_8"
+      "verification": "passing",
+      "test": "backend/tests/test_audit_boundary_policy_behavior.py::test_persistence_schema_8",
+      "resolution_scope": "Shared Fix19 registered expiry witness: bounded maintenance removes expired, revoked or malformed hosted session/login rows while valid sessions remain usable; persistent cursors prevent valid low-ID rows from starving later cleanup. This closes the reproduced session-growth witness only. Dedicated session tables, expiry indexes and CSRF-storage recommendations are not claimed implemented and retain their later low-finding disposition."
     },
     {
       "id": "prior-audit-recheck-a-12",

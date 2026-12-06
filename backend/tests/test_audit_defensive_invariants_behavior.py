@@ -176,7 +176,7 @@ def test_gap_flagged_lows_1(parent):
     assert all(recommendation not in json.dumps(packet["claims"]) for packet in proposals)
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="gap-flagged-lows-2")
+@pytest.mark.audit_case("gap-flagged-lows-2")
 def test_gap_flagged_lows_2(application, client, tmp_path, monkeypatch):
     initial = create(client)
     control = tmp_path / "control_snapshot"
