@@ -258,7 +258,7 @@
       "class": "a",
       "fix_order": 21,
       "verification": "passing",
-      "resolution_scope": "The unusable-retry terminal-hold witness passes through Fix 14 shared timing eligibility. Broader terminal hold release remains mandatory at Fix 21; this disposition does not accept or skip that ordered issue.",
+      "resolution_scope": "Unused canonical finishing reserves have a nonrenewable 30-minute window from the first terminal transition, with indexed bounded slow cleanup and explicit amount/deadline/release disclosure. Shared Retry eligibility and queued retry admission honor the same deadline; already admitted work keeps its original limits. Saved-state/publication fences retain their immediate grace, then release only independently validated unused reserves, preserving unknown liabilities and immutable reports. Historical period attribution was already corrected by Fix 15; malformed financial proof stays conservative.",
       "source_probe": "probes/audit/verify/worker-dispatch-2/probe_a_retained_live_hold.py",
       "test": "backend/tests/test_audit_meeting_behavior.py::test_worker_dispatch_2"
     },

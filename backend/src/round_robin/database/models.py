@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -69,6 +69,7 @@ class Command(Base):
 
 class Run(Base):
     __tablename__ = "runs"
+    __table_args__ = (Index("ix_runs_status_first_terminal_at", "status", "first_terminal_at", "id"),)
     id: Mapped[str] = mapped_column(String(96), primary_key=True)
     meeting_id: Mapped[str] = mapped_column(ForeignKey("meetings.id"), index=True)
     owner_id: Mapped[str] = mapped_column(String(96), index=True)
@@ -84,6 +85,7 @@ class Run(Base):
     configuration: Mapped[dict] = mapped_column(JSON)
     initial_admission_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     first_admitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    first_terminal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     active_seconds: Mapped[float] = mapped_column(default=0)
     active_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     input_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -255,6 +257,7 @@ class PolicyBucket(Base):
 
 class BudgetOperation(Base):
     __tablename__ = "budget_operations"
+    __table_args__ = (Index("ix_budget_operations_kind_status_run_id", "kind", "status", "run_id"),)
     id: Mapped[str] = mapped_column(String(96), primary_key=True)
     run_id: Mapped[str | None] = mapped_column(String(96), nullable=True, index=True)
     owner_id: Mapped[str] = mapped_column(String(96), index=True)

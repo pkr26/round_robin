@@ -232,6 +232,9 @@ def test_post_send_corrupt_step_keeps_receipt_cancel_and_other_work(
         )
         with factory() as session:
             assert session.get(BudgetOperation, f"finish_{run_id}").status == "held"
+            liability_before = session.execute(select(
+                BudgetOperation.status, BudgetOperation.reserved_usd, BudgetOperation.settled_usd
+            ).where(BudgetOperation.id == attempt.id)).one()
         repeat_stop = client.post(
             f"/api/runs/{run_id}/cancel",
             json={
@@ -241,7 +244,13 @@ def test_post_send_corrupt_step_keeps_receipt_cancel_and_other_work(
         )
         assert repeat_stop.status_code == 200, repeat_stop.text
         with factory() as session:
-            assert session.get(BudgetOperation, f"finish_{run_id}").status == "held"
+            # Explicit release is now available even when saved output is
+            # unreadable; the immediate emergency grace above still holds.
+            hold = session.get(BudgetOperation, f"finish_{run_id}")
+            assert (hold.status, Decimal(hold.reserved_usd)) == ("released", Decimal(0))
+            assert session.execute(select(
+                BudgetOperation.status, BudgetOperation.reserved_usd, BudgetOperation.settled_usd
+            ).where(BudgetOperation.id == attempt.id)).one() == liability_before
         execute_step(
             step_id, session_factory=factory, adapter_registry={provider_name: provider}
         )

@@ -22,6 +22,7 @@ from .budget import PAUSE_REASONS, BudgetDenied, _exact_money, _policy_checks, a
 from .pauses import freeze_active_for_finalization
 from .reporting import build_invalid_brief_report, build_report
 from .protocol import correction_required, next_stage, optional_cutoff_reached
+from .retry_reserve import mark_first_terminal
 
 
 def _evidence_id(run_id, alias):
@@ -415,6 +416,7 @@ def finalize_run(session, run, *, reason=None, status=None):
             run.active_started_at = None
             run.configuration = {**run.configuration, "active_clock_invalid": True}
         run.configuration = {**run.configuration, "ledger_integrity_failed": True}
+        mark_first_terminal(run, now=utcnow())
         run.status = "cancelled" if cancelled else "failed"
         run.stop_reason = (run.stop_reason or "user_cancellation") if cancelled else "ledger_integrity_failed"
         run.stage = "finished"
@@ -475,6 +477,7 @@ def finalize_run(session, run, *, reason=None, status=None):
         if status != "cancelled":
             status = "completed_with_limitations" if substantive and not invalid_saved else "failed"
             reason = "clock_regression"
+    mark_first_terminal(run, now=utcnow())
     run.status, run.stop_reason = status, reason or "protocol_complete"
     run.stage = "finished"
     run.version += 1
@@ -548,6 +551,7 @@ def fence_unreadable_saved_state(session, run):
     except BudgetDenied:
         run.active_started_at = None
         configuration = {**configuration, "active_clock_invalid": True}
+    mark_first_terminal(run, now=utcnow())
     run.status = "cancelled" if cancelled else "failed"
     run.stop_reason = (run.stop_reason or "user_cancellation") if cancelled else "saved_state_integrity_failed"
     run.stage = "finished"
@@ -571,6 +575,7 @@ def quarantine_publication(session, run):
     except BudgetDenied:
         run.active_started_at = None
         configuration = {**configuration, "active_clock_invalid": True}
+    mark_first_terminal(run, now=utcnow())
     run.status = "cancelled" if cancelled else "failed"
     run.stop_reason = (run.stop_reason or "user_cancellation") if cancelled else "report_publication_blocked"
     run.stage = "finished"

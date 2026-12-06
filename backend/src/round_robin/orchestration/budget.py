@@ -280,7 +280,8 @@ def _check_priced_finish_hold(session, run, hold):
             or any(type(value) is not int or not 0 <= value <= 2 for value in remaining.values())):
         raise ValueError("Invalid frozen finish calls")
     operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id)))
-    steps = {step.id: step for step in session.scalars(select(Step).where(Step.run_id == run.id))}
+    steps = {step.id: step for step in session.execute(
+        select(Step.id, Step.stage, Step.stage_iteration).where(Step.run_id == run.id))}
     counts = dict.fromkeys(FINAL_ROLES, 0)
     consumed = set()
     for operation in operations:

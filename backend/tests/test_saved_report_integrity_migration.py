@@ -18,7 +18,7 @@ def _precutover_config(engine):
     config = alembic_config(str(engine.url))
     # The archive fixture uses the current ORM. Returning it to the preceding
     # migration revision creates the database layout present at deployment.
-    alembic.stamp(config, "4e94fd63d25a")
+    alembic.stamp(config, "head")
     alembic.downgrade(config, "e7209a4f361c")
     return config
 

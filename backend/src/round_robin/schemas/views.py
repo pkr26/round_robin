@@ -172,6 +172,12 @@ class StoredEvidence(Contract):
         return self
 
 
+class RetryReserve(Contract):
+    amount_usd: Money
+    expires_at: AwareDatetime
+    release_available: bool
+
+
 class Snapshot(Contract):
     run: RunView
     brief: DraftBrief | None
@@ -184,6 +190,7 @@ class Snapshot(Contract):
     proposed_changes: list[IntakeChange] = Field(default_factory=list, max_length=5)
     retry_eligible: bool
     retryable_stages: list[Literal["synthesis", "audit"]] = Field(max_length=2)
+    retry_reserve: RetryReserve | None = Field(default=None, exclude_if=lambda value: value is None)
     change_summary: list[str] = Field(max_length=20)
 
 

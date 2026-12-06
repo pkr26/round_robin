@@ -201,9 +201,11 @@ def delete_meeting(meeting_id: str, body: DeleteMeeting, request: Request, owner
             run_ids = [run.id for run in runs]
             for run in runs:
                 from round_robin.orchestration.budget import release_unused_finish
+                from round_robin.orchestration.retry_reserve import mark_first_terminal
                 release_unused_finish(session, run)
                 run.execution_fence += 1
                 run.version += 1
+                mark_first_terminal(run, now=utcnow())
                 run.status, run.stop_reason = "cancelled", "meeting_deleted"
                 run.input_snapshot = {}
                 run.configuration = {"deleted": True, "mode": run.configuration.get("mode", "simulated")}

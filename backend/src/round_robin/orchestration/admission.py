@@ -171,6 +171,9 @@ def admit_run(session, run) -> bool:
     if deployment.metadata_json.get("draining"):
         return False
     now = utcnow()
+    from .retry_reserve import retry_reserve_expired
+    if retry_reserve_expired(run, now=now):
+        raise BudgetDenied("resumption_expired")
     if run.first_admitted_at is None:
         if aware(run.initial_admission_expires_at) <= now:
             raise BudgetDenied("admission_expired")
@@ -192,7 +195,8 @@ def admit_run(session, run) -> bool:
     for queued in session.scalars(select(Run).where(Run.status == "queued", Run.id != run.id)):
         expiry = queued.resumption_expires_at if queued.first_admitted_at else queued.initial_admission_expires_at
         meeting = session.get(Meeting, queued.meeting_id)
-        if expiry and aware(expiry) > now and meeting and not meeting.deleted_at and ticket_key(queued) < current_ticket:
+        if (expiry and aware(expiry) > now and not retry_reserve_expired(queued, now=now)
+                and meeting and not meeting.deleted_at and ticket_key(queued) < current_ticket):
             return False
     from round_robin.providers.base import PROVIDERS
     if any(not provider_capacity_available(session, provider, mandatory=True) for provider in PROVIDERS):

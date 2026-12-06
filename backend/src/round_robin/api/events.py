@@ -15,7 +15,7 @@ from round_robin.database.services import append_event, enqueue, lock_policies, 
 from round_robin.orchestration.policies import manual_final_role_recovery, retryable_steps
 from round_robin.providers.final_roles import final_role_failover_enabled
 from round_robin.schemas.application import Clarification, RetryStage, RunCommand
-from round_robin.schemas.views import EventPage, MessagePage, RunView, Snapshot
+from round_robin.schemas.views import EventPage, MessagePage, RetryReserve, RunView, Snapshot
 from round_robin.schemas.runtime import RuntimeDecisionReport
 from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report_model, read_stored_evidence
 from .auth import get_db, require_owner
@@ -47,6 +47,31 @@ def ledger_state(session: Session, run: Run) -> tuple[bool, int | None]:
 
 def ledger_unavailable(session: Session, run: Run) -> bool:
     return ledger_state(session, run)[0]
+
+
+def retry_reserve_view(session: Session, run: Run, *, accounting=None) -> RetryReserve | None:
+    """Describe only independently verified unused terminal money, not report usage."""
+    from pydantic import ValidationError
+    from round_robin.orchestration.budget import BudgetDenied, checked_finish_hold
+    from round_robin.orchestration.protocol import verify_policy
+    from round_robin.orchestration.retry_reserve import retry_reserve_deadline
+
+    if (run.status not in TERMINAL or not isinstance(run.configuration, dict)
+            or run.configuration.get("mode", "simulated") not in {"simulated", "live"}
+            or not verify_policy(run.configuration)):
+        return None
+    accounting = accounting if accounting is not None else ledger_state(session, run)
+    if accounting[0]:
+        return None
+    try:
+        hold = checked_finish_hold(session, run, for_release=True)
+        deadline = retry_reserve_deadline(run)
+        if hold is None or hold.status != "held" or deadline is None:
+            return None
+        return RetryReserve(amount_usd=hold.reserved_usd, expires_at=deadline,
+                            release_available=not bool(run.configuration.get("retry_abandoned")))
+    except (BudgetDenied, ValidationError, ValueError, TypeError):
+        return None
 
 
 def latest_report(session: Session, run: Run, *, accounting=None):
@@ -144,7 +169,7 @@ def snapshot(run_id: str, owner=Depends(require_owner), session: Session = Depen
             raise
         # Keep the stopped run readable without presenting damaged evidence.
         evidence_view = None
-    return {"run": run_view(session, run, accounting=accounting), "brief": brief, "report": saved_report, "evidence": evidence_view, "events": [event_view(item) for item in events], "event_cutoff": run.event_sequence, "next_event_cursor": events[-1].sequence if len(events) == 100 else None, "questions": run.configuration.get("questions", []), "proposed_changes": run.configuration.get("proposed_changes", []), "retry_eligible": bool(retry_stages), "retryable_stages": retry_stages, "change_summary": saved_report.change_summary if saved_report else []}
+    return {"run": run_view(session, run, accounting=accounting), "brief": brief, "report": saved_report, "evidence": evidence_view, "events": [event_view(item) for item in events], "event_cutoff": run.event_sequence, "next_event_cursor": events[-1].sequence if len(events) == 100 else None, "questions": run.configuration.get("questions", []), "proposed_changes": run.configuration.get("proposed_changes", []), "retry_eligible": bool(retry_stages), "retryable_stages": retry_stages, "retry_reserve": retry_reserve_view(session, run, accounting=accounting), "change_summary": saved_report.change_summary if saved_report else []}
 
 
 @router.get("/api/runs/{run_id}/events", response_model=EventPage)
@@ -300,7 +325,7 @@ def cancel(run_id: str, body: RunCommand, request: Request, owner=Depends(requir
             run.execution_fence += 1
             append_event(session, run, "run.cancel_requested", {"message": "Cancellation committed; no new calls may be authorized"})
             enqueue(session, run, "finalize")
-        elif not run.configuration.get("saved_state_unavailable") and not ledger_unavailable(session, run) and (hold := session.get(BudgetOperation, f"finish_{run.id}")) is not None and hold.status == "held" and not run.configuration.get("retry_abandoned"):
+        elif (reserve := retry_reserve_view(session, run)) is not None and reserve.release_available:
             from round_robin.orchestration.budget import release_unused_finish
             if release_unused_finish(session, run):
                 run.configuration = {**run.configuration, "retry_abandoned": True}

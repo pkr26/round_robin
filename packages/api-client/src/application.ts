@@ -2878,6 +2878,18 @@ export interface components {
             /** Active Seconds */
             active_seconds: number;
         };
+        /** RetryReserve */
+        RetryReserve: {
+            /** Amount Usd */
+            amount_usd: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Release Available */
+            release_available: boolean;
+        };
         /** RetryStage */
         RetryStage: {
             /**
@@ -3419,6 +3431,7 @@ export interface components {
             retry_eligible: boolean;
             /** Retryable Stages */
             retryable_stages: ("synthesis" | "audit")[];
+            retry_reserve?: components["schemas"]["RetryReserve"] | null;
             /** Change Summary */
             change_summary: string[];
         };

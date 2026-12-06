@@ -8678,6 +8678,32 @@
         ],
         "title": "RemainingLimits"
       },
+      "RetryReserve": {
+        "properties": {
+          "amount_usd": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$",
+            "title": "Amount Usd"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "release_available": {
+            "type": "boolean",
+            "title": "Release Available"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "amount_usd",
+          "expires_at",
+          "release_available"
+        ],
+        "title": "RetryReserve"
+      },
       "RetryStage": {
         "properties": {
           "command_id": {
@@ -10621,6 +10647,16 @@
             "type": "array",
             "maxItems": 2,
             "title": "Retryable Stages"
+          },
+          "retry_reserve": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetryReserve"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "change_summary": {
             "items": {

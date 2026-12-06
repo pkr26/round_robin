@@ -1351,8 +1351,9 @@ test.each([['JPY', '1000.000000', '1,000'], ['KWD', '1.005000', '1.005'], ['CLF'
 
 test('a terminal report can explicitly discard its remaining retry without deleting history', async () => {
   model.snapshot.retry_eligible = true; model.snapshot.retryable_stages = ['synthesis'];
+  model.snapshot.retry_reserve = { amount_usd: '0.38', expires_at: '2026-11-16T12:30:00Z', release_available: true };
   vi.mocked(api.sendCommand).mockImplementation(async (_intent, path) => {
-    if (path.endsWith('/cancel')) { model.snapshot.retry_eligible = false; model.snapshot.retryable_stages = []; model.snapshot.run.version++; }
+    if (path.endsWith('/cancel')) { model.snapshot.retry_eligible = false; model.snapshot.retryable_stages = []; model.snapshot.retry_reserve = null; model.snapshot.run.version++; }
     return copy(model.snapshot.run) as never;
   });
   await mount(); await click('Discard remaining retry');

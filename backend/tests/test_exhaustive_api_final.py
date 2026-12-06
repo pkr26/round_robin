@@ -15,6 +15,7 @@ from backend.tests.test_provider_configuration import synthetic_configuration
 from round_robin.api import events
 from round_robin.database.models import Command,Draft,Event,Meeting,Outbox,Owner,PreflightRecord,Run,Step,Upload,utcnow
 from round_robin.database.services import lock_policies
+from round_robin.orchestration.budget import reserve_finish
 
 
 @pytest.mark.parametrize('case',['missing','foreign_owner','foreign_meeting','temporary','missing_hash','missing_recipient'])
@@ -137,7 +138,7 @@ def test_pending_report_reads_do_not_materialize_or_invent_versions(application,
 def test_manual_retry_replay_is_idempotent_and_retains_original_calls(application,client):
     run=start(client,create(client)).json()
     with application.state.session_factory.begin() as session:
-        row=session.get(Run,run['id']);row.status='completed_with_limitations';row.stage='finished';row.active_seconds=150
+        row=session.get(Run,run['id']);reserve_finish(session,row);row.status='completed_with_limitations';row.stage='finished';row.active_seconds=150
         session.add(Step(id='retry_synthesis',run_id=row.id,stage='synthesis',role_slot_id='synthesizer',provider='openai',status='failed',error_code='timeout',calls=1,infrastructure_claims=1))
     body=command(expected_run_version=run['version'],stage='synthesis')
     response=client.post(f"/api/runs/{run['id']}/retries",json=body)
@@ -197,7 +198,7 @@ def test_run_state_remains_inspectable_but_never_certifies_corrupt_saved_report(
 def test_retry_rejects_stale_version_or_nonexistent_stage_without_mutation(application,client,case):
     run=start(client,create(client)).json()
     with application.state.session_factory.begin() as session:
-        row=session.get(Run,run['id']);row.status='completed_with_limitations';row.stage='finished'
+        row=session.get(Run,run['id']);reserve_finish(session,row);row.status='completed_with_limitations';row.stage='finished'
         session.add(Step(id='retry_synthesis',run_id=row.id,stage='synthesis',role_slot_id='synthesizer',provider='openai',status='failed',error_code='timeout',calls=1,infrastructure_claims=1))
     body=command(expected_run_version=99 if case=='version' else 1,stage='synthesis' if case=='version' else 'audit')
     response=client.post(f"/api/runs/{run['id']}/retries",json=body)

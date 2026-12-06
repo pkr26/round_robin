@@ -57,6 +57,9 @@ def retryable_steps(session, run, *, steps=None):
     """One eligibility policy for visible Retry and retained finish money."""
     if run.status not in {"failed", "completed_with_limitations"}:
         return []
+    from .retry_reserve import retry_reserve_expired
+    if retry_reserve_expired(run, now=utcnow()):
+        return []
     if not verify_policy(run.configuration):
         return []
     if (run.configuration.get("invalid_frozen_inputs") is True
@@ -91,9 +94,11 @@ def retryable_steps(session, run, *, steps=None):
     steps = steps if steps is not None else list(session.scalars(select(Step).where(Step.run_id == run.id)))
     limits = run.configuration.get("limits", {})
     try:
-        checked_finish_hold(session, run)
+        hold = checked_finish_hold(session, run)
         ledger_calls = validate_run_ledger(list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id))), simulated=run.configuration.get("mode", "simulated") == "simulated")
     except BudgetDenied:
+        return []
+    if hold is None or hold.status != "held":
         return []
     calls = max(sum(step.calls for step in steps), ledger_calls)
     maximum_requests = min(24, limits.get("max_requests", 24))
@@ -101,7 +106,6 @@ def retryable_steps(session, run, *, steps=None):
         return []
     call_limit = min(2, limits.get("max_calls_per_step", 2))
     iteration = run.configuration.get("stage_iteration", 0)
-    hold = session.get(BudgetOperation, f"finish_{run.id}")
     roles = hold.metadata_json.get("roles_remaining", []) if hold else ["synthesis", "audit"]
     reasoning = inference_enabled(run.configuration)
     try:

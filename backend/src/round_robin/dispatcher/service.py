@@ -15,7 +15,7 @@ from round_robin.database.services import append_event, enqueue
 from round_robin.database.session import SessionLocal
 from round_robin.orchestration.saved_state import read_saved_steps
 from round_robin.orchestration.admission import TERMINAL, attempt_occupies_capacity, lock_work_run
-from round_robin.orchestration.budget import BudgetDenied, aware, ledger_amount, reconcile_operation, release_unused_finish, remaining_active
+from round_robin.orchestration.budget import BudgetDenied, aware, ledger_amount, reconcile_operation, release_unused_finish, remaining_active, validate_run_ledger
 from round_robin.orchestration.controller import advance_run, guard_run_progress, finalize_cancelled_safely, finalize_run
 from round_robin.orchestration.pauses import PAUSE_KEY
 from round_robin.worker.app import celery_app
@@ -179,31 +179,84 @@ def _expire_step(session, run, step):
     step.lease_owner, step.lease_expires_at = None, None
 
 
-def reconcile_once(*, session_factory=SessionLocal):
+TERMINAL_RESERVE_PAGE_SIZE = 100
+TERMINAL_RESERVE_INTERVAL_SECONDS = 60
+
+
+def reconcile_terminal_reserves(*, session_factory=SessionLocal):
+    """Examine one indexed page per minute, independently of active work."""
+    from round_robin.orchestration.policies import retryable_steps
+    from round_robin.orchestration.protocol import verify_policy
+    from round_robin.orchestration.retry_reserve import retry_reserve_expired
+
+    now = utcnow()
+    # Claim the page under the deployment lock, then release it before taking
+    # policy -> owner -> run -> hold locks for each candidate. Advancing past
+    # examined invalid holds prevents one damaged page starving later runs.
+    with session_factory() as session, session.begin():
+        deployment = session.scalar(select(PolicyBucket).where(
+            PolicyBucket.key == "deployment").with_for_update().execution_options(populate_existing=True))
+        if deployment is None:
+            return 0
+        saved = deployment.metadata_json.get("terminal_finish_reserves")
+        state = saved if isinstance(saved, dict) else {}
+        try:
+            from datetime import datetime
+            last_checked = aware(datetime.fromisoformat(state["last_checked_at"]))
+        except (KeyError, ValueError, TypeError):
+            last_checked = None
+        if last_checked is not None and 0 <= (now - last_checked).total_seconds() < TERMINAL_RESERVE_INTERVAL_SECONDS:
+            return 0
+        query = select(Run.id).join(BudgetOperation, BudgetOperation.run_id == Run.id).where(
+            Run.status.in_(TERMINAL), BudgetOperation.kind == "finish_hold",
+            BudgetOperation.status == "held", BudgetOperation.id == "finish_" + Run.id)
+        cursor = state.get("cursor")
+        if isinstance(cursor, str):
+            query = query.where(Run.id > cursor)
+        retained_ids = list(session.scalars(query.order_by(Run.id).limit(TERMINAL_RESERVE_PAGE_SIZE)))
+        deployment.metadata_json = {**deployment.metadata_json, "terminal_finish_reserves": {
+            "last_checked_at": now.isoformat(),
+            "cursor": retained_ids[-1] if len(retained_ids) == TERMINAL_RESERVE_PAGE_SIZE else None}}
     changed = 0
-    with session_factory() as session:
-        run_ids = list(session.scalars(select(Run.id).where(Run.status.in_(["queued", "running", "awaiting_input", "cancel_requested"]))))
-        orphan_ids = list(session.scalars(select(Attempt.id).join(Run, Run.id == Attempt.run_id).where(Run.status.in_(TERMINAL), Attempt.status == "authorized", Attempt.completed_at.is_(None))))
-        retained_ids = list(session.scalars(select(Run.id).join(BudgetOperation, BudgetOperation.run_id == Run.id).where(
-            Run.status.in_(TERMINAL), BudgetOperation.kind == "finish_hold", BudgetOperation.status == "held")))
     for run_id in retained_ids:
         try:
             with session_factory() as session, session.begin():
                 run = lock_work_run(session, run_id)
                 if not run or run.status not in TERMINAL:
                     continue
-                from round_robin.orchestration.policies import retryable_steps
-                hold = session.get(BudgetOperation, f"finish_{run_id}")
-                if hold and hold.status == "held" and not run.configuration.get("saved_state_unavailable") and not run.configuration.get("report_publication_blocked") and not retryable_steps(session, run):
-                    # This is unused authorization, not an unresolved attempt.
-                    # Unknown sent exposure remains in its separate ledger row.
-                    if release_unused_finish(session, run):
-                        append_event(session, run, "run.retry_reserve_released", {"reason": "retry_no_longer_eligible"})
-                        changed += 1
+                configuration = run.configuration
+                if (not isinstance(configuration, dict) or not verify_policy(configuration)
+                        or configuration.get("mode", "simulated") not in {"live", "simulated"}):
+                    continue
+                expired = retry_reserve_expired(run, now=now)
+                emergency = configuration.get("saved_state_unavailable") or configuration.get("report_publication_blocked")
+                if not expired and (emergency or retryable_steps(session, run)):
+                    continue
+                validate_run_ledger(list(session.scalars(select(BudgetOperation).where(
+                    BudgetOperation.run_id == run.id))), simulated=configuration.get("mode", "simulated") == "simulated")
+                # Only the separately validated unused canonical hold changes.
+                # Unknown sent exposure and saved reports retain their records.
+                if release_unused_finish(session, run):
+                    reason = "retry_window_expired" if expired else "retry_no_longer_eligible"
+                    append_event(session, run, "run.retry_reserve_released", {"reason": reason})
+                    changed += 1
         except (SQLAlchemyError, BudgetDenied):
             continue
         except Exception:
             logging.getLogger(__name__).warning("A meeting's retained reserve could not be reconciled.")
+    return changed
+
+
+def reconcile_once(*, session_factory=SessionLocal):
+    changed = 0
+    # A slow reserve-maintenance failure must not stop active/orphan recovery.
+    try:
+        changed += reconcile_terminal_reserves(session_factory=session_factory)
+    except Exception:
+        logging.getLogger(__name__).warning("Terminal reserve maintenance is unavailable.")
+    with session_factory() as session:
+        run_ids = list(session.scalars(select(Run.id).where(Run.status.in_(["queued", "running", "awaiting_input", "cancel_requested"]))))
+        orphan_ids = list(session.scalars(select(Attempt.id).join(Run, Run.id == Attempt.run_id).where(Run.status.in_(TERMINAL), Attempt.status == "authorized", Attempt.completed_at.is_(None))))
     # A run may be cancelled or finalized while its worker is lost. Those runs
     # no longer enter the ordinary step reconciler, but their authorizations
     # still need an honest unknown outcome after the bounded executor lease.

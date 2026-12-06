@@ -162,8 +162,10 @@ def purge_record(session, meeting_id: str, owner_id: str, fence: int, store: Art
     run_ids = [run.id for run in runs]
     for run in runs:
         from round_robin.orchestration.budget import release_unused_finish
+        from round_robin.orchestration.retry_reserve import mark_first_terminal
         release_unused_finish(session, run)
         run.execution_fence = max(run.execution_fence + 1, fence)
+        mark_first_terminal(run, now=utcnow())
         run.status, run.stop_reason = "cancelled", "meeting_deleted"
         run.input_snapshot, run.configuration = {}, {"deleted": True}
         run.active_started_at = None
@@ -464,6 +466,8 @@ def restore_verify(source: Path, target_url: str, artifact_directory: Path, mani
                 run.execution_fence += 1
                 run.active_started_at = None
                 if run.status in {"queued", "running", "awaiting_input", "cancel_requested"}:
+                    from round_robin.orchestration.retry_reserve import mark_first_terminal
+                    mark_first_terminal(run, now=utcnow())
                     run.status, run.stop_reason = "failed", "restore_quarantine"
                     from round_robin.orchestration.budget import release_unused_finish
                     release_unused_finish(session, run)
