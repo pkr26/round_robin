@@ -86,6 +86,9 @@ def test_policy_checks_respect_periods_and_carry_uncertain_exposure(factory,monk
         deployment,owner=lock_policies(session,run.owner_id)
         with pytest.raises(BudgetDenied,match='simulated_cost_must_be_zero'):
             _policy_checks(session,run,Decimal('0.01'))
+        from dataclasses import replace as _live_profile_replace
+        from round_robin.orchestration import configuration as _live_profile_configuration
+        monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
         monkeypatch.setattr('round_robin.orchestration.configuration.verify_frozen_configuration',lambda *a:None)
         run.configuration={**run.configuration,'mode':'live','funded':True}
         with pytest.raises(BudgetDenied,match='spending_locked'):

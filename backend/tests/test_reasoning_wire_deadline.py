@@ -106,7 +106,7 @@ def test_final_wire_deadline_survives_adapter_preparation(factory, tmp_path, mon
     operator_file.write_text(json.dumps(operator))
     operator_file.chmod(0o600)
     artifacts, durability = tmp_path / "artifacts", tmp_path / "durability"
-    settings = replace(Settings(), provider_config_file=operator_file, paid_access_enabled=True,
+    settings = replace(Settings(), provider_config_file=operator_file, paid_access_enabled=True, execution_mode="live",
                        artifact_directory=artifacts, durability_control_directory=durability)
     monkeypatch.setattr(configuration, "settings", settings)
     monkeypatch.setenv("ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY", str(durability))

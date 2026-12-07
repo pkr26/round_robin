@@ -169,7 +169,7 @@ def test_worker_keeps_gemini_audit_and_conservative_exposure_after_untrusted_rec
     config_path.write_text(json.dumps(config))
     config_path.chmod(0o600)
     artifact_dir = tmp_path / "artifacts"
-    operator = replace(Settings(), provider_config_file=config_path, paid_access_enabled=True, artifact_directory=artifact_dir)
+    operator = replace(Settings(), provider_config_file=config_path, paid_access_enabled=True, execution_mode="live", artifact_directory=artifact_dir)
     monkeypatch.setattr(frozen_configuration, "settings", operator)
     monkeypatch.setenv("ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY", str(tmp_path / "durability"))
     factory.configure(info={"artifact_directory": artifact_dir})

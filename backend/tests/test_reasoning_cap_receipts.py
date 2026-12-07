@@ -116,7 +116,7 @@ def test_worker_keeps_cap_receipt_exposure_in_completed_report(factory, tmp_path
     path.chmod(0o600)
     artifacts = tmp_path / "artifacts"
     durability = tmp_path / "durability"
-    local_settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True,
+    local_settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, execution_mode="live",
                              artifact_directory=artifacts, durability_control_directory=durability)
     monkeypatch.setattr(frozen_configuration, "settings", local_settings)
     monkeypatch.setenv("ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY", str(durability))

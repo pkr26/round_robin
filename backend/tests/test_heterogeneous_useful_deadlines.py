@@ -34,7 +34,7 @@ def mixed(tmp_path, monkeypatch, request):
     operator = tmp_path / 'mixed.json'
     operator.write_text(json.dumps(raw))
     operator.chmod(384)
-    settings = replace(Settings(), database_url=f"sqlite:///{tmp_path / 'mixed.sqlite'}", provider_config_file=operator, paid_access_enabled=True, real_model_v0=False, artifact_directory=tmp_path / 'artifacts', durability_control_directory=tmp_path / 'durability')
+    settings = replace(Settings(), database_url=f"sqlite:///{tmp_path / 'mixed.sqlite'}", provider_config_file=operator, paid_access_enabled=True, execution_mode="live", real_model_v0=False, artifact_directory=tmp_path / 'artifacts', durability_control_directory=tmp_path / 'durability')
     monkeypatch.setattr(configuration, 'settings', settings)
     engine = create_engine(settings.database_url)
     Base.metadata.create_all(engine)

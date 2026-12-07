@@ -57,7 +57,7 @@ def image_process_stack(tmp_path):
     value = ImageProviderConfiguration.model_validate(synthetic_image_configuration()).model_dump(mode="json")
     path.write_text(json.dumps(value))
     configuration = {**value, "mode": "live", "visual_configuration": True, "operator_configuration_hash": canonical_hash(value)}
-    environment = {**os.environ, "PYTHONPATH": str(ROOT / "backend/src") + os.pathsep + str(ROOT), "ROUND_ROBIN_DATABASE_URL": scoped, "ROUND_ROBIN_BROKER_URL": core_broker, "ROUND_ROBIN_IMAGE_BROKER_URL": image_broker, "ROUND_ROBIN_TASK_QUEUE": core_queue, "ROUND_ROBIN_IMAGE_TASK_QUEUE": image_queue, "ROUND_ROBIN_DISPATCH_INTERVAL_SECONDS": ".15", "ROUND_ROBIN_ENV": "development", "ROUND_ROBIN_PAID_ACCESS": "1", "ROUND_ROBIN_IMAGE_CONFIG_FILE": str(path), "ROUND_ROBIN_IMAGE_PROCESS_FIXTURE": "1", "ROUND_ROBIN_ARTIFACT_DIRECTORY": str(tmp_path / "artifacts")}
+    environment = {**os.environ, "PYTHONPATH": str(ROOT / "backend/src") + os.pathsep + str(ROOT), "ROUND_ROBIN_DATABASE_URL": scoped, "ROUND_ROBIN_BROKER_URL": core_broker, "ROUND_ROBIN_IMAGE_BROKER_URL": image_broker, "ROUND_ROBIN_TASK_QUEUE": core_queue, "ROUND_ROBIN_IMAGE_TASK_QUEUE": image_queue, "ROUND_ROBIN_DISPATCH_INTERVAL_SECONDS": ".15", "ROUND_ROBIN_ENV": "development", "ROUND_ROBIN_EXECUTION_MODE": "live", "ROUND_ROBIN_PAID_ACCESS": "1", "ROUND_ROBIN_IMAGE_CONFIG_FILE": str(path), "ROUND_ROBIN_IMAGE_PROCESS_FIXTURE": "1", "ROUND_ROBIN_ARTIFACT_DIRECTORY": str(tmp_path / "artifacts")}
     processes, logs = [], []
     def launch(module, *arguments, behavior="normal"):
         log = tmp_path / f"image-process-{len(processes)}.log"

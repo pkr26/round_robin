@@ -16,8 +16,17 @@ class OperatorConfigurationReadFailed(BudgetDenied):
     """The operator configuration file could not be read."""
 
 
+def verify_execution_mode(run, *, operator_settings=None):
+    """New paid work requires this process's explicit live execution mode."""
+    configured = operator_settings or settings
+    mode = run.configuration.get("mode", "simulated")
+    if mode != "simulated" and (mode != "live" or getattr(configured, "execution_mode", None) != "live"):
+        raise BudgetDenied("dispatch_paused")
+
+
 def verify_dispatch_configuration(session, run):
     """Verify new work without making a racing storage pause terminal."""
+    verify_execution_mode(run)
     try:
         return verify_frozen_configuration(run)
     except OperatorConfigurationReadFailed:

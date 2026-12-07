@@ -227,7 +227,7 @@ def test_live_workers_publish_expired_costs_as_unknown_and_unrooted_claims_as_un
         capability["context_window_tokens"] = 128000
     provider_path = tmp_path / "providers.json"
     provider_path.write_text(json.dumps(config))
-    settings = replace(Settings(), provider_config_file=provider_path, paid_access_enabled=True, artifact_directory=tmp_path / "private")
+    settings = replace(Settings(), provider_config_file=provider_path, paid_access_enabled=True, execution_mode="live", artifact_directory=tmp_path / "private")
     monkeypatch.setattr("round_robin.orchestration.configuration.settings", settings)
     from zoneinfo import ZoneInfo
     comparison_date = utcnow().astimezone(ZoneInfo(complete_brief().timezone)).date()

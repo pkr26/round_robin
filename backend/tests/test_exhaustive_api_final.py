@@ -56,7 +56,7 @@ def test_start_revalidates_selected_input_bytes_after_preflight_without_consumin
 
 def test_oversized_operator_configuration_does_not_issue_live_authorization(application,client,tmp_path):
     path=tmp_path/'operator.json';path.write_text(' '*131073)
-    application.state.settings=replace(application.state.settings,provider_config_file=path,paid_access_enabled=True)
+    application.state.settings=replace(application.state.settings,provider_config_file=path,paid_access_enabled=True, execution_mode="live")
     meeting=create(client)
     result=client.post(f"/api/meetings/{meeting['id']}/preflight",json=command(expected_draft_revision=1,mode='live'))
     assert result.status_code==422 and result.json()['error']['code']=='provider_configuration_invalid'
@@ -66,7 +66,7 @@ def test_oversized_operator_configuration_does_not_issue_live_authorization(appl
 @pytest.mark.parametrize('bucket_index',[0,1])
 def test_live_start_rechecks_policy_lock_set_after_funded_preflight(application,client,tmp_path,bucket_index):
     path=tmp_path/'synthetic-provider-config.json';path.write_text(json.dumps(synthetic_configuration()))
-    application.state.settings=replace(application.state.settings,provider_config_file=path,paid_access_enabled=True)
+    application.state.settings=replace(application.state.settings,provider_config_file=path,paid_access_enabled=True, execution_mode="live")
     meeting=create(client)
     with application.state.session_factory.begin() as session:
         for policy in lock_policies(session,'owner_local'):policy.spending_locked=False

@@ -39,7 +39,7 @@ def rig(tmp_path, monkeypatch):
     settings.artifact_directory.mkdir()
     path = tmp_path / "synthetic-text-config.json"
     path.write_text(json.dumps(synthetic_configuration()))
-    settings = replace(settings, provider_config_file=path, paid_access_enabled=True)
+    settings = replace(settings, provider_config_file=path, paid_access_enabled=True, execution_mode="live")
     monkeypatch.setattr(configuration, "settings", settings)
     app = create_app(f"sqlite:///{tmp_path / 'audit.sqlite'}", settings=settings, initialize=True)
     with app.state.engine.connect() as connection:

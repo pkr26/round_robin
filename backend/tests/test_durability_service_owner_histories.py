@@ -309,6 +309,9 @@ def _image_policy_history(parent, monkeypatch, policy_index):
         factory = sessionmaker(engine, expire_on_commit=False, info={"artifact_directory": artifacts, "durability_control_directory": control})
         try:
             with monkeypatch.context() as patch:
+                from dataclasses import replace as _runtime_mode_replace
+                from round_robin.orchestration import configuration as _runtime_mode_configuration
+                patch.setattr(_runtime_mode_configuration, "settings", _runtime_mode_replace(_runtime_mode_configuration.settings, execution_mode="live"))
                 config_path = directory / "image-config.json"
                 config_path.write_text(json.dumps(synthetic_image_configuration()))
                 patch.setenv("ROUND_ROBIN_PAID_ACCESS", "1")

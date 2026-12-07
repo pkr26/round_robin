@@ -42,6 +42,9 @@ def test_parent_damage_preserves_receipt_and_cancellation(
     )
     parent = seed(factory)
     drain(factory)
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr(
         "round_robin.orchestration.configuration.verify_frozen_configuration",
         lambda _: None,

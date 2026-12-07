@@ -36,6 +36,9 @@ def no_network(monkeypatch):
 
 def prepared(factory, tmp_path, monkeypatch):
     factory.configure(info={"artifact_directory": tmp_path / "artifacts", "durability_control_directory": tmp_path / "control"})
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _, **_kwargs: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)

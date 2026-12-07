@@ -33,7 +33,7 @@ def privacy_application(tmp_path, monkeypatch):
     operator_file = tmp_path / "operator.json"
     operator_file.write_text(json.dumps(config), encoding="utf-8")
     settings = replace(
-        Settings(), provider_config_file=operator_file, paid_access_enabled=True, artifact_directory=tmp_path / "artifacts",
+        Settings(), provider_config_file=operator_file, paid_access_enabled=True, execution_mode="live", artifact_directory=tmp_path / "artifacts",
     )
     monkeypatch.setattr("round_robin.orchestration.configuration.settings", settings)
     app = create_app(f"sqlite:///{tmp_path / 'consent.db'}", settings=settings, initialize=True)

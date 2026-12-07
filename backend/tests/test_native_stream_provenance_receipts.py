@@ -201,6 +201,7 @@ def native_stream_operator(tmp_path, monkeypatch):
     assert path.stat().st_mode & 0o777 == 0o600
     environment = {
         "ROUND_ROBIN_PROVIDER_CONFIG_FILE": str(path),
+        "ROUND_ROBIN_EXECUTION_MODE": "live",
         "ROUND_ROBIN_PAID_ACCESS": "1",
         "ROUND_ROBIN_ARTIFACT_DIRECTORY": str(tmp_path / "artifacts"),
         "ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY": str(tmp_path / "durability"),

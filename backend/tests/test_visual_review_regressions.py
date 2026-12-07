@@ -23,6 +23,9 @@ from round_robin.worker.image_tasks import execute_image_operation
 
 
 def configure(app, monkeypatch, tmp_path, *, maximum="2"):
+    from dataclasses import replace as _runtime_mode_replace
+    from round_robin.orchestration import configuration as _runtime_mode_configuration
+    monkeypatch.setattr(_runtime_mode_configuration, "settings", _runtime_mode_replace(_runtime_mode_configuration.settings, execution_mode="live"))
     configuration = synthetic_image_configuration()
     configuration.pop("supported_sizes")
     configuration["maximum_usd"] = maximum
@@ -30,7 +33,7 @@ def configure(app, monkeypatch, tmp_path, *, maximum="2"):
     path.write_text(json.dumps(configuration))
     monkeypatch.setenv("ROUND_ROBIN_PAID_ACCESS", "1")
     monkeypatch.setenv("ROUND_ROBIN_IMAGE_CONFIG_FILE", str(path))
-    app.state.settings = replace(app.state.settings, paid_access_enabled=True)
+    app.state.settings = replace(app.state.settings, paid_access_enabled=True, execution_mode="live")
     with app.state.session_factory.begin() as session:
         for bucket in lock_policies(session, "owner_local"):
             bucket.spending_locked, bucket.limit_usd = False, "10"

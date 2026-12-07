@@ -1,7 +1,7 @@
 """Scoped reproduction of the audit's virtual meeting clock."""
 
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import sys
@@ -169,6 +169,10 @@ def simulated_runtime():
 
     try:
         with ExitStack() as stack:
+            # The benchmark's live-shaped runs use only MockTransport. Opt this
+            # scoped synthetic runtime into the real new-work mode gate.
+            stack.enter_context(patch.object(configuration, "settings",
+                replace(configuration.settings, execution_mode="live")))
             for module in _runtime_modules():
                 if getattr(module, "utcnow", None) is REAL_UTCNOW:
                     stack.enter_context(patch.object(module, "utcnow", virtual_now))

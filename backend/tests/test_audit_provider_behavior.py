@@ -172,6 +172,9 @@ class WireAdviser:
 
 @pytest.fixture
 def funded_factory(factory, monkeypatch):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda run: None)
     return factory
 
@@ -342,6 +345,9 @@ def test_prior_audit_recheck_b_3(funded_factory):
 
 @pytest.mark.audit_case("budget-admission-1")
 def test_budget_admission_1(factory, monkeypatch):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda run: None)
     config = {**run_configuration(Settings(), "simulated"), "mode": "live", "funded": True}
     prior_id = seed(factory, config=config, suffix="prior_window")

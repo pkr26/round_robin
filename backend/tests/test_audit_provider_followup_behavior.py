@@ -46,7 +46,7 @@ def _live_settings(tmp_path, monkeypatch):
         capability["context_window_tokens"] = 400_000
     path.write_text(json.dumps(config), encoding="utf-8")
     settings = replace(
-        Settings(), paid_access_enabled=True, provider_config_file=path, artifact_directory=tmp_path / "artifacts",
+        Settings(), paid_access_enabled=True, execution_mode="live", provider_config_file=path, artifact_directory=tmp_path / "artifacts",
     )
     monkeypatch.setattr("round_robin.orchestration.configuration.settings", settings)
     return settings

@@ -26,6 +26,8 @@ from round_robin.worker.tasks import execute_step
 
 def legacy_receipt(factory, monkeypatch, outcome="success", *, storage_directory=None):
     """Reconstruct a historical receipt or exercise retention during storage recovery."""
+    from round_robin.orchestration import configuration as runtime_configuration
+    monkeypatch.setattr(runtime_configuration, "settings", replace(runtime_configuration.settings, execution_mode="live"))
     if storage_directory is not None:
         factory.configure(info={"artifact_directory": storage_directory / "artifacts",
                                 "durability_control_directory": storage_directory / "control"})

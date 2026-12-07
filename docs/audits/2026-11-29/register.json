@@ -807,7 +807,7 @@
       "severity": "medium",
       "class": "a",
       "fix_order": null,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/batch-app-config-security-7/v7_execution_mode_end_to_end.py",
       "test": "backend/tests/test_audit_api_operator_policy_behavior.py::test_app_config_security_7"
     },

@@ -33,6 +33,9 @@ def step_values(session, step_id):
 
 def dropped_receipt(factory, monkeypatch, *, change_round_during_send=False):
     """Make a real paid-shaped receipt, then retain its historical live lease."""
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr('round_robin.orchestration.configuration.verify_frozen_configuration', lambda _: None)
     settings = run_configuration(Settings(provider_config_file=None), 'simulated')
     settings.update(mode='live', funded=True)

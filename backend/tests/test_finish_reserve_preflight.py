@@ -241,7 +241,7 @@ def native_workflow(tmp_path, monkeypatch, *, flagged=True, cheap=False, reasoni
     path = tmp_path / "operator.json"
     path.write_text(json.dumps(operator_configuration(cheap=cheap, reasoning=reasoning, limits=limits, context=context)))
     path.chmod(0o600)
-    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, real_model_v0=flagged,
+    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, execution_mode="live", real_model_v0=flagged,
                        artifact_directory=tmp_path / "artifacts", durability_control_directory=tmp_path / "durability-control")
     monkeypatch.setattr(frozen_configuration, "settings", settings)
     app = create_app(f"sqlite:///{tmp_path / 'finish.sqlite'}", settings=settings, initialize=True)

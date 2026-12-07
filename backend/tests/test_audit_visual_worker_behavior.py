@@ -105,6 +105,9 @@ def test_visual_image_worker_4(image_configuration):
 
 @pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="visual-image-worker-5")
 def test_visual_image_worker_5(visual_app, tmp_path, monkeypatch):
+    from dataclasses import replace as _runtime_mode_replace
+    from round_robin.orchestration import configuration as _runtime_mode_configuration
+    monkeypatch.setattr(_runtime_mode_configuration, "settings", _runtime_mode_replace(_runtime_mode_configuration.settings, execution_mode="live"))
     app, client, meeting, _ = visual_app
     config = synthetic_image_configuration()
     for name in ("anthropic", "google"):
@@ -113,7 +116,7 @@ def test_visual_image_worker_5(visual_app, tmp_path, monkeypatch):
     file.write_text(json.dumps(config), encoding="utf-8")
     monkeypatch.setenv("ROUND_ROBIN_PAID_ACCESS", "1")
     monkeypatch.setenv("ROUND_ROBIN_IMAGE_CONFIG_FILE", str(file))
-    app.state.settings = replace(app.state.settings, paid_access_enabled=True)
+    app.state.settings = replace(app.state.settings, paid_access_enabled=True, execution_mode="live")
     with app.state.session_factory.begin() as session:
         for bucket in lock_policies(session, "owner_local"):
             bucket.spending_locked, bucket.limit_usd = False, "10"

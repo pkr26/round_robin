@@ -221,7 +221,7 @@ def workflow(tmp_path, monkeypatch):
         path = tmp_path / "operator.json"
         path.write_text(json.dumps(operator))
         path.chmod(0o600)
-        settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True,
+        settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, execution_mode="live",
                            real_model_v0=flagged, artifact_directory=artifacts,
                            durability_control_directory=control)
         monkeypatch.setattr(frozen_configuration, "settings", settings)

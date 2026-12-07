@@ -34,6 +34,9 @@ def test_durability_receipt_commit_faults_never_repeat_send_or_receipt_event(fac
 
 def _paused_receipt_commit_fault(factory, monkeypatch, tmp_path, usage, boundary, *, durability):
     factory.configure(info={"artifact_directory": tmp_path / "artifacts", "durability_control_directory": tmp_path / "control"})
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _, **_kwargs: None)
     configuration = run_configuration(Settings(provider_config_file=None), "simulated")
     configuration.update(mode="live", funded=True)

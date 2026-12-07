@@ -197,7 +197,7 @@ def _native(directory, patch, *, live=True):
     config["expires_at"] = (clock() + timedelta(hours=2)).isoformat()
     config_path = directory / "round5-provider.json"
     config_path.write_text(json.dumps(config))
-    settings = replace(Settings(), paid_access_enabled=live, provider_config_file=config_path, artifact_directory=directory / "private", durability_control_directory=directory / "control")
+    settings = replace(Settings(), paid_access_enabled=live, provider_config_file=config_path, artifact_directory=directory / "private", durability_control_directory=directory / "control", execution_mode="live" if live else "simulated")
     patch.setattr(importlib.import_module("round_robin.orchestration.configuration"), "settings", settings)
     app = create_app(f"sqlite:///{directory / 'native-round5.sqlite'}", settings=settings, initialize=True)
     try:

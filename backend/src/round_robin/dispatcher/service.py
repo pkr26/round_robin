@@ -7,7 +7,7 @@ import signal
 import threading
 import time
 
-from sqlalchemy import select
+from sqlalchemy import JSON, and_, cast, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from round_robin.database.models import Attempt, BudgetOperation, Meeting, Outbox, PolicyBucket, Run, Step, utcnow
@@ -17,6 +17,7 @@ from round_robin.orchestration.saved_state import read_saved_steps
 from round_robin.orchestration.admission import TERMINAL, attempt_occupies_capacity, lock_work_run
 from round_robin.orchestration.budget import BudgetDenied, aware, ledger_amount, reconcile_operation, release_unused_finish, remaining_active, validate_run_ledger
 from round_robin.orchestration.controller import advance_run, guard_run_progress, finalize_cancelled_safely, finalize_run
+from round_robin.orchestration.configuration import verify_execution_mode
 from round_robin.orchestration.pauses import PAUSE_KEY
 from round_robin.worker.app import celery_app
 
@@ -32,6 +33,35 @@ def _execute_scope_valid(session, run, step):
     return bool(meeting and meeting.owner_id == run.owner_id and meeting.deleted_at is None)
 
 
+def _mode_publishable_intention(session):
+    """Filter paused intentions before the bounded Outbox selection."""
+    from round_robin.orchestration.configuration import settings
+
+    dialect = session.get_bind().dialect.name
+    if dialect == "sqlite":
+        configuration = Run.configuration
+        object_configuration = func.json_type(configuration) == "object"
+        absent_mode = func.json_type(configuration, "$.mode").is_(None)
+        mode = configuration["mode"].as_string().collate("BINARY")
+    elif dialect == "postgresql":
+        configuration = cast(Run.configuration, JSON)
+        object_configuration = func.json_typeof(configuration) == "object"
+        absent_mode = configuration["mode"].is_(None)
+        mode = configuration["mode"].as_string().collate("C")
+    else:
+        raise BudgetDenied("dispatch_paused")
+    allowed_mode = or_(absent_mode, mode == "simulated")
+    if getattr(settings, "execution_mode", None) == "live":
+        allowed_mode = or_(allowed_mode, mode == "live")
+    run_exists = select(Run.id).where(Run.id == Outbox.run_id).correlate(Outbox).exists()
+    eligible_run = select(Run.id).where(
+        Run.id == Outbox.run_id,
+        or_(and_(object_configuration, allowed_mode),
+            and_(Outbox.kind == "advance", Run.status.in_(sorted(TERMINAL | {"cancel_requested"})))),
+    ).correlate(Outbox).exists()
+    return or_(Outbox.kind == "finalize", ~run_exists, eligible_run)
+
+
 def dispatch_once(*, session_factory=SessionLocal, sender=None, limit=50):
     sender = sender or _send
     published = 0
@@ -42,13 +72,20 @@ def dispatch_once(*, session_factory=SessionLocal, sender=None, limit=50):
         from round_robin.operations.durability import marker_pending
         if marker_pending(session=session):
             return 0
-        work = list(session.scalars(select(Outbox).where(Outbox.status == "pending", Outbox.kind.in_(["advance", "execute", "finalize", "research"]), Outbox.due_at <= utcnow()).order_by(Outbox.due_at, Outbox.id).limit(limit).with_for_update(skip_locked=True)))
+        work = list(session.scalars(select(Outbox).where(Outbox.status == "pending", Outbox.kind.in_(["advance", "execute", "finalize", "research"]), Outbox.due_at <= utcnow(), _mode_publishable_intention(session)).order_by(Outbox.due_at, Outbox.id).limit(limit).with_for_update(skip_locked=True)))
         for item in work:
             if item.kind not in {"advance", "execute", "finalize", "research"}:
                 # Export/storage services own their independent job families.
                 continue
-            if item.kind == "execute":
+            if item.kind in {"advance", "execute", "research"}:
                 run = session.get(Run, item.run_id, populate_existing=True)
+                if run is not None and not (item.kind == "advance" and run.status in TERMINAL | {"cancel_requested"}):
+                    try:
+                        verify_execution_mode(run)
+                    except BudgetDenied:
+                        # Retain the unsent intention and all paid history.
+                        continue
+            if item.kind == "execute":
                 step = session.get(Step, item.step_id, populate_existing=True) if item.step_id else None
                 if not _execute_scope_valid(session, run, step):
                     item.status = "cancelled"

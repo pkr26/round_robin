@@ -27,6 +27,8 @@ from round_robin.worker import tasks
 def _funded_run(factory, monkeypatch):
     # The owned temporary database uses synthetic prices and adapters only.
     # No operator file or real credential is needed for this receipt test.
+    from round_robin.orchestration import configuration as runtime_configuration
+    monkeypatch.setattr(runtime_configuration, "settings", replace(runtime_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     configuration = run_configuration(Settings(provider_config_file=None), "simulated")
     configuration.update(mode="live", funded=True)

@@ -34,6 +34,8 @@ class MeteredAdapter(SimulatedProvider):
 
 
 def funded(factory, monkeypatch, suffix):
+    from round_robin.orchestration import configuration as runtime_configuration
+    monkeypatch.setattr(runtime_configuration, "settings", replace(runtime_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(provider_config_file=None), "simulated")
     config.update(mode="live", funded=True)

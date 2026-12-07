@@ -30,6 +30,10 @@ def synthetic_image_configuration():
 
 @pytest.fixture
 def image_configuration(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from round_robin.orchestration import configuration as runtime_configuration
+    monkeypatch.setattr(runtime_configuration, "settings", replace(runtime_configuration.settings, execution_mode="live"))
+    monkeypatch.setenv("ROUND_ROBIN_EXECUTION_MODE", "live")
     path = tmp_path / "image-config.json"
     path.write_text(json.dumps(synthetic_image_configuration()))
     monkeypatch.setenv("ROUND_ROBIN_PAID_ACCESS", "1")

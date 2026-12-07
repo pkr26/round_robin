@@ -103,7 +103,7 @@ def test_worker_keeps_anthropic_audit_and_exposure_after_contradictory_cache_sna
     path.write_text(json.dumps(operator_config))
     path.chmod(0o600)
     artifact_dir = tmp_path / "artifacts"
-    operator = replace(Settings(), provider_config_file=path, paid_access_enabled=True, artifact_directory=artifact_dir)
+    operator = replace(Settings(), provider_config_file=path, paid_access_enabled=True, execution_mode="live", artifact_directory=artifact_dir)
     monkeypatch.setattr(frozen_configuration, "settings", operator)
     monkeypatch.setenv("ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY", str(tmp_path / "durability"))
     factory.configure(info={"artifact_directory": artifact_dir})

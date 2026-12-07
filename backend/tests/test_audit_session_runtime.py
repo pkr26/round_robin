@@ -85,7 +85,7 @@ def test_session_runtime_02(factory, tmp_path):
     config_path = tmp_path / "synthetic-provider-config.json"
     config_path.write_text(json.dumps(synthetic_configuration()))
     settings = replace(
-        Settings(), provider_config_file=config_path, paid_access_enabled=True,
+        Settings(), provider_config_file=config_path, paid_access_enabled=True, execution_mode="live",
         artifact_directory=tmp_path / "artifacts",
     )
     app = create_app(f"sqlite:///{tmp_path / 'preflight.sqlite'}", settings=settings, initialize=True)

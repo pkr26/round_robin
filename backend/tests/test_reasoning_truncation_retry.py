@@ -137,7 +137,7 @@ def _observe_token_limit_retry(factory, tmp_path, monkeypatch, provider, stage, 
     path = tmp_path / "synthetic-operator.json"
     path.write_text(json.dumps(operator))
     path.chmod(0o600)
-    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, artifact_directory=tmp_path / "artifacts")
+    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, execution_mode="live", artifact_directory=tmp_path / "artifacts")
     monkeypatch.setattr(frozen_configuration, "settings", settings)
     configuration = run_configuration(settings, "live")
     assert configuration["funded"] and configuration["operator_configuration_hash"]

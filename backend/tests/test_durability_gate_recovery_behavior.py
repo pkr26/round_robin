@@ -39,7 +39,7 @@ class NativeGateMeeting:
     def __init__(self, directory, monkeypatch, *, live):
         configuration_file = directory / "synthetic-provider-configuration.json"
         configuration_file.write_text(json.dumps(synthetic_configuration()))
-        self.settings = replace(Settings(), artifact_directory=directory / "artifacts", durability_control_directory=directory / "control", provider_config_file=configuration_file, paid_access_enabled=live)
+        self.settings = replace(Settings(), artifact_directory=directory / "artifacts", durability_control_directory=directory / "control", provider_config_file=configuration_file, paid_access_enabled=live, execution_mode="live" if live else "simulated")
         import round_robin.orchestration.configuration as configuration
         monkeypatch.setattr(configuration, "settings", self.settings)
         self.application = create_app(f"sqlite:///{directory / 'durability-gate.sqlite'}", settings=self.settings, initialize=True)

@@ -54,7 +54,7 @@ def test_expired_retry_funds_do_not_block_a_fresh_accepted_run(postgres_app, tmp
     config["aggregate_funding"].update(owner_daily_usd="0.60", owner_monthly_usd="0.60")
     path = tmp_path / "providers.json"
     path.write_text(json.dumps(config))
-    settings = replace(postgres_app.state.settings, provider_config_file=path, paid_access_enabled=True)
+    settings = replace(postgres_app.state.settings, provider_config_file=path, paid_access_enabled=True, execution_mode="live")
     postgres_app.state.settings = settings
     monkeypatch.setattr("round_robin.orchestration.configuration.settings", settings)
     factory = postgres_app.state.session_factory

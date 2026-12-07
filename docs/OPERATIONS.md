@@ -105,6 +105,14 @@ Keep the configuration in a private operator-controlled file, set `ROUND_ROBIN_P
 
 Use a separate live process environment; `pnpm dev` deliberately keeps its processes simulated:
 
+`ROUND_ROBIN_EXECUTION_MODE=simulated` rejects new live preflights and Start
+requests. A simulated dispatcher keeps live work pending, and a simulated
+worker cannot authorize another paid attempt. Apply the same explicit live mode
+to the API, dispatcher and worker processes. Environment changes take effect
+when each process restarts. Use `ops spend-lock` to lock spending through the
+shared policy while processes are running. Already-paid receipts and existing
+charges remain recoverable; cancellation and finalization can still proceed.
+
 ```sh
 export PYTHONPATH="$PWD/backend/src"
 export ROUND_ROBIN_ENV=development

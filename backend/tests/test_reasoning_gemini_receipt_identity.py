@@ -126,7 +126,7 @@ def test_worker_keeps_gemini_audit_and_exposure_when_stream_accounting_conflicts
     path.chmod(0o600)
     artifacts = tmp_path / "artifacts"
     durability = tmp_path / "durability"
-    settings = replace(Settings(), paid_access_enabled=True, provider_config_file=path,
+    settings = replace(Settings(), paid_access_enabled=True, execution_mode="live", provider_config_file=path,
                        artifact_directory=artifacts, durability_control_directory=durability)
     monkeypatch.setattr(frozen_configuration, "settings", settings)
     monkeypatch.setenv("ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY", str(durability))

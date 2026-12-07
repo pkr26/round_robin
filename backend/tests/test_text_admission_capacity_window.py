@@ -28,6 +28,9 @@ from round_robin.worker import image_tasks, tasks
 
 
 def fund_images(app, monkeypatch, tmp_path):
+    from dataclasses import replace as _runtime_mode_replace
+    from round_robin.orchestration import configuration as _runtime_mode_configuration
+    monkeypatch.setattr(_runtime_mode_configuration, "settings", _runtime_mode_replace(_runtime_mode_configuration.settings, execution_mode="live"))
     from round_robin import ops
     from round_robin.providers import images
 

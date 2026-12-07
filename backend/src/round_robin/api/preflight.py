@@ -174,6 +174,8 @@ def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=D
         except (ClaimRejected, UnreadableReport, ValueError):
             fail("reuse_scope_invalid", "Select exact immutable items from this draft's parent in the same meeting")
         parent_replacement = capture_parent_replacement(session, draft, owner)
+        if body.mode == "live" and request.app.state.settings.execution_mode != "live":
+            fail("execution_mode_disabled", "This process is configured for simulated execution; live execution requires explicit live mode", 403)
         configuration = run_configuration(request.app.state.settings, body.mode)
         # Only newly requested live preflights opt into this temporary pricing
         # policy. run_configuration remains the legacy saved-contract template.
@@ -238,6 +240,8 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
             fail("preflight_expired", "The ten-minute preflight expired; review a fresh preflight")
         if draft.revision != body.expected_draft_revision or row.draft_revision != draft.revision or row.draft_hash != canonical_hash(draft.payload):
             fail("preflight_stale", "Draft changed after preflight; review it again")
+        if row.payload["mode"] == "live" and request.app.state.settings.execution_mode != "live":
+            fail("execution_mode_disabled", "This process is configured for simulated execution; live execution requires explicit live mode", 403)
         current_configuration = run_configuration(request.app.state.settings, row.payload["mode"])
         from round_robin.orchestration.finish_plan import (
             configure_finish_reserve, finish_cost_plan, finish_cost_quote, finish_funding_available,

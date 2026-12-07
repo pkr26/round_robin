@@ -39,6 +39,9 @@ def test_audit_success_with_unreadable_earlier_failed_step_keeps_receipt_discard
             "durability_control_directory": tmp_path / "control",
         }
     )
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr(
         "round_robin.orchestration.configuration.verify_frozen_configuration",
         lambda _: None,

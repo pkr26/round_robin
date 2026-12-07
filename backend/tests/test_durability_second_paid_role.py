@@ -52,7 +52,7 @@ def runtime(tmp_path, monkeypatch):
     for item in provider_data['capabilities'].values():
         item['context_window_tokens'] = 131072
     source.write_text(json.dumps(provider_data))
-    settings = replace(Settings(), paid_access_enabled=True, provider_config_file=source,
+    settings = replace(Settings(), paid_access_enabled=True, execution_mode="live", provider_config_file=source,
                        artifact_directory=tmp_path / 'artifacts', durability_control_directory=tmp_path / 'control')
     monkeypatch.setattr(configuration, 'settings', settings)
     app = create_app(f'sqlite:///{tmp_path / "test.sqlite"}', settings=settings, initialize=True)

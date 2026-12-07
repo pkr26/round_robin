@@ -98,7 +98,7 @@ def research_runtime(tmp_path, monkeypatch):
         path.write_text(json.dumps(_operator_configuration()))
         monkeypatch.setenv("ROUND_ROBIN_REAL_MODEL_V0", "1" if enabled else "0")
         settings = Settings(
-            provider_config_file=path, paid_access_enabled=True,
+            provider_config_file=path, paid_access_enabled=True, execution_mode="live",
             artifact_directory=tmp_path / "artifacts", durability_control_directory=tmp_path / "durability",
         )
         monkeypatch.setattr(frozen_configuration, "settings", settings)

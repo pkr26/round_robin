@@ -160,6 +160,9 @@ def test_reloaded_settled_receipt_rejects_a_lower_conflicting_amount(factory):
 
 @pytest.mark.parametrize("bound,allowed", [("0.20", True), ("0.201", False)])
 def test_one_finish_role_cannot_take_more_than_half_the_original_hold(factory, monkeypatch, bound, allowed):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -183,6 +186,9 @@ def test_one_finish_role_cannot_take_more_than_half_the_original_hold(factory, m
 
 
 def test_finish_role_rejects_an_underfunded_hold(factory, monkeypatch):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -412,6 +418,9 @@ def test_authorization_refreshes_prior_request_count(factory, monkeypatch):
 
 
 def test_policy_refreshes_prior_exposure(factory, monkeypatch):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -500,6 +509,9 @@ def test_finish_hold_is_unique_to_each_run(factory, first_suffix, second_suffix)
 
 @pytest.mark.parametrize("other_suffix,current_suffix", [("a", "z"), ("z", "a")])
 def test_other_run_spending_does_not_consume_the_per_run_cap(factory, monkeypatch, other_suffix, current_suffix):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -522,6 +534,9 @@ def test_other_run_spending_does_not_consume_the_per_run_cap(factory, monkeypatc
 
 @pytest.mark.parametrize("other_owner", ["owner_a", "owner_z"])
 def test_other_owner_spending_does_not_consume_the_owner_cap(factory, monkeypatch, other_owner):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -622,6 +637,9 @@ def test_finish_time_supports_legacy_and_current_policy_defaults(factory, monkey
 def test_each_funding_or_spending_lock_independently_denies_authority(
     factory, monkeypatch, funded, deployment_locked, owner_locked,
 ):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=funded)
@@ -636,6 +654,9 @@ def test_each_funding_or_spending_lock_independently_denies_authority(
 
 @pytest.mark.parametrize("scope", ["run", "deployment", "owner"])
 def test_money_ceiling_allows_exact_cap_and_denies_above(factory, monkeypatch, scope):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -656,6 +677,9 @@ def test_money_ceiling_allows_exact_cap_and_denies_above(factory, monkeypatch, s
 
 @pytest.mark.parametrize("scope", ["deployment", "owner"])
 def test_missing_daily_limit_uses_policy_limit_and_missing_monthly_limit_fails_closed(factory, monkeypatch, scope):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -679,6 +703,9 @@ def test_missing_daily_limit_uses_policy_limit_and_missing_monthly_limit_fails_c
 
 
 def test_direct_policy_checks_do_not_inherit_caller_decimal_precision(factory, monkeypatch):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -706,6 +733,9 @@ def test_direct_policy_checks_do_not_inherit_caller_decimal_precision(factory, m
 
 @pytest.mark.parametrize("mode", ["simulated", "live"])
 def test_execution_epoch_requires_value_equality_in_both_modes(factory, monkeypatch, mode):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode=mode))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode=mode, funded=True)

@@ -159,7 +159,7 @@ def native_rig(tmp_path, monkeypatch):
         monkeypatch.setattr(pauses, "utcnow", clock)
     config_path = tmp_path / "native-funded.json"
     config_path.write_text(json.dumps(synthetic_configuration()))
-    settings = replace(Settings(), paid_access_enabled=True, provider_config_file=config_path, artifact_directory=tmp_path / "artifacts", durability_control_directory=tmp_path / "control")
+    settings = replace(Settings(), paid_access_enabled=True, execution_mode="live", provider_config_file=config_path, artifact_directory=tmp_path / "artifacts", durability_control_directory=tmp_path / "control")
     import round_robin.orchestration.configuration as configuration
     monkeypatch.setattr(configuration, "settings", settings)
     app = create_app(f"sqlite:///{tmp_path / 'ordering.sqlite'}", settings=settings, initialize=True)

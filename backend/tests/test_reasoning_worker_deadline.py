@@ -37,7 +37,7 @@ def test_reasoning_length_final_reply_completes_within_the_original_meeting_budg
     path = tmp_path / "operator.json"
     path.write_text(json.dumps(operator))
     path.chmod(0o600)
-    settings = replace(Settings(), paid_access_enabled=True, provider_config_file=path)
+    settings = replace(Settings(), paid_access_enabled=True, execution_mode="live", provider_config_file=path)
     monkeypatch.setattr(configuration, "settings", settings)
 
     frozen = run_configuration(settings, "live")

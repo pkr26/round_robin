@@ -120,7 +120,7 @@ def test_native_api_authorized_worker_retains_original_probe_identity_without_co
     # Declare enough synthetic context in the operator file before preflight.
     for capability in operator['capabilities'].values():capability['context_window_tokens']=128000
     path=tmp_path/'operator.json';path.write_text(json.dumps(operator))
-    settings=replace(Settings(),provider_config_file=path,paid_access_enabled=True,artifact_directory=tmp_path/'artifacts')
+    settings=replace(Settings(),provider_config_file=path,paid_access_enabled=True, execution_mode="live",artifact_directory=tmp_path/'artifacts')
     # Supply the same real operator settings to API and dispatch verification.
     # The verifier itself is left intact and executes on every authorization.
     monkeypatch.setattr(dispatch_configuration,'settings',settings)

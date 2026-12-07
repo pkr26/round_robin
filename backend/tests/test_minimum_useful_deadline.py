@@ -136,7 +136,7 @@ def deadline_workflow(tmp_path, monkeypatch):
         path.write_text(json.dumps(operator))
         path.chmod(0o600)
         settings = replace(Settings(), database_url=str(engine.url), provider_config_file=path,
-                           paid_access_enabled=True, real_model_v0=False,
+                           paid_access_enabled=True, execution_mode="live", real_model_v0=False,
                            artifact_directory=artifacts, durability_control_directory=durability)
         monkeypatch.setattr(configuration, "settings", settings)
         frozen = run_configuration(settings, "live")
@@ -592,7 +592,7 @@ def test_new_preflight_refuses_infeasible_active_or_request_time_without_start(t
     path = tmp_path / "operator.json"
     path.write_text(json.dumps(operator))
     path.chmod(0o600)
-    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, real_model_v0=False,
+    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, execution_mode="live", real_model_v0=False,
                        artifact_directory=tmp_path / "artifacts", durability_control_directory=tmp_path / "durability")
     monkeypatch.setattr(configuration, "settings", settings)
     # Structural parsing remains available for previously authorized receipts.
@@ -664,7 +664,7 @@ def test_mixed_model_preflight_checks_initial_and_recovery_stage_targets_before_
     path = tmp_path / "mixed-model-operator.json"
     path.write_text(json.dumps(operator))
     path.chmod(0o600)
-    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, real_model_v0=False,
+    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, execution_mode="live", real_model_v0=False,
                        artifact_directory=tmp_path / "artifacts", durability_control_directory=tmp_path / "durability")
     monkeypatch.setattr(configuration, "settings", settings)
     frozen = run_configuration(settings, "live")

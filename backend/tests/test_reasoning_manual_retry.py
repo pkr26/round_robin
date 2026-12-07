@@ -42,7 +42,7 @@ def test_manual_synthesis_retry_protects_full_execution_window(
     provider_file = tmp_path / "operator.json"
     provider_file.write_text(json.dumps(operator))
     provider_file.chmod(0o600)
-    settings = replace(Settings(), provider_config_file=provider_file, paid_access_enabled=True,
+    settings = replace(Settings(), provider_config_file=provider_file, paid_access_enabled=True, execution_mode="live",
                        artifact_directory=tmp_path / "artifacts", durability_control_directory=tmp_path / "durability")
     monkeypatch.setattr(configuration, "settings", settings)
     app = create_app(f"sqlite:///{tmp_path / 'retry.db'}", settings=settings, initialize=True)

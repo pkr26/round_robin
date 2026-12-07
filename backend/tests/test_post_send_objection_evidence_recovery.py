@@ -38,6 +38,9 @@ from backend.tests.test_orchestration import seed
 def test_corrupt_evidence_referenced_by_committed_objection_after_send_preserves_receipt(
     factory, monkeypatch, tmp_path, known, raw
 ):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr(
         "round_robin.orchestration.configuration.verify_frozen_configuration",
         lambda _: None,

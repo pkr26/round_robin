@@ -19,6 +19,9 @@ from round_robin.research.service import execute_research, query_plan, reconcile
 def research_run(tmp_path, monkeypatch):
     # These tests inject fake transports and a synthetic ledger, not a funded
     # operator file. Actual configuration validation has its own contract tests.
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr('round_robin.orchestration.configuration.verify_frozen_configuration', lambda run: None)
     engine = create_engine(f"sqlite:///{tmp_path / 'research.sqlite'}")
     Base.metadata.create_all(engine)

@@ -236,7 +236,7 @@ def test_live_dispatch_rechecks_operator_file_expiry_hash_and_funding(tmp_path):
     from round_robin.orchestration.configuration import verify_frozen_configuration
     path = tmp_path / "operator.json"
     path.write_text(json.dumps(synthetic_configuration()))
-    configured = replace(Settings(), provider_config_file=path, paid_access_enabled=True)
+    configured = replace(Settings(), provider_config_file=path, paid_access_enabled=True, execution_mode="live")
     frozen = run_configuration(configured, "live")
     run = Run(id="run_config_test", configuration=frozen, deployment_epoch=configured.deployment_epoch)
     verify_frozen_configuration(run, operator_settings=configured)
@@ -288,6 +288,9 @@ def test_outbox_survives_publish_failure_and_duplicate_delivery(factory):
 
 def test_aggregate_unknown_carry_and_finish_pool_conversion(factory, monkeypatch):
     # Isolate ledger policy; live configuration file validation has its own tests.
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda run: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)

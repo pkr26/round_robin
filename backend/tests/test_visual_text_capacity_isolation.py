@@ -25,6 +25,9 @@ from round_robin.providers import images
 
 
 def fund_images(app, monkeypatch, tmp_path):
+    from dataclasses import replace as _runtime_mode_replace
+    from round_robin.orchestration import configuration as _runtime_mode_configuration
+    monkeypatch.setattr(_runtime_mode_configuration, "settings", _runtime_mode_replace(_runtime_mode_configuration.settings, execution_mode="live"))
     configuration = synthetic_image_configuration()
     configuration.pop("supported_sizes")
     path = tmp_path / "image-configuration.json"

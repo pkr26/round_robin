@@ -137,7 +137,7 @@ def _funded_preflight(tmp_path, path, mode):
         app.state.engine.dispose()
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="app-config-security-7")
+@pytest.mark.audit_case("app-config-security-7")
 def test_app_config_security_7(tmp_path):
     path = _configuration(tmp_path)
     live = _funded_preflight(tmp_path, path, "live")

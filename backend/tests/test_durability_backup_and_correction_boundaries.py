@@ -44,7 +44,7 @@ def funded(tmp_path, monkeypatch):
     settings = replace(
         Settings(),
         provider_config_file=cfg,
-        paid_access_enabled=True,
+        paid_access_enabled=True, execution_mode="live",
         artifact_directory=tmp_path / 'paid-artifacts',
         durability_control_directory=tmp_path / 'paid-control'
     )

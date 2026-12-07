@@ -96,7 +96,7 @@ def advisory_runtime(tmp_path, monkeypatch):
     def configuration(enabled=True):
         monkeypatch.setenv("ROUND_ROBIN_REAL_MODEL_V0", "1" if enabled else "0")
         operator_settings = Settings(
-            provider_config_file=path, paid_access_enabled=True,
+            provider_config_file=path, paid_access_enabled=True, execution_mode="live",
             artifact_directory=tmp_path / "artifacts",
             durability_control_directory=tmp_path / "durability",
         )

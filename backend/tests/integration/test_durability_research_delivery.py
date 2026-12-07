@@ -25,6 +25,9 @@ def test_postgresql_research_deferral_preserves_locked_publisher_intent(postgres
     factory = postgres_app.state.session_factory
     artifacts = postgres_app.state.settings.artifact_directory
     control = durability.control_path(artifacts)
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda run: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True, research={

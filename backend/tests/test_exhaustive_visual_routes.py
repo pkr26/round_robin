@@ -89,7 +89,7 @@ def test_create_replay_funding_and_owner_quota(visual_app,monkeypatch):
 @pytest.fixture
 def funded(visual_app,image_configuration):
     app,client,meeting,design=visual_app
-    app.state.settings=replace(app.state.settings,paid_access_enabled=True)
+    app.state.settings=replace(app.state.settings,paid_access_enabled=True, execution_mode="live")
     with app.state.session_factory.begin() as session:
         row=session.get(DesignSession,design['id']);row.configuration=image_configuration;row.maximum_usd='2';state=VisualState(**row.state);state.maximum_usd='2';row.state=asdict(state)
     return app,client,meeting,client.get(f"/api/design-sessions/{design['id']}").json()
