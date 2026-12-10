@@ -24,10 +24,19 @@ def test_monthly_settlements_require_same_year_and_month():
     ('0.9', '0.1', None), ('0.1', '0.9', None), ('0.1', '0.2', '0.9'),
 ])
 def test_uncertain_exposure_is_highest_known_amount_once(reserved, settled, booking):
+    old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    current = datetime(2026, 2, 1, tzinfo=timezone.utc)
     row = operation('unknown', reserved=reserved, settled=settled, booking=booking,
-                    at=datetime(2020, 1, 1, tzinfo=timezone.utc))
-    for period in (None, 'daily', 'monthly'):
-        assert operations_exposure([row], now=datetime(2026, 2, 1, tzinfo=timezone.utc), period=period) == Decimal('0.9')
+                    at=old)
+    current_row = operation('unknown', reserved=reserved, settled=settled, booking=booking,
+                            at=current)
+    assert operations_exposure([row], now=current) == Decimal('0.9')
+    for period in ('daily', 'monthly'):
+        assert operations_exposure([row], now=old, period=period) == Decimal('0.9')
+        assert operations_exposure([row], now=current, period=period) == 0
+        assert operations_exposure([current_row], now=current, period=period) == Decimal('0.9')
+        assert operations_exposure([row, current_row], now=current, period=period) == Decimal('0.9')
+    assert operations_exposure([row, current_row], now=current) == Decimal('1.8')
 
 
 def test_unsettled_missing_amount_and_invalid_metadata():

@@ -140,7 +140,8 @@ def test_circular_claim_support_fails_both_provider_and_identity_boundaries(clai
 
 def test_claim_support_requires_a_source_path_and_keeps_valid_alias_chains():
     request = replace(packet(), evidence=[{"id": "evidence_owned", "text": "A source passage.", "verification_status": "user_supplied"}])
-    content = {**output(), "claims": [claim(refs=["evidence_owned"]), claim("new_claim_2", ["new_claim_1"]), claim("new_claim_3"), claim("new_claim_4", kind="preference")]}
+    # Isolate the four-claim support graph within the contribution envelope.
+    content = {**output(), "constraints": [], "claims": [claim(refs=["evidence_owned"]), claim("new_claim_2", ["new_claim_1"]), claim("new_claim_3"), claim("new_claim_4", kind="preference")]}
     checked = validate_output(ProviderOutput.model_validate(content), request)
     assert [item.evidence_status for item in checked.claims] == ["supported", "supported", "not_checked", "supported"]
     prior = {"id": "claim_prior", "reference_ids": ["evidence_owned"]}
@@ -226,7 +227,7 @@ def test_live_workers_publish_expired_costs_as_unknown_and_unrooted_claims_as_un
         capability["context_window_tokens"] = 128000
     provider_path = tmp_path / "providers.json"
     provider_path.write_text(json.dumps(config))
-    settings = replace(Settings(), provider_config_file=provider_path, paid_access_enabled=True, artifact_directory=tmp_path / "private")
+    settings = replace(Settings(), provider_config_file=provider_path, paid_access_enabled=True, execution_mode="live", artifact_directory=tmp_path / "private")
     monkeypatch.setattr("round_robin.orchestration.configuration.settings", settings)
     from zoneinfo import ZoneInfo
     comparison_date = utcnow().astimezone(ZoneInfo(complete_brief().timezone)).date()

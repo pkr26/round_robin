@@ -9,9 +9,11 @@ from pathlib import Path
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from round_robin.database.models import BudgetOperation, Command, Meeting, utcnow
+from round_robin.storage_failures import durable_storage_write, preserve_storage_failure, sync_storage_directory
+from round_robin.database.models import BudgetOperation, Meeting, utcnow
 from round_robin.database.services import lock_policies, new_id
 from round_robin.database.visual_models import DesignOperation, DesignReview, DesignSession, DesignVersion
+from round_robin.operations.retention import update_command_result
 from .assets import MAX_DIMENSION, Raster, UnsafeRaster, reject_linked_path as _reject_linked_path, store_raster, verified_bytes
 from .iterations import VisualLimit, VisualState
 from .reviews import PixelReceipt, coverage, validate_critique
@@ -87,64 +89,78 @@ def owned_asset_bytes(version: DesignVersion, design: DesignSession, artifact_di
 
 
 def save_native_sources(session: Session, design: DesignSession, version: DesignVersion, rendered, directory: Path) -> None:
-    source = json.dumps(rendered.source, sort_keys=True, separators=(",", ":")).encode()
-    check_storage_capacity(session, design, len(source) + len(rendered.svg))
-    root = directory / design.owner_id / design.id
-    reject_linked_path(root)
-    paths = {}
-    for label, content, digest, suffix in (("svg_path", rendered.svg, rendered.svg_hash, ".svg"), ("source_path", source, rendered.source_hash, ".json")):
-        if len(content) > 1024 * 1024 or hashlib.sha256(content).hexdigest() != digest:
-            raise VisualLimit("Native source exceeds its byte/hash contract")
-        path = root / f"{digest}{suffix}"
-        reject_linked_path(path)
-        if path.exists():
-            checked_private_bytes(path, digest, 1024 * 1024)
-        else:
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, "wb") as target:
-                target.write(content)
-                target.flush()
-                os.fsync(target.fileno())
-        paths[label] = str(path)
-    version.provenance = {**version.provenance, **paths, "native_bytes": len(source) + len(rendered.svg),
-                          "source_hash": rendered.source_hash, "svg_hash": rendered.svg_hash,
-                          "renderer_version": rendered.renderer_version,
-                          "source_validation": "bounded nodes, labels, viewport and resolvable relationships",
-                          "functional_scope": "structured diagram only; no executable interface or engineering certification"}
-    descriptor = os.open(root, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    with preserve_storage_failure() as remember:
+        source = json.dumps(rendered.source, sort_keys=True, separators=(",", ":")).encode()
+        check_storage_capacity(session, design, len(source) + len(rendered.svg))
+        root = directory / design.owner_id / design.id
+        reject_linked_path(root)
+        paths = {}
+        for label, content, digest, suffix in (("svg_path", rendered.svg, rendered.svg_hash, ".svg"), ("source_path", source, rendered.source_hash, ".json")):
+            if len(content) > 1024 * 1024 or hashlib.sha256(content).hexdigest() != digest:
+                raise VisualLimit("Native source exceeds its byte/hash contract")
+            path = root / f"{digest}{suffix}"
+            reject_linked_path(path)
+            if path.exists():
+                checked_private_bytes(path, digest, 1024 * 1024)
+            else:
+                with remember(), durable_storage_write():
+                    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    try:
+                        with remember(), durable_storage_write():
+                            target = os.fdopen(descriptor, "wb")
+                    except BaseException:
+                        with remember(), durable_storage_write():
+                            os.close(descriptor)
+                        raise
+                    with target:
+                        with remember(), durable_storage_write():
+                            target.write(content)
+                            target.flush()
+                            os.fsync(target.fileno())
+            paths[label] = str(path)
+        version.provenance = {**version.provenance, **paths, "native_bytes": len(source) + len(rendered.svg),
+                              "source_hash": rendered.source_hash, "svg_hash": rendered.svg_hash,
+                              "renderer_version": rendered.renderer_version,
+                              "source_validation": "bounded nodes, labels, viewport and resolvable relationships",
+                              "functional_scope": "structured diagram only; no executable interface or engineering certification"}
+        with remember():
+            sync_storage_directory(root)
 
 
 def save_interface_source(session: Session, design: DesignSession, version: DesignVersion, rendered, directory: Path) -> None:
-    content = rendered.source.encode("utf-8")
-    if len(content) > 128 * 1024 or hashlib.sha256(content).hexdigest() != rendered.source_hash:
-        raise VisualLimit("Native interface source exceeded its hash/byte boundary")
-    check_storage_capacity(session, design, len(content))
-    root = directory / design.owner_id / design.id
-    reject_linked_path(root)
-    path = root / f"{rendered.source_hash}.html"
-    reject_linked_path(path)
-    if path.exists():
-        checked_private_bytes(path, rendered.source_hash, 128 * 1024)
-    else:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-    descriptor = os.open(root, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-    version.provenance = {**version.provenance, "source_path": str(path), "source_hash": rendered.source_hash,
-                          "native_bytes": len(content), "renderer_version": rendered.renderer_version,
-                          "configuration_hash": rendered.configuration_hash, "checks": rendered.checks,
-                          "render_snapshot": rendered.snapshot.model_dump(mode="json"),
-                          "functional_scope": "only the declared browser actions/assertions; appearance does not establish full correctness"}
+    with preserve_storage_failure() as remember:
+        content = rendered.source.encode("utf-8")
+        if len(content) > 128 * 1024 or hashlib.sha256(content).hexdigest() != rendered.source_hash:
+            raise VisualLimit("Native interface source exceeded its hash/byte boundary")
+        check_storage_capacity(session, design, len(content))
+        root = directory / design.owner_id / design.id
+        reject_linked_path(root)
+        path = root / f"{rendered.source_hash}.html"
+        reject_linked_path(path)
+        if path.exists():
+            checked_private_bytes(path, rendered.source_hash, 128 * 1024)
+        else:
+            with remember(), durable_storage_write():
+                descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    with remember(), durable_storage_write():
+                        handle = os.fdopen(descriptor, "wb")
+                except BaseException:
+                    with remember(), durable_storage_write():
+                        os.close(descriptor)
+                    raise
+                with handle:
+                    with remember(), durable_storage_write():
+                        handle.write(content)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+        with remember():
+            sync_storage_directory(root)
+        version.provenance = {**version.provenance, "source_path": str(path), "source_hash": rendered.source_hash,
+                              "native_bytes": len(content), "renderer_version": rendered.renderer_version,
+                              "configuration_hash": rendered.configuration_hash, "checks": rendered.checks,
+                              "render_snapshot": rendered.snapshot.model_dump(mode="json"),
+                              "functional_scope": "only the declared browser actions/assertions; appearance does not establish full correctness"}
 
 
 def saved_version_reviews(session: Session, version_id: str) -> tuple[list, list]:
@@ -382,7 +398,8 @@ def remove_unreferenced_assets(session: Session, design: DesignSession, artifact
             if path.is_symlink() or not path.is_file():
                 raise VisualLimit("Unexpected temporary visual storage entry")
             if path.resolve() not in retained:
-                path.unlink()
+                with durable_storage_write():
+                    path.unlink()
 
 
 def reap_asset_reservations(session: Session, artifact_directory: Path, *, now=None) -> int:
@@ -413,9 +430,9 @@ def reap_asset_reservations(session: Session, artifact_directory: Path, *, now=N
             identity = str(UUID(operation.id.rsplit("_", 1)[1]))
         except ValueError:
             identity = None
-        command = session.get(Command, (design.owner_id, identity)) if identity else None
-        if command and not command.gone:
-            command.result = {**design_view(session, design), "upload_status": "expired", "render_status": "expired"}
+        if identity:
+            update_command_result(session, design.owner_id, identity,
+                {**design_view(session, design), "upload_status": "expired", "render_status": "expired"})
         reaped += 1
     return reaped
 
@@ -545,7 +562,7 @@ def _unavailable_version_view(session: Session, version: DesignVersion) -> dict:
 def version_view(session: Session, version: DesignVersion) -> dict:
     try:
         return _verified_version_view(session, version)
-    except (VisualLimit, ValueError, TypeError, KeyError, AttributeError):
+    except (VisualLimit, UnsafeRaster, ValueError, TypeError, KeyError, AttributeError):
         return _unavailable_version_view(session, version)
 
 
@@ -601,14 +618,16 @@ def purge_designs(session: Session, meeting_id: str, artifact_directory: Path) -
                     raise VisualLimit("Refuse to purge a visual path outside its owned private storage")
                 paths_to_delete.append(path)
         for path in paths_to_delete:
-            path.unlink(missing_ok=True)
+            with durable_storage_write():
+                path.unlink(missing_ok=True)
         # Failed DB publication can leave an orphan after a durable asset hold.
         # Purge only this immutable owner/session namespace, including orphans.
         if namespace.exists():
             for child in namespace.iterdir():
                 if child.is_symlink() or not child.is_file():
                     raise VisualLimit("Unexpected visual storage entry requires operator recovery")
-                child.unlink(missing_ok=True)
+                with durable_storage_write():
+                    child.unlink(missing_ok=True)
         session.execute(delete(DesignReview).where(DesignReview.session_id == design.id))
         session.execute(delete(DesignVersion).where(DesignVersion.session_id == design.id))
         state = state_for(design)
@@ -620,7 +639,18 @@ def purge_designs(session: Session, meeting_id: str, artifact_directory: Path) -
         design.frozen_brief, design.preflight, design.selected_version_id = {}, None, None
         release_unused_visual_finish(session, design, "meeting_deleted")
         for operation in session.scalars(select(DesignOperation).where(DesignOperation.session_id == design.id)):
-            operation.payload = {key: value for key, value in operation.payload.items() if key in {"operation_id", "provider_job_id", "request_hash", "status", "bound_usd", "actual_usd", "fence", "epoch", "unknown_outcome"}}
+            payload = operation.payload if isinstance(operation.payload, dict) else {}
+            if isinstance(payload.get("status"), str) and payload["status"] in {"authorized", "unknown"}:
+                from .capacity import tombstone_capacity_expiry
+                try:
+                    expiry = tombstone_capacity_expiry(session, operation, design)
+                except VisualLimit:
+                    # Erasure must not invent authority from damaged accounting.
+                    # Image dispatch will keep the unprovable tombstone closed.
+                    pass
+                else:
+                    payload = {**payload, "capacity_expires_at": expiry.isoformat()}
+            operation.payload = {key: value for key, value in payload.items() if key in {"operation_id", "provider_job_id", "request_hash", "status", "bound_usd", "actual_usd", "fence", "epoch", "unknown_outcome", "capacity_expires_at"}}
 
 
 def quarantine_restored_designs(session: Session, deployment_epoch: int) -> None:

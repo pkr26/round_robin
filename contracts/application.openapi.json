@@ -6123,6 +6123,59 @@
         ],
         "title": "Finding"
       },
+      "FinishCostQuote": {
+        "properties": {
+          "currency": {
+            "type": "string",
+            "const": "USD",
+            "title": "Currency",
+            "default": "USD"
+          },
+          "maximum_usd": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$",
+            "title": "Maximum Usd"
+          },
+          "protected_finish_usd": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$",
+            "title": "Protected Finish Usd"
+          },
+          "expected_usd": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Usd"
+          },
+          "feasible": {
+            "type": "boolean",
+            "title": "Feasible"
+          },
+          "basis": {
+            "type": "string",
+            "const": "conservative_bounds",
+            "title": "Basis",
+            "default": "conservative_bounds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "currency",
+          "maximum_usd",
+          "protected_finish_usd",
+          "expected_usd",
+          "feasible",
+          "basis"
+        ],
+        "title": "FinishCostQuote"
+      },
       "FinishPolicy": {
         "properties": {
           "reserved_requests": {
@@ -8039,6 +8092,16 @@
           "finish_policy": {
             "$ref": "#/components/schemas/FinishPolicy"
           },
+          "cost_estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FinishCostQuote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "configuration": {
             "additionalProperties": true,
             "type": "object",
@@ -8615,6 +8678,32 @@
         ],
         "title": "RemainingLimits"
       },
+      "RetryReserve": {
+        "properties": {
+          "amount_usd": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$",
+            "title": "Amount Usd"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "release_available": {
+            "type": "boolean",
+            "title": "Release Available"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "amount_usd",
+          "expires_at",
+          "release_available"
+        ],
+        "title": "RetryReserve"
+      },
       "RetryStage": {
         "properties": {
           "command_id": {
@@ -9000,6 +9089,16 @@
             "maxLength": 500,
             "minLength": 1,
             "title": "Notes"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuntimeProviderProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -9609,6 +9708,103 @@
           "caveat"
         ],
         "title": "RuntimeOptionComparison"
+      },
+      "RuntimeProviderProvenance": {
+        "properties": {
+          "requested_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Model"
+          },
+          "reported_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Model"
+          },
+          "reasoning_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Tokens"
+          },
+          "provider_request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Request Id"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[A-Za-z0-9._:/-]{1,256}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Response Id"
+          },
+          "provider_request_id_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "x-request-id",
+                  "request-id",
+                  "response.id",
+                  "response.responseId"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Request Id Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "requested_model",
+          "reported_model",
+          "reasoning_tokens",
+          "provider_request_id",
+          "provider_response_id",
+          "provider_request_id_source"
+        ],
+        "title": "RuntimeProviderProvenance"
       },
       "RuntimeRecommendation": {
         "properties": {
@@ -10451,6 +10647,16 @@
             "type": "array",
             "maxItems": 2,
             "title": "Retryable Stages"
+          },
+          "retry_reserve": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetryReserve"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "change_summary": {
             "items": {

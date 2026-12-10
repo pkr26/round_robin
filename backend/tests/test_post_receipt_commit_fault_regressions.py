@@ -88,6 +88,9 @@ def test_unavailable_fallback_outer_ack_loss_preserves_receipt_and_fence(
     from round_robin.providers.base import ProviderFailure
     from sqlalchemy import text
 
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr(
         "round_robin.orchestration.configuration.verify_frozen_configuration",
         lambda _: None,
@@ -269,14 +272,18 @@ def test_generic_programming_error_is_not_converted_to_saved_state_fence(
         raise ValueError("synthetic programming error")
 
     monkeypatch.setattr(tasks, "advance_run", defect)
-    with pytest.raises(ValueError, match="synthetic programming error"):
-        execute_step(
-            sid, session_factory=factory, adapter_registry={"openai": provider}
-        )
+    outcome = execute_step(
+        sid, session_factory=factory, adapter_registry={"openai": provider}
+    )
+    assert outcome["status"] == "persisted"
     assert provider.calls == 1
     with factory() as session:
         attempt = session.scalar(select(Attempt).where(Attempt.step_id == sid))
         ledger = session.get(BudgetOperation, attempt.id)
         run = session.get(Run, rid)
-        assert attempt.completed_at is None and ledger.status == "reserved"
+        assert attempt.completed_at is not None and ledger.status == "settled"
+        assert attempt.response_json and session.get(Step, sid).result_json
+        assert run.status == "failed" and run.stop_reason == "report_publication_blocked"
         assert not run.configuration.get("saved_state_unavailable")
+    execute_step(sid, session_factory=factory, adapter_registry={"openai": provider})
+    assert provider.calls == 1

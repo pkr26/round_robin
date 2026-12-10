@@ -39,6 +39,7 @@ def test_billable_failure_preserves_valid_usage_and_request_identity(provider, f
             raw["output"][0]["content"] = [{"type": "refusal", "refusal": "Unavailable"}]
         elif failure == "truncated":
             raw["status"] = "incomplete"
+            raw["incomplete_details"] = {"reason": "max_output_tokens"}
         else:
             raw["output"] = []
     elif provider == "anthropic":
@@ -156,6 +157,9 @@ def test_fractional_token_prices_preserve_exact_ledger_cost_and_report_precision
     from round_robin.configuration import Settings
     from round_robin.database.models import ReportVersion
     from round_robin.database.services import lock_policies
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -175,7 +179,8 @@ def test_fractional_token_prices_preserve_exact_ledger_cost_and_report_precision
     for provider in ("openai", "anthropic", "google"):
         def send(request, provider=provider):
             content = output()
-            content.update(reference_ids=[], audit_passed=True)
+            # The token-accounting fixture supplies no evidence or assessments.
+            content.update(reference_ids=[], constraints=[], audit_passed=True)
             raw = response_for(provider, content)
             raw["usageMetadata" if provider == "google" else "usage"] = {"promptTokenCount": 1, "totalTokenCount": 2} if provider == "google" else {"input_tokens": 1, "output_tokens": 1}
             return httpx.Response(200, json=raw)

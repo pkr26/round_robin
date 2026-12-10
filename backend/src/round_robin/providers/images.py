@@ -23,14 +23,15 @@ from pydantic import AwareDatetime, Field, ValidationError, model_validator
 from round_robin.database.models import utcnow
 from round_robin.database.services import canonical_hash
 from round_robin.schemas.common import Contract, Money, ShortText
-from round_robin.visual.assets import MAX_CANONICAL_BYTES, validate_canonical_raster
+from round_robin.visual.assets import MAX_CANONICAL_BYTES, UnsafeRaster, validate_canonical_raster
 from round_robin.visual.schemas import Critique, Finding, ImageCapabilities, RegressionCheck
 from .base import ProviderFailure
 from .structured import wire_schema
 from .transport import DeadlineHTTPTransport, preserve_primary_http_error
+from round_robin.errors import RoundRobinError
 
 
-class ImageFundingLocked(RuntimeError):
+class ImageFundingLocked(RoundRobinError, RuntimeError):
     pass
 
 
@@ -280,7 +281,7 @@ class HTTPImageProvider:
             if (raster.width, raster.height) != (brief["width"], brief["height"]):
                 raise ValueError
             return {"status": "completed", "image_bytes": raster.canonical_bytes, "provider_request_id": request_id, "actual_usd": None, "usage": raw.get("usage", {}), "job_id": None}
-        except (ValueError, KeyError, TypeError):
+        except (UnsafeRaster, ValueError, KeyError, TypeError):
             raise ProviderFailure("invalid_image_result", provider_request_id=request_id) from None
 
     def review(self, packet, authorization):

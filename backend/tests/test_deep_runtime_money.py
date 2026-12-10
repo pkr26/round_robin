@@ -28,6 +28,9 @@ def test_aggregate_exposure_preserves_supported_fractional_token_costs_at_large_
 
 @pytest.mark.parametrize("precision", [6, 28, 128])
 def test_new_fractional_authorization_cannot_round_back_under_an_exact_currency_cap(factory, monkeypatch, precision):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -53,6 +56,9 @@ def test_new_fractional_authorization_cannot_round_back_under_an_exact_currency_
 
 
 def test_finish_hold_conversion_preserves_every_fraction_under_a_hostile_decimal_context(factory, monkeypatch):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)

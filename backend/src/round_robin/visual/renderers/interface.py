@@ -20,16 +20,17 @@ from pydantic import Field, model_validator
 
 from round_robin.schemas.common import Contract, Hash, ShortText
 from ..assets import Raster, validate_raster
+from round_robin.errors import RoundRobinError
 
 RENDERER_VERSION = "native-interface-browser-v1"
 MAX_STDOUT = 12 * 1024 * 1024
 
 
-class IsolatedRendererRequired(RuntimeError):
+class IsolatedRendererRequired(RoundRobinError, RuntimeError):
     pass
 
 
-class NativeRendererError(RuntimeError):
+class NativeRendererError(RoundRobinError, RuntimeError):
     pass
 
 
@@ -159,6 +160,8 @@ class RenderedInterface:
 
 
 def _bounded_process(arguments: list[str], content: bytes, *, timeout: float, stdout_limit: int, stderr_limit=8192):
+    if arguments and os.path.basename(arguments[0]).lower() in {"docker", "docker.exe"}:
+        raise IsolatedRendererRequired("Native interface renderer is quarantined; Docker execution is disabled")
     try:
         process = subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as error:

@@ -39,6 +39,9 @@ def _canonical_public_origin(value: str) -> str:
 @dataclass(frozen=True)
 class Settings:
     database_url: str = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_DATABASE_URL", "postgresql+psycopg://round_robin:round_robin_local@127.0.0.1:55432/round_robin"))
+    broker_url: str = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_BROKER_URL", "redis://127.0.0.1:6379/0"), repr=False)
+    task_queue: str = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_TASK_QUEUE", "round_robin"))
+    worker_ready_destination: str | None = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_WORKER_READY_DESTINATION") or None)
     development: bool = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_ENV", "development") == "development")
     execution_mode: str = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_EXECUTION_MODE", "simulated"))
     paid_access_enabled: bool = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_PAID_ACCESS", "0") == "1")
@@ -60,6 +63,7 @@ class Settings:
     max_queued_per_owner: int = 3
     max_meetings_per_owner: int = 100
     schema_version: str = "1"
+    real_model_v0: bool = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_REAL_MODEL_V0", "0") == "1")
 
     def __post_init__(self) -> None:
         # Browser Origin serialization lowercases hosts, omits default HTTPS

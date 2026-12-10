@@ -37,6 +37,9 @@ def test_saved_step_decode_rollback_keeps_authenticated_receipt(
             "durability_control_directory": tmp_path / "control",
         }
     )
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr(
         "round_robin.orchestration.configuration.verify_frozen_configuration",
         lambda _: None,
@@ -126,6 +129,9 @@ def test_saved_step_decode_rollback_keeps_authenticated_receipt(
         assert attempt.completed_at and attempt.usage_certainty == usage
         assert attempt.response_json == {
             "content_discarded": True,
+            "requested_model": "simulated-openai-v1", "reported_model": None,
+            "reasoning_tokens": None, "provider_request_id": None,
+            "provider_response_id": None, "provider_request_id_source": None,
             "error_code": "saved_state_integrity_failed",
             "provider_error_code": "refusal",
         }

@@ -54,7 +54,7 @@ def test_expired_retry_funds_do_not_block_a_fresh_accepted_run(postgres_app, tmp
     config["aggregate_funding"].update(owner_daily_usd="0.60", owner_monthly_usd="0.60")
     path = tmp_path / "providers.json"
     path.write_text(json.dumps(config))
-    settings = replace(postgres_app.state.settings, provider_config_file=path, paid_access_enabled=True)
+    settings = replace(postgres_app.state.settings, provider_config_file=path, paid_access_enabled=True, execution_mode="live")
     postgres_app.state.settings = settings
     monkeypatch.setattr("round_robin.orchestration.configuration.settings", settings)
     factory = postgres_app.state.session_factory
@@ -104,7 +104,13 @@ def test_expired_retry_funds_do_not_block_a_fresh_accepted_run(postgres_app, tmp
         reconcile_once(session_factory=factory)
         with factory() as session:
             assert session.get(BudgetOperation, f"finish_{run_id}").status == "released"
-            assert operations_exposure(list(session.scalars(select(BudgetOperation))), now=now[0], period="daily") == Decimal("0.02")
+            operations = list(session.scalars(select(BudgetOperation)))
+            uncertain = [operation for operation in operations if operation.status == "unknown"]
+            assert len(uncertain) == 1 and uncertain[0].settled_usd is None
+            assert operations_exposure(uncertain) == Decimal("0.02")
+            for period in ("daily", "monthly"):
+                assert operations_exposure(uncertain, now=uncertain[0].authorized_at, period=period) == Decimal("0.02")
+            assert operations_exposure(operations, now=now[0], period="daily") == 0
             assert session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id)).content == original_report
         config["expires_at"] = (now[0] + timedelta(hours=1)).isoformat()
         path.write_text(json.dumps(config))
@@ -117,4 +123,7 @@ def test_expired_retry_funds_do_not_block_a_fresh_accepted_run(postgres_app, tmp
             advance_run(session, lock_work_run(session, fresh.json()["id"]))
         with factory() as session:
             assert session.get(Run, fresh.json()["id"]).status == "running"
-            assert operations_exposure(list(session.scalars(select(BudgetOperation))), now=now[0], period="daily") == Decimal("0.42")
+            operations = list(session.scalars(select(BudgetOperation)))
+            assert operations_exposure(operations, now=now[0], period="daily") == Decimal("0.40")
+            uncertain = [operation for operation in operations if operation.status == "unknown"]
+            assert len(uncertain) == 1 and operations_exposure(uncertain) == Decimal("0.02")

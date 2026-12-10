@@ -12,10 +12,11 @@ from round_robin.database.models import (
     Attempt,
     BudgetOperation,
     EvidenceRecord,
-    ReportVersion,
     Run,
     Step,
+    utcnow,
 )
+from round_robin.database.record_integrity import seal_report
 from round_robin.database.services import lock_policies
 from round_robin.dispatcher.service import reconcile_once
 from round_robin.orchestration.admission import lock_work_run
@@ -47,6 +48,9 @@ def test_post_send_corrupt_step_keeps_receipt_cancel_and_other_work(
             "durability_control_directory": tmp_path / "control",
         }
     )
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr(
         "round_robin.orchestration.configuration.verify_frozen_configuration",
         lambda _: None,
@@ -109,16 +113,12 @@ def test_post_send_corrupt_step_keeps_receipt_cancel_and_other_work(
             usage=usage,
             evidence=[],
         )
-        session.add(
-            ReportVersion(
-                id=previous_id,
-                run_id=run_id,
-                version=1,
-                event_cutoff=previous["event_cutoff"],
-                content=previous,
-            )
+        seal_report(
+            session, run, previous, published_at=utcnow(), event_type="report.published",
+            payload={"execution_status": "failed", "readiness": None,
+                     "active_seconds": run.active_seconds, "qualifying_content": False,
+                     "mandatory_work_complete": False, "simulated": False},
         )
-        run.report_version = 1
     healthy_id = seed(factory, suffix="healthy")
     app = create_app(
         str(factory.kw["bind"].url),
@@ -235,6 +235,9 @@ def test_post_send_corrupt_step_keeps_receipt_cancel_and_other_work(
         )
         with factory() as session:
             assert session.get(BudgetOperation, f"finish_{run_id}").status == "held"
+            liability_before = session.execute(select(
+                BudgetOperation.status, BudgetOperation.reserved_usd, BudgetOperation.settled_usd
+            ).where(BudgetOperation.id == attempt.id)).one()
         repeat_stop = client.post(
             f"/api/runs/{run_id}/cancel",
             json={
@@ -244,7 +247,13 @@ def test_post_send_corrupt_step_keeps_receipt_cancel_and_other_work(
         )
         assert repeat_stop.status_code == 200, repeat_stop.text
         with factory() as session:
-            assert session.get(BudgetOperation, f"finish_{run_id}").status == "held"
+            # Explicit release is now available even when saved output is
+            # unreadable; the immediate emergency grace above still holds.
+            hold = session.get(BudgetOperation, f"finish_{run_id}")
+            assert (hold.status, Decimal(hold.reserved_usd)) == ("released", Decimal(0))
+            assert session.execute(select(
+                BudgetOperation.status, BudgetOperation.reserved_usd, BudgetOperation.settled_usd
+            ).where(BudgetOperation.id == attempt.id)).one() == liability_before
         execute_step(
             step_id, session_factory=factory, adapter_registry={provider_name: provider}
         )

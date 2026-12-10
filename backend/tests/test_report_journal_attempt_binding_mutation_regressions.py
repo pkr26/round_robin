@@ -5,6 +5,7 @@ import pytest
 from round_robin.database.models import Attempt, Event, ReportVersion, Step
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 from backend.tests.test_report_journal_selection_mutation_regressions import (
     _read_current_report,
@@ -19,6 +20,7 @@ def test_report_rejects_mismatched_committed_attempt(factory, tmp_path, tamper):
     assert before.status_code == 200, before.text
     with factory.begin() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+        mark_report_pre_cutover(session, report)
         committed = session.scalars(select(Event).where(
             Event.run_id == run_id,
             Event.event_type == "content.committed",

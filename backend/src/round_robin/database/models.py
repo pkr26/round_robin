@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -69,6 +69,7 @@ class Command(Base):
 
 class Run(Base):
     __tablename__ = "runs"
+    __table_args__ = (Index("ix_runs_status_first_terminal_at", "status", "first_terminal_at", "id"),)
     id: Mapped[str] = mapped_column(String(96), primary_key=True)
     meeting_id: Mapped[str] = mapped_column(ForeignKey("meetings.id"), index=True)
     owner_id: Mapped[str] = mapped_column(String(96), index=True)
@@ -84,11 +85,15 @@ class Run(Base):
     configuration: Mapped[dict] = mapped_column(JSON)
     initial_admission_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     first_admitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    first_terminal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     active_seconds: Mapped[float] = mapped_column(default=0)
     active_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     input_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resumption_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     event_sequence: Mapped[int] = mapped_column(Integer, default=0)
+    integrity_start_sequence: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    integrity_legacy_report_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    integrity_start_mac: Mapped[str | None] = mapped_column(String(64), nullable=True)
     report_version: Mapped[int] = mapped_column(Integer, default=0)
     stop_reason: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -112,6 +117,8 @@ class Step(Base):
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     generation: Mapped[int] = mapped_column(Integer, default=0)
     result_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    result_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    result_mac: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -182,6 +189,8 @@ class ReportVersion(Base):
     version: Mapped[int] = mapped_column(Integer)
     event_cutoff: Mapped[int] = mapped_column(Integer)
     content: Mapped[dict] = mapped_column(JSON)
+    content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    content_mac: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -248,6 +257,7 @@ class PolicyBucket(Base):
 
 class BudgetOperation(Base):
     __tablename__ = "budget_operations"
+    __table_args__ = (Index("ix_budget_operations_kind_status_run_id", "kind", "status", "run_id"),)
     id: Mapped[str] = mapped_column(String(96), primary_key=True)
     run_id: Mapped[str | None] = mapped_column(String(96), nullable=True, index=True)
     owner_id: Mapped[str] = mapped_column(String(96), index=True)

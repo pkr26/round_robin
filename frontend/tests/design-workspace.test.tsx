@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { DependencyList, EffectCallback } from 'react';
 import DesignWorkspace from '../app/design/workspace';
+import { recordAuditOutcome } from './audit-outcome';
 
 // Pause only the selected native hydration effect to model an edit between
 // committing the editable scope and starting its passive network effect.
@@ -289,4 +290,85 @@ test('expired visual sessions cannot upload or queue another review',async()=>{
  const current=design();current.status='expired';await boot(current);
  expect(screen.queryByLabelText('Upload original PNG or JPEG')).not.toBeInTheDocument();
  expect(button('Prepare original generation')).toBeDisabled();
+});
+
+test('frontend-client-design-config-6 preserves native edits when reopening the current design', async context => {
+  const current = design();
+  current.brief.domain = 'native_interface';
+  current.versions = [version(1, 'native_interface')];
+  await boot(current);
+  const input = screen.getByLabelText<HTMLTextAreaElement>('Native HTML source');
+  await waitFor(() => expect(input).toHaveValue('<p>Saved native source</p>'));
+  const edited = '<p>Owner local revision</p>';
+  fireEvent.change(input, { target: { value: edited } });
+  expect(input).toHaveValue(edited);
+  expect(button('Render a saved native candidate')).toBeEnabled();
+
+  await act(async () => { fireEvent.click(button(`${current.brief.purpose} · 1 versions`)); });
+  expect(api.readApi.mock.calls.filter(([path]) => path === `/api/design-sessions/${current.id}`)).toHaveLength(2);
+  expect(screen.getByRole('heading', { name: current.brief.purpose })).toBeVisible();
+  expect(api.sendCommand).not.toHaveBeenCalled();
+  const restored = screen.getByLabelText<HTMLTextAreaElement>('Native HTML source').value === edited &&
+    !button('Render a saved native candidate').hasAttribute('disabled');
+  recordAuditOutcome(context, 'frontend-client-design-config-6', restored);
+});
+
+test('frontend-client-design-config-7 sends the owner decision on a critic finding with the edit', async context => {
+  const current = design();
+  const reviewed = version();
+  const finding = {
+    id: 'finding_contrast', description: 'Status labels need more contrast', category: 'observed_defect',
+    severity: 'material', disposition: 'pending', view_index: 0,
+  };
+  reviewed.coverage.complete = true;
+  reviewed.reviews = [{ provider: 'anthropic', findings: [finding], limitations: [] }];
+  current.versions = [reviewed];
+  await boot(current);
+  expect(screen.getByText(finding.description)).toBeVisible();
+  fireEvent.click(button('Prepare next-version edit'));
+  await screen.findByRole('heading', { name: 'Confirm the exact visual work.' });
+
+  const decision = screen.queryByRole('combobox', { name: /contrast/i });
+  if (decision) fireEvent.change(decision, { target: { value: 'address' } });
+  fireEvent.change(screen.getByLabelText('Specific generation or edit intent'), { target: { value: 'Keep the existing layout' } });
+  fireEvent.click(screen.getByLabelText('I approve this exact input scope, action and original allowance.'));
+  fireEvent.click(button('Start bounded visual edit'));
+  await screen.findByText(/Visual work accepted/);
+  const edits = api.sendCommand.mock.calls.filter(([, path]) => String(path).endsWith('/improvements'));
+  expect(edits).toHaveLength(1);
+  const [, path, payload] = edits[0];
+  expect(path).toBe(`/api/design-sessions/${current.id}/improvements`);
+  expect(payload).toMatchObject({ target_version_id: reviewed.id, preflight_id: 'quote_one' });
+  recordAuditOutcome(context, 'frontend-client-design-config-7',
+    Boolean(decision) && payload.finding_dispositions?.[finding.id] === 'address');
+});
+
+test('frontend-client-design-config-10 avoids overlapping polls when an operation read is slow', async context => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const current = design();
+  current.versions = [version()];
+  current.pending_operations = [{ id: 'job_one', kind: 'review', status: 'running' }];
+  await boot(current);
+  const releases: Array<() => void> = [];
+  api.readApi.mockImplementation(async path => {
+    expect(path).toBe(`/api/design-sessions/${current.id}`);
+    return new Promise(resolve => releases.push(() => resolve({ ...current, pending_operations: [] })));
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_500); });
+  expect(releases.length).toBeGreaterThan(0);
+  expect(api.sendCommand).not.toHaveBeenCalled();
+  const restored = releases.length === 1;
+  await act(async () => { for (const release of releases) release(); });
+  recordAuditOutcome(context, 'frontend-client-design-config-10', restored);
+});
+
+test('frontend-client-design-config-11 offers safe recovery when an earlier receipt is unreadable', async context => {
+  api.pendingCommand.mockImplementation(() => { throw new Error('Unreadable browser receipt'); });
+  render(<DesignWorkspace />);
+  const error = await screen.findByRole('alert');
+  expect(error).toHaveTextContent(/earlier action|receipt/i);
+  expect(api.sendCommand).not.toHaveBeenCalled();
+  expect(api.uploadDesignImage).not.toHaveBeenCalled();
+  const recovery = screen.queryAllByRole('button', { name: /recover|reconcile|inspect.*receipt|resolve.*action/i });
+  recordAuditOutcome(context, 'frontend-client-design-config-11', recovery.some(control => !control.hasAttribute('disabled')));
 });

@@ -7,6 +7,7 @@ from round_robin.database.models import Event, EvidenceRecord, ReportVersion, Ru
 from round_robin.fixtures import sample_brief
 from sqlalchemy import text
 
+from backend.tests.saved_report_fixtures import mark_existing_records_pre_cutover
 from backend.tests.test_artifacts_api import artifacts as artifacts  # noqa: PLC0414
 
 
@@ -92,6 +93,7 @@ def test_unreferenced_bad_content_only_affects_legacy_implicit_scope(
             body = deepcopy(row.content)
             del body["evidence_ids"]
             row.content = body
+            mark_existing_records_pre_cutover(session, session.get(Run, run_id))
         session.execute(
             text(
                 "INSERT INTO evidence (id,run_id,meeting_id,owner_id,content,sha256,created_at) VALUES (:id,:run,:meeting,:owner,:raw,:sha,:created)"
@@ -140,6 +142,7 @@ def test_legacy_scope_bound_and_sorted_identity_order(artifacts, total):
                 )
             )
             ids.append(identity)
+        mark_existing_records_pre_cutover(session, session.get(Run, run_id))
     response = client.get(f"/api/runs/{run_id}/report")
     assert response.status_code == (200 if total == 24 else 503), response.text
     if total == 24:

@@ -29,7 +29,7 @@ from round_robin.worker.image_tasks import execute_image_operation
 @pytest.fixture
 def funded_visual_routes(image_configuration, visual_app, monkeypatch):
     app, client, meeting, _ = visual_app
-    app.state.settings = replace(app.state.settings, paid_access_enabled=True)
+    app.state.settings = replace(app.state.settings, paid_access_enabled=True, execution_mode="live")
     with app.state.session_factory.begin() as session:
         deployment, owner = lock_policies(session, "owner_local")
         for bucket in (deployment, owner):

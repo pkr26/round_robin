@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import FrameBoundary from "./frame-boundary";
 
 export const metadata: Metadata = {
   title: "Round Robin — A clearer next move",
@@ -12,7 +13,7 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body><FrameBoundary>{children}</FrameBoundary></body>
     </html>
   );
 }

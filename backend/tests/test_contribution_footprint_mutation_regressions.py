@@ -30,7 +30,9 @@ def example(kind):
 def test_provider_preserves_full_contribution_at_boundary_and_rejects_overflow(kind, over):
     fields, stage, length = example(kind)
     summary = ("é" if kind == "multibyte" else "x") * length + ("x" if over else "")
-    content = {**output(), **fields, "summary": summary}
+    # This fixture isolates the two-record footprint boundary; assessment
+    # coverage is exercised by the default provider fixture separately.
+    content = {**output(), **fields, "summary": summary, "constraints": []}
     normalized = ProviderOutput.model_validate(content).model_dump(mode="json")
     assert len(json.dumps(normalized, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()) == 2240 + int(over)
     request = packet(stage)

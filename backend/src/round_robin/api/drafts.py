@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from round_robin.database.models import Attempt, BriefRevision, Command, DeletionRecord, Draft, Event, EvidenceRecord, ExportRecord, Meeting, Outcome, Outbox, PreflightRecord, ReportVersion, Run, Step, Upload, utcnow
 from round_robin.database.services import append_event, enqueue, lock_policies, locked_run, new_id
+from round_robin.storage_failures import preserve_storage_failure
 from round_robin.schemas.application import CreateMeeting, DeleteMeeting, FollowUp, RecordOutcome, SaveDraft
 from round_robin.schemas.views import DeletionView, DraftView, MeetingList, MeetingView, OutcomeList, OutcomeRecord, RunPage
 from .auth import get_db, require_owner
@@ -178,51 +179,54 @@ def read_outcomes(meeting_id: str, owner=Depends(require_owner), session: Sessio
 
 @router.delete("/api/meetings/{meeting_id}", response_model=DeletionView)
 def delete_meeting(meeting_id: str, body: DeleteMeeting, request: Request, owner=Depends(require_owner), session: Session = Depends(get_db)):
-    with session.begin():
-        prior = command_begin(session, request, owner, body.command_id, "delete_meeting", {"meeting_id": meeting_id, **body.model_dump(mode="json")})
-        if prior:
-            return prior.result
-        lock_policies(session, owner)
-        meeting = owned_meeting(session, meeting_id, owner, lock=True)
-        from round_robin.operations.deletion_scope import deletion_scope_consistent
-        if not deletion_scope_consistent(session, meeting_id, owner):
-            fail("deletion_scope_invalid", "Deletion requires recovery of inconsistent saved ownership", 409)
-        # The root operations module supplies the independently durable deletion manifest.
-        manifest = getattr(request.app.state, "record_deletion_manifest", None)
-        if not callable(manifest):
-            fail("deletion_manifest_unavailable", "Independent deletion tracking must be available before deletion", 503)
-        manifest(meeting_id, owner, meeting.execution_fence + 1)
-        meeting.deleted_at, meeting.title = utcnow(), ""
-        meeting.execution_fence += 1
-        session.add(DeletionRecord(meeting_id=meeting_id, owner_id=owner, execution_fence=meeting.execution_fence))
-        runs = list(session.scalars(select(Run).where(Run.meeting_id == meeting_id).with_for_update()))
-        run_ids = [run.id for run in runs]
-        for run in runs:
-            from round_robin.orchestration.budget import release_unused_finish
-            release_unused_finish(session, run)
-            run.execution_fence += 1
-            run.version += 1
-            run.status, run.stop_reason = "cancelled", "meeting_deleted"
-            run.input_snapshot = {}
-            run.configuration = {"deleted": True, "mode": run.configuration.get("mode", "simulated")}
-        from round_robin.visual.service import purge_designs
-        purge_designs(session, meeting_id, request.app.state.settings.artifact_directory)
-        from round_robin.database.claim_models import ClaimVersion, ReuseRecord
-        for model in (ClaimVersion, ReuseRecord, Event, EvidenceRecord, ReportVersion, BriefRevision):
-            session.execute(delete(model).where(model.run_id.in_(run_ids)))
-        for model in (Draft, Outcome):
-            session.execute(delete(model).where(model.meeting_id == meeting_id))
-        for upload in session.scalars(select(Upload).where(Upload.meeting_id == meeting_id)):
-            upload.canonical_text, upload.filename, upload.status = None, "", "purged"
-        for item in session.scalars(select(Outbox).where(Outbox.run_id.in_(run_ids))):
-            item.status, item.payload = "cancelled", {}
-        for row in session.scalars(select(PreflightRecord).where(PreflightRecord.meeting_id == meeting_id)):
-            row.payload = {}
-        for step in session.scalars(select(Step).where(Step.run_id.in_(run_ids))):
-            step.result_json = None
-        for attempt in session.scalars(select(Attempt).where(Attempt.run_id.in_(run_ids))):
-            attempt.request_json, attempt.response_json, attempt.configuration = {}, None, {}
-        session.execute(update(Command).where(Command.owner_id == owner, Command.meeting_id == meeting_id).values(gone=True, result={}))
-        result = {"meeting_id": meeting_id, "access_revoked": True, "purge_status": "pending", "backup_erasure": "subject_to_configured_retention"}
-        command_commit(session, request, owner, body.command_id, "delete_meeting", result, resource_id=meeting_id, meeting_id=meeting_id)
-        return result
+    with preserve_storage_failure() as remember, session.begin():
+        with remember():
+            prior = command_begin(session, request, owner, body.command_id, "delete_meeting", {"meeting_id": meeting_id, **body.model_dump(mode="json")})
+            if prior:
+                return prior.result
+            lock_policies(session, owner)
+            meeting = owned_meeting(session, meeting_id, owner, lock=True)
+            from round_robin.operations.deletion_scope import deletion_scope_consistent
+            if not deletion_scope_consistent(session, meeting_id, owner):
+                fail("deletion_scope_invalid", "Deletion requires recovery of inconsistent saved ownership", 409)
+            # The root operations module supplies the independently durable deletion manifest.
+            manifest = getattr(request.app.state, "record_deletion_manifest", None)
+            if not callable(manifest):
+                fail("deletion_manifest_unavailable", "Independent deletion tracking must be available before deletion", 503)
+            manifest(meeting_id, owner, meeting.execution_fence + 1)
+            meeting.deleted_at, meeting.title = utcnow(), ""
+            meeting.execution_fence += 1
+            session.add(DeletionRecord(meeting_id=meeting_id, owner_id=owner, execution_fence=meeting.execution_fence))
+            runs = list(session.scalars(select(Run).where(Run.meeting_id == meeting_id).with_for_update()))
+            run_ids = [run.id for run in runs]
+            for run in runs:
+                from round_robin.orchestration.budget import release_unused_finish
+                from round_robin.orchestration.retry_reserve import mark_first_terminal
+                release_unused_finish(session, run)
+                run.execution_fence += 1
+                run.version += 1
+                mark_first_terminal(run, now=utcnow())
+                run.status, run.stop_reason = "cancelled", "meeting_deleted"
+                run.input_snapshot = {}
+                run.configuration = {"deleted": True, "mode": run.configuration.get("mode", "simulated")}
+            from round_robin.visual.service import purge_designs
+            purge_designs(session, meeting_id, request.app.state.settings.artifact_directory)
+            from round_robin.database.claim_models import ClaimVersion, ReuseRecord
+            for model in (ClaimVersion, ReuseRecord, Event, EvidenceRecord, ReportVersion, BriefRevision):
+                session.execute(delete(model).where(model.run_id.in_(run_ids)))
+            for model in (Draft, Outcome):
+                session.execute(delete(model).where(model.meeting_id == meeting_id))
+            for upload in session.scalars(select(Upload).where(Upload.meeting_id == meeting_id)):
+                upload.canonical_text, upload.filename, upload.status = None, "", "purged"
+            for item in session.scalars(select(Outbox).where(Outbox.run_id.in_(run_ids))):
+                item.status, item.payload = "cancelled", {}
+            for row in session.scalars(select(PreflightRecord).where(PreflightRecord.meeting_id == meeting_id)):
+                row.payload = {}
+            for step in session.scalars(select(Step).where(Step.run_id.in_(run_ids))):
+                step.result_json, step.result_sha256, step.result_mac = None, None, None
+            for attempt in session.scalars(select(Attempt).where(Attempt.run_id.in_(run_ids))):
+                attempt.request_json, attempt.response_json, attempt.configuration = {}, None, {}
+            session.execute(update(Command).where(Command.owner_id == owner, Command.meeting_id == meeting_id).values(gone=True, result={}))
+            result = {"meeting_id": meeting_id, "access_revoked": True, "purge_status": "pending", "backup_erasure": "subject_to_configured_retention"}
+            command_commit(session, request, owner, body.command_id, "delete_meeting", result, resource_id=meeting_id, meeting_id=meeting_id)
+            return result

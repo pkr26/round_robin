@@ -276,6 +276,9 @@ def test_validated_text_result_commits_once_despite_pool_close_error(factory, ca
 
     from backend.tests.test_orchestration import seed
 
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)

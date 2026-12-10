@@ -18,6 +18,9 @@ def test_real_funded_policy_preserves_surplus_across_correction_and_two_transfer
             policy.spending_locked, policy.limit_usd = False, '10'
             policy.metadata_json = {'daily_usd': '10', 'monthly_usd': '50'}
         run = lock_work_run(session, run_id)
+        from dataclasses import replace as _live_profile_replace
+        from round_robin.orchestration import configuration as _live_profile_configuration
+        monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
         run.configuration = {**run.configuration, 'mode': 'live', 'funded': True, 'finish_policy': {**run.configuration['finish_policy'], 'reserved_usd': '0.40'}}
         hold = session.get(BudgetOperation, f'finish_{run_id}')
         hold.reserved_usd = '0.07'

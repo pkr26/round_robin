@@ -2008,6 +2008,29 @@ export interface components {
              */
             disposition: "pending" | "addressed" | "persistent" | "regressed" | "declined";
         };
+        /** FinishCostQuote */
+        FinishCostQuote: {
+            /**
+             * Currency
+             * @default USD
+             * @constant
+             */
+            currency: "USD";
+            /** Maximum Usd */
+            maximum_usd: string;
+            /** Protected Finish Usd */
+            protected_finish_usd: string;
+            /** Expected Usd */
+            expected_usd: string | null;
+            /** Feasible */
+            feasible: boolean;
+            /**
+             * Basis
+             * @default conservative_bounds
+             * @constant
+             */
+            basis: "conservative_bounds";
+        };
         /** FinishPolicy */
         FinishPolicy: {
             /**
@@ -2663,6 +2686,7 @@ export interface components {
             mode: "simulated" | "live";
             limits: components["schemas"]["Limits"];
             finish_policy: components["schemas"]["FinishPolicy"];
+            cost_estimate?: components["schemas"]["FinishCostQuote"] | null;
             /** Configuration */
             configuration: {
                 [key: string]: unknown;
@@ -2854,6 +2878,18 @@ export interface components {
             /** Active Seconds */
             active_seconds: number;
         };
+        /** RetryReserve */
+        RetryReserve: {
+            /** Amount Usd */
+            amount_usd: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Release Available */
+            release_available: boolean;
+        };
         /** RetryStage */
         RetryStage: {
             /**
@@ -2978,6 +3014,7 @@ export interface components {
             status: "pending" | "claimed" | "authorized" | "succeeded" | "failed" | "skipped" | "simulated" | "missing" | "unavailable";
             /** Notes */
             notes: string;
+            provenance?: components["schemas"]["RuntimeProviderProvenance"] | null;
         };
         /** RuntimeDecisionReport */
         RuntimeDecisionReport: {
@@ -3123,6 +3160,21 @@ export interface components {
             calculation_id: string;
             /** Caveat */
             caveat: string;
+        };
+        /** RuntimeProviderProvenance */
+        RuntimeProviderProvenance: {
+            /** Requested Model */
+            requested_model: string | null;
+            /** Reported Model */
+            reported_model: string | null;
+            /** Reasoning Tokens */
+            reasoning_tokens: number | null;
+            /** Provider Request Id */
+            provider_request_id: string | null;
+            /** Provider Response Id */
+            provider_response_id: string | null;
+            /** Provider Request Id Source */
+            provider_request_id_source: ("x-request-id" | "request-id" | "response.id" | "response.responseId") | null;
         };
         /** RuntimeRecommendation */
         RuntimeRecommendation: {
@@ -3379,6 +3431,7 @@ export interface components {
             retry_eligible: boolean;
             /** Retryable Stages */
             retryable_stages: ("synthesis" | "audit")[];
+            retry_reserve?: components["schemas"]["RetryReserve"] | null;
             /** Change Summary */
             change_summary: string[];
         };

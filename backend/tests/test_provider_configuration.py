@@ -55,7 +55,7 @@ def test_funded_preflight_still_requires_policy_unlock_and_freezes_configuration
     path = tmp_path / "synthetic-provider-config.json"
     config = synthetic_configuration()
     path.write_text(json.dumps(config))
-    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, artifact_directory=tmp_path / "artifacts")
+    settings = replace(Settings(), execution_mode="live", provider_config_file=path, paid_access_enabled=True, artifact_directory=tmp_path / "artifacts")
     application = create_app(f"sqlite:///{tmp_path/'funding.db'}", settings=settings, initialize=True)
     with TestClient(application) as client:
         meeting = client.post("/api/meetings", json={"command_id": str(uuid4()), "brief": sample_brief().model_dump(mode="json")}).json()

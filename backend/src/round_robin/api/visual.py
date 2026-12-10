@@ -14,9 +14,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from uuid import UUID
 
-from round_robin.database.models import Command, utcnow
+from round_robin.storage_failures import preserve_storage_failure
+from round_robin.database.models import utcnow
 from round_robin.database.services import canonical_hash, lock_policies, new_id
 from round_robin.database.visual_models import DesignOperation, DesignReview, DesignSession, DesignVersion
+from round_robin.operations.retention import update_command_result
 from round_robin.visual.assets import MAX_UPLOAD_BYTES, UnsafeRaster, validate_raster, verified_bytes
 from round_robin.visual.iterations import VisualLimit, VisualState
 from round_robin.visual.renderers.diagram import Diagram, render_diagram
@@ -61,6 +63,9 @@ def visual_enabled():
     if os.environ.get("ROUND_ROBIN_VISUAL_ENABLED") != "1":
         fail("visual_disabled", "Visual workspace is disabled until its separate demand and access decision", 404)
 
+def require_native_interface():
+    fail("native_renderer_disabled", "Native interface rendering is currently unavailable", 404)
+
 
 def owned_design(session: Session, identity: str, owner: str, *, lock=False):
     if lock:
@@ -91,8 +96,8 @@ def visual_capabilities(request: Request, owner=Depends(require_owner)):
             "supported_sizes": configuration.get("supported_sizes", []),
             "owner_storage_bytes": 256 * 1024 * 1024, "deployment_storage_bytes": 1024 * 1024 * 1024,
             "native_diagram_enabled": enabled and os.environ.get("ROUND_ROBIN_NATIVE_DIAGRAM_ENABLED") == "1",
-            "native_interface_enabled": enabled and os.environ.get("ROUND_ROBIN_NATIVE_INTERFACE_ENABLED") == "1" and bool(os.environ.get("ROUND_ROBIN_NATIVE_RENDERER_IMAGE")),
-            "native_diagram_renderer": "structured_source_only", "executable_interface_renderer": "isolated_docker" if enabled and os.environ.get("ROUND_ROBIN_NATIVE_INTERFACE_ENABLED") == "1" and os.environ.get("ROUND_ROBIN_NATIVE_RENDERER_IMAGE") else "disabled",
+            "native_interface_enabled": False,
+            "native_diagram_renderer": "structured_source_only", "executable_interface_renderer": "disabled",
             "limitations": ["Demand and human quality evaluation remain pending."] + ([] if configuration else ["No live visual dispatch is configured."])}
 
 
@@ -192,7 +197,7 @@ async def upload_original(session_id: str, request: Request, x_command_id: UUID 
             if reservation and reservation.payload.get("status") == "reserved":
                 reservation.payload = {**reservation.payload, "status": "released"}
         raise
-    with session.begin():
+    with preserve_storage_failure() as remember, session.begin():
         # Establish a fresh authority snapshot after bytes/decode. An earlier
         # identity-map copy must not resurrect a concurrently deleted meeting.
         design = owned_design(session, session_id, owner, lock=True)
@@ -202,13 +207,14 @@ async def upload_original(session_id: str, request: Request, x_command_id: UUID 
             result = {**design_view(session, design), "upload_status": "failed"}
         else:
             try:
-                commit_version(session, design, raster, request.app.state.settings.artifact_directory / "visual", expected_fence=design.execution_fence, storage_reservation_id=reservation_id)
+                with remember():
+                    commit_version(session, design, raster, request.app.state.settings.artifact_directory / "visual", expected_fence=design.execution_fence, storage_reservation_id=reservation_id)
                 result = {**design_view(session, design), "upload_status": "ready"}
             except VisualLimit as error:
                 reservation.payload = {**reservation.payload, "status": "released"}
                 failure = str(error)
                 result = {**design_view(session, design), "upload_status": "failed"}
-        session.get(Command, (owner, str(x_command_id))).result = result
+        update_command_result(session, owner, x_command_id, result)
     if failure:
         fail("invalid_raster", failure, 422)
     return result
@@ -465,21 +471,21 @@ def native_diagram(session_id: str, body: NativeDiagramCommand, request: Request
         command_commit(session, request, owner, body.command_id, "render_native_diagram", {**design_view(session, design), "render_status": "pending"}, resource_id=design.id, meeting_id=design.meeting_id, status_code=201)
     try:
         rendered = render_diagram(body.diagram)
-    except (ValueError, OSError):
+    except (UnsafeRaster, ValueError, OSError):
         with session.begin():
             reservation = session.get(DesignOperation, reservation_id)
             reservation.payload = {**reservation.payload, "status": "released"}
             design = owned_design(session, session_id, owner)
-            session.get(Command, (owner, str(body.command_id))).result = {**design_view(session, design), "render_status": "failed"}
+            update_command_result(session, owner, body.command_id, {**design_view(session, design), "render_status": "failed"})
         fail("native_render_failed", "Native output could not be rendered; no candidate is ready", 422)
     failure = None
-    with session.begin():
+    with preserve_storage_failure() as remember, session.begin():
         design = owned_design(session, session_id, owner, lock=True)
         try:
             # Roll back publication as one unit if the revision changed or any
             # native source cannot be saved. The original receipt must still
             # resolve and release its unused byte hold after a conflict.
-            with session.begin_nested():
+            with session.begin_nested(), remember():
                 if design.revision != body.expected_revision:
                     raise VisualLimit("Design changed during rendering; no stale output may publish")
                 latest = session.scalar(select(DesignVersion).where(DesignVersion.session_id == design.id).order_by(DesignVersion.version.desc()).limit(1))
@@ -489,11 +495,12 @@ def native_diagram(session_id: str, body: NativeDiagramCommand, request: Request
                 save_native_sources(session, design, version, rendered, root)
         except VisualLimit as error:
             failure = str(error)
-            remove_unreferenced_assets(session, design, request.app.state.settings.artifact_directory)
+            with remember():
+                remove_unreferenced_assets(session, design, request.app.state.settings.artifact_directory)
             reservation = session.get(DesignOperation, reservation_id, populate_existing=True)
             reservation.payload = {**reservation.payload, "status": "released"}
         result = {**design_view(session, design), "render_status": "failed" if failure else "ready"}
-        session.get(Command, (owner, str(body.command_id))).result = result
+        update_command_result(session, owner, body.command_id, result)
     if failure:
         fail("native_scope_changed", failure)
     return result
@@ -513,7 +520,7 @@ def native_source(version_id: str, request: Request, owner=Depends(require_owner
         if path.stat().st_size > 1024 * 1024:
             raise ValueError()
         data = owned_asset_bytes(version, design, request.app.state.settings.artifact_directory, native_source=True)
-    except (OSError, ValueError):
+    except (VisualLimit, UnsafeRaster, OSError, ValueError):
         fail("native_source_unavailable", "Native source is unavailable or failed its hash check", 503)
     return Response(data, media_type="image/svg+xml", headers={"Content-Disposition": f'attachment; filename="diagram-v{version.version}.svg"', "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; font-src data:", "X-Content-Type-Options": "nosniff"})
 
@@ -539,7 +546,7 @@ def native_diagram_json(version_id: str, request: Request, owner=Depends(require
                 raise ValueError("source_shape")
         else:
             Diagram.model_validate_json(data)
-    except (ValueError, OSError):
+    except (VisualLimit, UnsafeRaster, ValueError, OSError):
         fail("native_source_unavailable", "Native source is unavailable or failed its hash/schema check", 503)
     return Response(data, media_type="application/json", headers={"Content-Disposition": f'attachment; filename="diagram-v{version.version}.json"', "Content-Security-Policy": "sandbox; default-src 'none'", "X-Content-Type-Options": "nosniff"})
 
@@ -547,6 +554,7 @@ def native_diagram_json(version_id: str, request: Request, owner=Depends(require
 @router.post("/api/design-sessions/{session_id}/native-interface", status_code=201, response_model=NativeRenderView)
 def native_interface(session_id: str, body: NativeInterfaceCommand, request: Request, owner=Depends(require_owner), session: Session = Depends(get_db)):
     visual_enabled()
+    require_native_interface()
     if os.environ.get("ROUND_ROBIN_NATIVE_INTERFACE_ENABLED") != "1" or not os.environ.get("ROUND_ROBIN_NATIVE_RENDERER_IMAGE"):
         fail("native_renderer_disabled", "Native interfaces require the explicitly configured isolated renderer", 404)
     reservation_id = f"visualrender_{body.command_id.hex}"
@@ -577,16 +585,16 @@ def native_interface(session_id: str, body: NativeInterfaceCommand, request: Req
             reservation = session.get(DesignOperation, reservation_id)
             reservation.payload = {**reservation.payload, "status": "released"}
             design = owned_design(session, session_id, owner)
-            session.get(Command, (owner, str(body.command_id))).result = {**design_view(session, design), "render_status": "failed"}
+            update_command_result(session, owner, body.command_id, {**design_view(session, design), "render_status": "failed"})
         fail("native_render_failed", "The isolated renderer is unavailable or the declared checks could not finish; no candidate is ready", 422)
     failure = None
-    with session.begin():
+    with preserve_storage_failure() as remember, session.begin():
         design = owned_design(session, session_id, owner, lock=True)
         try:
             # Roll back publication as one unit if the revision changed or any
             # native source cannot be saved. The original receipt must still
             # resolve and release its unused byte hold after a conflict.
-            with session.begin_nested():
+            with session.begin_nested(), remember():
                 if design.revision != body.expected_revision:
                     raise VisualLimit("Design changed during rendering; no stale output may publish")
                 latest = session.scalar(select(DesignVersion).where(DesignVersion.session_id == design.id).order_by(DesignVersion.version.desc()).limit(1))
@@ -597,11 +605,12 @@ def native_interface(session_id: str, body: NativeInterfaceCommand, request: Req
                 version.provenance = {**version.provenance, "interaction_plan": [action.model_dump(mode="json", exclude_none=True) for action in body.actions]}
         except VisualLimit as error:
             failure = str(error)
-            remove_unreferenced_assets(session, design, request.app.state.settings.artifact_directory)
+            with remember():
+                remove_unreferenced_assets(session, design, request.app.state.settings.artifact_directory)
             reservation = session.get(DesignOperation, reservation_id, populate_existing=True)
             reservation.payload = {**reservation.payload, "status": "released"}
         result = {**design_view(session, design), "render_status": "failed" if failure else "ready"}
-        session.get(Command, (owner, str(body.command_id))).result = result
+        update_command_result(session, owner, body.command_id, result)
     if failure:
         fail("native_scope_changed", failure)
     return result
@@ -620,6 +629,6 @@ def native_interface_source(version_id: str, request: Request, owner=Depends(req
         data = owned_asset_bytes(version, design, request.app.state.settings.artifact_directory, native_source="source")
         if len(data) > 128 * 1024:
             raise ValueError()
-    except (ValueError, OSError):
+    except (VisualLimit, UnsafeRaster, ValueError, OSError):
         fail("native_source_unavailable", "Native source is unavailable or failed its hash check", 503)
     return Response(data, media_type="text/plain", headers={"Content-Disposition": f'attachment; filename="interface-v{version.version}.html"', "Content-Security-Policy": "sandbox; default-src 'none'", "X-Content-Type-Options": "nosniff"})

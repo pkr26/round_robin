@@ -8,6 +8,7 @@ from round_robin.reports.read_adapters import UnreadableReport, read_runtime_rep
 from round_robin.schemas.contributions import DiscussionObjection, ObjectionResponse
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from backend.tests.test_orchestration import drain, seed
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 
@@ -76,11 +77,15 @@ def test_saved_report_rejects_forged_audit_attribution(factory, tamper):
                 response['disposition'] = 'resolved'
                 step.result_json = result
         elif tamper == 'legacy_no_attempt':
-            for step in session.scalars(select(Step).where(Step.run_id == run_id, Step.status == 'succeeded')):
+            for event in session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == 'content.committed')):
+                step = session.get(Step, event.payload['step_id'])
                 if step.result_json:
                     result = deepcopy(step.result_json)
                     result.pop('attempt_id', None)
                     step.result_json = result
+                    step.result_sha256 = step.result_mac = None
+                    event.payload = {key: value for key, value in event.payload.items() if key != 'result_sha256'}
+            mark_report_pre_cutover(session, row)
         else:
             session.add(Event(id='later_event', run_id=run_id, sequence=row.event_cutoff + 100, event_type='discussion.obligation_recorded', payload={'objection_id':'later', 'event':{'id':'later'}}))
         row.content = content

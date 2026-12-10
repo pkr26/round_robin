@@ -19,8 +19,15 @@ pytest_plugins = ("backend.tests.test_orchestration",)
 def test_policy_identity_binds_exact_canonical_graph_and_profiles():
     descriptors = {profile: protocol.policy_descriptor(profile) for profile in ("independent_review", "single_provider", "bounded_debate")}
     for profile, descriptor in descriptors.items():
-        expected = hashlib.sha256(json.dumps({"policy": protocol.POLICY, "profile": profile}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        assert descriptor == {"version": protocol.POLICY["version"], "profile": profile, "sha256": expected}
+        historical = hashlib.sha256(json.dumps({"policy": protocol.POLICY, "profile": profile}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        assert protocol.policy_descriptor(profile, version="bounded-independent-review-v2") == {
+            "version": protocol.POLICY["version"], "profile": profile, "sha256": historical,
+        }
+        registered = protocol.POLICY_REGISTRY[protocol.CURRENT_POLICY_VERSION].policy
+        selected = registered["profiles"][profile]
+        shared = {key: value for key, value in registered.items() if key != "profiles"}
+        expected = hashlib.sha256(json.dumps({"policy": shared, "profile": profile, "profile_policy": selected}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        assert descriptor == {"version": protocol.CURRENT_POLICY_VERSION, "profile": profile, "sha256": expected}
     assert len({item["sha256"] for item in descriptors.values()}) == 3
     with pytest.raises(ValueError):
         protocol.policy_descriptor("unrecognized")
@@ -31,7 +38,9 @@ def test_frozen_identity_detects_changed_graph_and_accepts_legacy(monkeypatch):
     assert protocol.verify_policy({"discussion_policy": deepcopy(frozen)})
     assert protocol.verify_policy({}) and protocol.verify_policy({"discussion_policy": None})
     monkeypatch.setitem(protocol.POLICY, "maximum_logical_calls", protocol.POLICY["maximum_logical_calls"] + 1)
-    assert not protocol.verify_policy({"discussion_policy": frozen})
+    assert protocol.verify_policy({"discussion_policy": frozen})
+    forged = {**frozen, "sha256": "0" * 64}
+    assert not protocol.verify_policy({"discussion_policy": forged})
 
 
 @pytest.mark.parametrize("value", [

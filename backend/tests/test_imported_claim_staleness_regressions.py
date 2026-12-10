@@ -33,7 +33,7 @@ def test_nontemporal_claim_is_downgraded_when_its_imported_evidence_is_stale(par
         assert session.get(ClaimVersion, selections[1]["id"]).content["evidence_status"] == "supported"
         assert claims[0]["reference_ids"] == [ids[selections[0]["id"]]]
         from round_robin.worker.tasks import build_request
-        step = SimpleNamespace(id="step_synthetic_proposal", stage="proposal", role_slot_id="proposal_synthetic", calls=0, error_code=None)
+        step = SimpleNamespace(id="step_synthetic_proposal", stage="proposal", provider="openai", role_slot_id="proposal_synthetic", calls=0, error_code=None)
         packet = build_request(session, session.get(Run, child_id), step)
         assert packet.claims[0]["evidence_status"] == "not_checked"
 

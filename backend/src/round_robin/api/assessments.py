@@ -6,10 +6,14 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from round_robin.database.models import EvidenceRecord, ReportVersion, Run, Step, utcnow
+from round_robin.database.command_receipts import ReceiptUnavailable, assessment_receipt
+from round_robin.database.models import Event, EvidenceRecord, Run, Step, utcnow
+from round_robin.database.record_integrity import seal_report
 from round_robin.database.services import append_event, new_id
+from round_robin.orchestration.budget import BudgetDenied
+from round_robin.orchestration.configuration import verify_saved_discussion
 from round_robin.orchestration.reporting import build_report
-from round_robin.reports.read_adapters import read_runtime_report, read_stored_evidence
+from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report, read_stored_evidence
 from round_robin.research.claims import ClaimRejected
 from round_robin.research.discussion import assessment_expiry, assessment_target, current_assessments, expired_quote_refs
 from round_robin.research.reuse import claim_packet
@@ -77,6 +81,26 @@ def attest_inputs(run_id: str, body: ScopedAssessmentCommand, request: Request, 
         if ledger_unavailable(session, run):
             fail("ledger_integrity_failed", "Saved accounting records could not be verified; no new assessment report can be created.", 503, "read")
         try:
+            previous_report = latest_report(session, run)
+            if previous_report is None and run.report_version:
+                raise UnreadableReport("Latest saved report is unavailable")
+            has_no_discussion_ledger = not {"discussion_issues", "discussion_policy_version"}.intersection(run.configuration)
+            publication = None
+            if previous_report and previous_report.content_sha256 is not None and has_no_discussion_ledger:
+                # Keep the exact event loaded while the report reader verifies its complete MAC.
+                publication = session.scalar(select(Event).where(Event.run_id == run.id,
+                    Event.sequence == previous_report.event_cutoff, Event.event_type == "report.reassessed"))
+            old = read_runtime_report(session, previous_report) if previous_report else None
+            permit_pre_journal = bool(old and old["issues"] and has_no_discussion_ledger and (
+                previous_report.content_sha256 is None
+                or publication is not None and publication.payload.get("pre_journal_discussion") is True
+            ))
+            pre_journal = verify_saved_discussion(session, run, published_report=old, permit_pre_journal=permit_pre_journal)
+        except UnreadableReport:
+            fail("saved_result_unavailable", "Saved report could not be verified; no new assessment report can be created.", 503, "read")
+        except BudgetDenied:
+            fail("saved_state_integrity_failed", "Saved contributions could not be verified; no new assessment report can be created.", 503, "read")
+        try:
             digest = assessment_target(run, body.target_type, body.option_id, body.requirement_id)
         except ClaimRejected as error:
             fail("assessment_scope_invalid", str(error))
@@ -114,21 +138,28 @@ def attest_inputs(run_id: str, body: ScopedAssessmentCommand, request: Request, 
         records.append(value)
         run.configuration = {**run.configuration, "evidence_assessments": records, "assessment_policy_version": "scoped_user_attestation_v1"}
         append_event(session, run, "evidence.attestation_recorded", {"assessment": value})
-        previous_report = latest_report(session, run)
-        if previous_report:
-            old = read_runtime_report(session, previous_report)
+        saved_report = None
+        if old is not None:
             steps = list(session.scalars(select(Step).where(Step.run_id == run.id).order_by(Step.created_at, Step.id)))
             parent = session.get(Run, run.parent_run_id) if run.parent_run_id else None
             parent_report = latest_report(session, parent) if parent and (parent.owner_id, parent.meeting_id) == (run.owner_id, run.meeting_id) else None
+            saved_parent = read_runtime_report(session, parent_report) if parent_report else None
             report_id, version = new_id("report"), run.report_version + 1
             report = build_report(run, steps, status=run.status, stop_reason=run.stop_reason or "scoped_attestation", report_id=report_id,
                 version=version, usage=old["usage"], evidence=list(evidence.values()), claims=claim_packet(session, run), published_at=recorded_at,
-                parent_report=parent_report.content if parent_report else None, parent_brief=parent.input_snapshot if parent_report else None)
-            session.add(ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=report, created_at=recorded_at))
-            run.report_version = version
-            append_event(session, run, "report.reassessed", {"report_id": report_id, "version": version, "assessment_id": value["id"], "inference_requests": 0})
+                parent_report=saved_parent, parent_brief=parent.input_snapshot if saved_parent else None, published_issues=old["issues"])
+            publication = {"assessment_id": value["id"], "inference_requests": 0}
+            if pre_journal:
+                publication["pre_journal_discussion"] = True
+            saved_report = seal_report(session, run, report, published_at=recorded_at, event_type="report.reassessed", payload=publication)
         run.version += 1
         result = assessment_view(session, run, now=recorded_at)
         result["report_version"] = run.report_version
-        command_commit(session, request, owner, body.command_id, "attest_inputs", result, resource_id=run.id, meeting_id=run.meeting_id, status_code=201)
+        # Autoflush may occur while validating references. Keep the large page
+        # out of both the stored receipt and intermediate database writes.
+        command = command_commit(session, request, owner, body.command_id, "attest_inputs", {}, resource_id=run.id, meeting_id=run.meeting_id, status_code=201)
+        try:
+            command.result = assessment_receipt(session, command, result, run=run, recorded_at=recorded_at, report=saved_report)
+        except ReceiptUnavailable:
+            fail("saved_result_unavailable", "The assessment history could not be safely saved; no attestation was committed.", 503, "read")
         return result

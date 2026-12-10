@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from round_robin.dispatcher import service
 from round_robin.operations import maintenance
-from round_robin.worker import image_tasks
+from round_robin.visual import recovery
 
 
 @pytest.fixture(autouse=True)
@@ -38,8 +38,7 @@ class BoundedEvent:
 
 def no_external_work(monkeypatch):
     monkeypatch.setattr(service, "dispatch_once", lambda: None)
-    monkeypatch.setattr(image_tasks, "reconcile_image_operations", lambda: None)
-    monkeypatch.setattr(image_tasks, "dispatch_pending_image_operations", lambda: None)
+    monkeypatch.setattr(recovery, "reconcile_visual_liabilities", lambda **_kwargs: None)
     monkeypatch.setattr(maintenance, "maintenance", lambda *args: None)
     monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: 100.0))
 

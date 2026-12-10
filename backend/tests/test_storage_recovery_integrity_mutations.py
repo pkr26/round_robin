@@ -11,7 +11,8 @@ from round_robin.database.models import ExportRecord
 from round_robin.database.services import lock_policies
 from round_robin.database.visual_models import DesignVersion
 from round_robin.operations import durability
-from round_robin.reports.storage import ArtifactStore
+from round_robin.reports.storage import ArtifactStore, StorageFailure
+from round_robin.visual.assets import UnsafeRaster
 
 from backend.tests.test_image_worker import seed_image
 
@@ -92,7 +93,8 @@ def test_storage_quarantine_stays_closed_for_any_corrupt_retained_asset(
     path = store.directory / export_key if damaged == "export" else paths[damaged]
     original = path.read_bytes()
     path.write_bytes(b"synthetic corrupted bytes")
-    with pytest.raises(ValueError):
+    expected_error = StorageFailure if damaged == "export" else UnsafeRaster
+    with pytest.raises(expected_error):
         durability.storage_check(image_factory, artifact_dir, clear=True, control_directory=control)
     assert marker.exists()
     with image_factory() as session:

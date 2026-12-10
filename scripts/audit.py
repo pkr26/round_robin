@@ -141,8 +141,8 @@ def run_audit(output: Path) -> int:
         manifest = output / "source-manifest.json"
         commands = [
             ["uv", "run", "python", "scripts/coverage_gate.py", "--manifest", str(manifest), "--capture"],
-            ["uv", "run", "coverage", "run", "scripts/verify.py", "--services", "--native", "--output", str(output / "checks.json")],
-            ["pnpm", "--filter", "@round-robin/web", "test"],
+            ["uv", "run", "coverage", "run", "scripts/verify.py", "--services", "--output", str(output / "checks.json")],
+            ["node", "scripts/verify_frontend.mjs"],
             ["node", "--experimental-vm-modules", "--test", "scripts/native_renderer_coverage.test.mjs"],
             ["node", "scripts/frontend_source_coverage.mjs", "--check"],
             ["uv", "run", "coverage", "combine", "--keep"],

@@ -105,6 +105,7 @@ def test_stale_or_expired_preflight_does_not_start(client, application):
 
 
 def test_live_mode_is_blocked_without_funding_regardless_of_keys(client):
+    client.app.state.settings = replace(client.app.state.settings, execution_mode="live")
     meeting = create(client)
     quote = client.post(f"/api/meetings/{meeting['id']}/preflight", json=command(expected_draft_revision=1, mode="live")).json()
     assert quote["blockers"]

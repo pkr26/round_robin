@@ -29,18 +29,20 @@ def factory(tmp_path):
     engine.dispose()
 
 
-def seed(factory, *, brief=None, suffix="one", config=None):
+def seed(factory, *, brief=None, suffix="one", config=None, meeting_id=None, owner_id="owner_test"):
     brief = brief or sample_brief()
     with factory() as session, session.begin():
-        if session.get(Owner, "owner_test") is None:
-            session.add(Owner(id="owner_test"))
+        if session.get(Owner, owner_id) is None:
+            session.add(Owner(id=owner_id))
             session.flush()
-        meeting_id, run_id, preflight_id = f"meeting_{suffix}", f"run_{suffix}", f"preflight_{suffix}"
-        session.add(Meeting(id=meeting_id, owner_id="owner_test", title=brief.title))
+        run_id, preflight_id = f"run_{suffix}", f"preflight_{suffix}"
+        if meeting_id is None:
+            meeting_id = f"meeting_{suffix}"
+            session.add(Meeting(id=meeting_id, owner_id=owner_id, title=brief.title))
+            session.flush()
+        session.add(PreflightRecord(id=preflight_id, meeting_id=meeting_id, owner_id=owner_id, draft_revision=brief.revision, draft_hash="a" * 64, configuration_hash="b" * 64, payload={}, expires_at=utcnow() + timedelta(minutes=10)))
         session.flush()
-        session.add(PreflightRecord(id=preflight_id, meeting_id=meeting_id, owner_id="owner_test", draft_revision=brief.revision, draft_hash="a" * 64, configuration_hash="b" * 64, payload={}, expires_at=utcnow() + timedelta(minutes=10)))
-        session.flush()
-        run = Run(id=run_id, meeting_id=meeting_id, owner_id="owner_test", preflight_id=preflight_id, input_snapshot=brief.model_dump(mode="json"), configuration=config or run_configuration(Settings(), "simulated"), initial_admission_expires_at=utcnow() + timedelta(minutes=30))
+        run = Run(id=run_id, meeting_id=meeting_id, owner_id=owner_id, preflight_id=preflight_id, input_snapshot=brief.model_dump(mode="json"), configuration=config or run_configuration(Settings(), "simulated"), initial_admission_expires_at=utcnow() + timedelta(minutes=30))
         session.add(run)
         session.flush()
         enqueue(session, run)
@@ -195,12 +197,12 @@ def test_followup_report_names_changed_inputs_parent_version_and_next_evidence(f
     parent_id = seed(factory)
     drain(factory)
     child_brief = sample_brief().model_copy(update={"horizon_months": 24, "budget": "2000"})
-    child_id = seed(factory, brief=child_brief, suffix="child")
+    with factory() as session:
+        parent_meeting_id = session.get(Run, parent_id).meeting_id
+    child_id = seed(factory, brief=child_brief, suffix="child", meeting_id=parent_meeting_id)
     with factory() as session, session.begin():
         child = session.get(Run, child_id)
-        parent = session.get(Run, parent_id)
         child.parent_run_id = parent_id
-        child.meeting_id = parent.meeting_id
     drain(factory)
     with factory() as session:
         parent = session.scalar(select(ReportVersion).where(ReportVersion.run_id == parent_id)).content
@@ -234,7 +236,7 @@ def test_live_dispatch_rechecks_operator_file_expiry_hash_and_funding(tmp_path):
     from round_robin.orchestration.configuration import verify_frozen_configuration
     path = tmp_path / "operator.json"
     path.write_text(json.dumps(synthetic_configuration()))
-    configured = replace(Settings(), provider_config_file=path, paid_access_enabled=True)
+    configured = replace(Settings(), provider_config_file=path, paid_access_enabled=True, execution_mode="live")
     frozen = run_configuration(configured, "live")
     run = Run(id="run_config_test", configuration=frozen, deployment_epoch=configured.deployment_epoch)
     verify_frozen_configuration(run, operator_settings=configured)
@@ -286,6 +288,9 @@ def test_outbox_survives_publish_failure_and_duplicate_delivery(factory):
 
 def test_aggregate_unknown_carry_and_finish_pool_conversion(factory, monkeypatch):
     # Isolate ledger policy; live configuration file validation has its own tests.
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda run: None)
     config = run_configuration(Settings(), "simulated")
     config.update(mode="live", funded=True)
@@ -303,10 +308,35 @@ def test_aggregate_unknown_carry_and_finish_pool_conversion(factory, monkeypatch
         step = session.scalar(select(Step).where(Step.run_id == run_id))
         authorize_operation(session, run, "cost_unknown", "model", "0.20", step=step)
         reconcile_operation(session, "cost_unknown", None, "unknown")
-        session.get(BudgetOperation, "cost_unknown").authorized_at = utcnow() - timedelta(days=40)
-        assert operations_exposure(list(session.scalars(select(BudgetOperation))), period="daily") == Decimal("0.60")
+        unknown = session.get(BudgetOperation, "cost_unknown")
+        older = utcnow() - timedelta(days=40)
+        unknown.authorized_at = older
+        operations = list(session.scalars(select(BudgetOperation)))
+        assert operations_exposure(operations) == Decimal("0.60")
+        assert operations_exposure(operations, period="daily") == Decimal("0.40")
+        assert operations_exposure(operations, period="monthly") == Decimal("0.40")
+        # Retain the original0.01 denial with genuinely exhausted current
+        # funding, rather than charging an earlier period again.
+        for policy in (deployment, owner):
+            policy.metadata_json = {**policy.metadata_json, "daily_usd": "0.40", "monthly_usd": "0.40"}
         with pytest.raises(BudgetDenied, match="budget_exhausted"):
             authorize_operation(session, run, "excess", "model", "0.01", step=step)
+        assert session.get(BudgetOperation, "excess") is None
+        assert step.calls == 1 and hold.reserved_usd == "0.40"
+        for policy in (deployment, owner):
+            policy.metadata_json = {**policy.metadata_json, "daily_usd": "0.60", "monthly_usd": "0.60"}
+        unknown.authorized_at = utcnow()
+        assert operations_exposure(operations, period="daily") == Decimal("0.60")
+        assert operations_exposure(operations, period="monthly") == Decimal("0.60")
+        with pytest.raises(BudgetDenied, match="budget_exhausted"):
+            authorize_operation(session, run, "excess", "model", "0.01", step=step)
+        assert session.get(BudgetOperation, "excess") is None and step.calls == 1
+        unknown.authorized_at = older
+        current = authorize_operation(session, run, "current_window", "model", "0.01", step=step)
+        assert current.status == "reserved" and step.calls == 2
+        assert unknown.status == "unknown" and unknown.settled_usd is None
+        assert operations_exposure(list(session.scalars(select(BudgetOperation)))) == Decimal("0.61")
+        assert operations_exposure(list(session.scalars(select(BudgetOperation))), period="daily") == Decimal("0.41")
 
 
 def test_new_stage_iteration_cannot_reset_same_logical_role_call_allowance(factory):

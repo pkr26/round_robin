@@ -41,7 +41,7 @@ def test_simulated_preflight_and_start_freeze_advertised_execution_contract(clie
 def test_live_preflight_freezes_mode_and_start_preserves_it_without_sending(client, application, tmp_path):
     path = tmp_path / 'operator.json'
     path.write_text(json.dumps(synthetic_configuration()))
-    application.state.settings = replace(application.state.settings, provider_config_file=path, paid_access_enabled=True)
+    application.state.settings = replace(application.state.settings, execution_mode="live", provider_config_file=path, paid_access_enabled=True)
     meeting = create(client)
     with application.state.session_factory.begin() as session:
         for policy in lock_policies(session, 'owner_local'):
@@ -66,7 +66,7 @@ def test_live_configuration_expiry_is_exclusive_at_exact_timestamp(client, appli
     config['expires_at'] = (now + offset).isoformat()
     path = tmp_path / 'operator.json'
     path.write_text(json.dumps(config))
-    application.state.settings = replace(application.state.settings, provider_config_file=path, paid_access_enabled=True)
+    application.state.settings = replace(application.state.settings, execution_mode="live", provider_config_file=path, paid_access_enabled=True)
     monkeypatch.setattr(preflight_module, 'utcnow', lambda: now)
     meeting = create(client)
     response = client.post(f'/api/meetings/{meeting["id"]}/preflight', json=command(expected_draft_revision=1, mode='live'))

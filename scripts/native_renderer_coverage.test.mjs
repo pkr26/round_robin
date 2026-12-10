@@ -14,6 +14,11 @@ const source=readFileSync(filename,'utf8');
 const instrumenter=createInstrumenter({esModules:true,compact:false});
 const code=instrumenter.instrumentSync(source,filename);
 const map=createCoverageMap({});map.addFileCoverage(instrumenter.lastFileCoverage());
+const runtimeFilename=path.join(root,'scripts/native-renderer-runtime.mjs');
+const runtimeSource=readFileSync(runtimeFilename,'utf8');
+const runtimeInstrumenter=createInstrumenter({esModules:true,compact:false});
+const runtimeCode=runtimeInstrumenter.instrumentSync(runtimeSource,runtimeFilename);
+map.addFileCoverage(runtimeInstrumenter.lastFileCoverage());
 const sha=value=>crypto.createHash('sha256').update(value).digest('hex');
 const defaultInput=()=>({schema_version:'1.0',source:'<p>controlled synthetic HTML only</p>',source_sha256:sha('<p>controlled synthetic HTML only</p>'),configuration_hash:'a'.repeat(64),viewport:{width:100,height:100},actions:[],timeout_ms:2000});
 class TimeoutError extends Error {}
@@ -39,7 +44,14 @@ async function run(options={}){
    let names,values;
    if(specifier==='node:crypto'){names=['default'];values=[crypto];}
    else if(specifier==='node:module'){names=['createRequire'];values=[()=>()=>({version:'fixture-playwright'})];}
-   else if(specifier==='playwright'){names=['chromium','errors'];values=[chromium,{TimeoutError}];}
+   else if(specifier==='./native-renderer-runtime.mjs'){
+     if(options.realRuntime){
+       const runtimeModule=new vm.SourceTextModule(runtimeCode,{context:scope,identifier:runtimeFilename});
+       await runtimeModule.link(()=>{throw new Error('Unexpected native runtime import');});
+       return runtimeModule;
+     }
+     names=['chromium','errors','NativeRendererQuarantined'];values=[chromium,{TimeoutError},class NativeRendererQuarantined extends Error {}];
+   }
    else throw new Error('Unexpected renderer import');
    return new vm.SyntheticModule(names,function(){for(let i=0;i<names.length;i++)this.setExport(names[i],values[i]);},{context:scope});
  });
@@ -48,6 +60,13 @@ async function run(options={}){
  assert.equal(output.length,1);assert.ok(!output[0].includes('PRIVATE'));
  return {body:JSON.parse(output[0]),code:processStub.exitCode,launches,closed,exited};
 }
+
+test('real native runtime refuses valid source before browser activation',async()=>{
+ const result=await run({realRuntime:true});
+ assert.equal(result.code,1);
+ assert.deepEqual(result.body,{schema_version:'1.0',error:'native_renderer_disabled'});
+ assert.equal(result.launches,0);assert.equal(result.closed,0);
+});
 
 test('successful renderer binds pixels, declared actions and all observed results',async()=>{
  const input=defaultInput();input.actions=[{action:'click',selector:'#button',assertion:{selector:'#result',text:'expected',visible:true}},{action:'fill',selector:'#field',value:'expected',assertion:{selector:'#field',value:'expected'}},{action:'press',selector:'#field',key:'Enter'},{action:'click',selector:'#other',assertion:{selector:'#result',text:'different'}}];
@@ -86,8 +105,12 @@ for(const [index,action] of invalidActions.entries())test(`invalid native action
 
 after(()=>{
  const directory=path.join(root,'.local/exhaustive-audit/native-source');mkdirSync(directory,{recursive:true});
- const metrics=map.fileCoverageFor(filename).toSummary().toJSON();
+ const metrics=map.getCoverageSummary().toJSON();
+ const files={
+   'scripts/native-renderer.mjs':{sha256:sha(source),...map.fileCoverageFor(filename).toSummary().toJSON()},
+   'scripts/native-renderer-runtime.mjs':{sha256:sha(runtimeSource),...map.fileCoverageFor(runtimeFilename).toSummary().toJSON()},
+ };
  writeFileSync(path.join(directory,'coverage-final.json'),JSON.stringify(map.toJSON(),null,2)+'\n');
- writeFileSync(path.join(directory,'summary.json'),JSON.stringify({kind:'istanbul_source',files:{'scripts/native-renderer.mjs':{sha256:sha(source),...metrics}},metrics},null,2)+'\n');
+ writeFileSync(path.join(directory,'summary.json'),JSON.stringify({kind:'istanbul_source',files,metrics},null,2)+'\n');
  console.log('Native source coverage:',JSON.stringify(metrics));
 });

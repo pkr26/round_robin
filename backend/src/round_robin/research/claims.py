@@ -3,9 +3,10 @@
 from copy import deepcopy
 import re
 import uuid
+from round_robin.errors import RoundRobinError
 
 
-class ClaimRejected(ValueError):
+class ClaimRejected(RoundRobinError):
     pass
 
 

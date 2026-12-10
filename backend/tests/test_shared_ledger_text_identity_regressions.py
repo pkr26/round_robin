@@ -18,6 +18,9 @@ from round_robin.worker.tasks import execute_step
 
 @pytest.mark.parametrize('damage', ['ledger_owner', 'ledger_run', 'ledger_kind', 'ledger_bound', 'attempt_provider', 'attempt_bound', 'attempt_epoch', 'attempt_generation', 'attempt_fence', 'attempt_lease', 'attempt_request', 'attempt_request_bool_as_int', 'attempt_configuration_int_as_float'])
 def test_misbound_ledger_is_not_settled_after_text_send(factory, monkeypatch, damage):
+    from dataclasses import replace as _live_profile_replace
+    from round_robin.orchestration import configuration as _live_profile_configuration
+    monkeypatch.setattr(_live_profile_configuration, "settings", _live_profile_replace(_live_profile_configuration.settings, execution_mode="live"))
     monkeypatch.setattr('round_robin.orchestration.configuration.verify_frozen_configuration', lambda _: None)
     config = run_configuration(Settings(), 'simulated')
     config.update(mode='live', funded=True)

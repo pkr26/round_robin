@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from backend.tests.test_orchestration import drain, factory, seed
 from backend.tests.test_discussion_integrity import prepare_resolved_issue
 from round_robin.database.models import Attempt, ReportVersion, Step
@@ -37,6 +38,7 @@ def test_withdrawal_requires_committed_withdrawal(factory):
     drain(factory, {p: Provider(p) for p in ('openai', 'anthropic', 'google')})
     with factory.begin() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+        mark_report_pre_cutover(session, report)
         assert read_runtime_report(session, report)['issues'] == report.content['issues']
         issue = next(issue for issue in report.content['issues'] if issue['status'] == 'withdrawn')
         final = issue['events'][-1]

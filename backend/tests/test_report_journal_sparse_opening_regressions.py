@@ -10,6 +10,7 @@ from round_robin.schemas.contributions import DiscussionObjection
 from round_robin.schemas.runtime import RuntimeDecisionReport
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_report_pre_cutover
 from backend.tests.test_orchestration import drain, seed
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 from backend.tests.test_report_journal_selection_mutation_regressions import _read_current_report
@@ -35,6 +36,7 @@ def test_sparse_saved_issue_defaults_match_opening(factory, tmp_path, field):
         del issue[field]
         RuntimeDecisionReport.model_validate(sparse)
         row.content = sparse
+        mark_report_pre_cutover(session, row)
     with factory() as session:
         row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
         assert read_runtime_report(session, row)['issues'][0][field] == ([] if field == 'reference_ids' else None)

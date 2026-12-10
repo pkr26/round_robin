@@ -6,6 +6,7 @@ from round_robin.api.auth import require_owner
 from round_robin.app import create_app
 from round_robin.configuration import Settings
 from round_robin.database.models import Attempt, BudgetOperation, Event, Run, Step
+from round_robin.database.record_integrity import verify_committed_steps
 from round_robin.database.services import append_event
 from round_robin.orchestration.admission import lock_work_run
 from round_robin.orchestration.controller import advance_run
@@ -14,6 +15,7 @@ from round_robin.schemas.contributions import DiscussionObjection
 from round_robin.worker.tasks import execute_step
 from sqlalchemy import select
 
+from backend.tests.saved_report_fixtures import mark_existing_records_pre_cutover
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 from backend.tests.test_orchestration import seed
 
@@ -171,6 +173,13 @@ def test_legacy_no_journal_corrupt_commit_fences_before_authorization(factory):
             )
             is None
         )
+        intake_receipt = session.scalars(select(Event).where(
+            Event.run_id == run_id, Event.event_type == "content.committed",
+        )).one()
+        intake_step = session.get(Step, intake)
+        assert intake_receipt.payload["result_sha256"] == intake_step.result_sha256
+        intake_receipt.payload = {key: value for key, value in intake_receipt.payload.items() if key != "result_sha256"}
+        intake_step.result_sha256 = intake_step.result_mac = None
         target = session.scalar(
             select(Step)
             .where(
@@ -192,6 +201,8 @@ def test_legacy_no_journal_corrupt_commit_fences_before_authorization(factory):
         )
         session.add(fake)
         append_event(session, run, "content.committed", {"step_id": fake.id})
+        mark_existing_records_pre_cutover(session, run)
+        verify_committed_steps(session, run)
         before_ops = set(
             session.scalars(
                 select(BudgetOperation.id).where(BudgetOperation.run_id == run_id)

@@ -19,4 +19,10 @@ def test_synthesis_retry_uses_configured_finish_seconds(factory, monkeypatch):
         monkeypatch.setattr("round_robin.orchestration.policies.remaining_active", lambda run: 75)
         assert retryable_steps(session, run) == []
         monkeypatch.setattr("round_robin.orchestration.policies.remaining_active", lambda run: 76)
+        assert retryable_steps(session, run) == []
+        # The worker and Retry both clamp the old 100-second disclosure to
+        # 190: 95 seconds for audit, 25 for persistence, and the 90-second call.
+        monkeypatch.setattr("round_robin.orchestration.policies.remaining_active", lambda run: 210)
+        assert retryable_steps(session, run) == []
+        monkeypatch.setattr("round_robin.orchestration.policies.remaining_active", lambda run: 210.001)
         assert len(retryable_steps(session, run)) == 1

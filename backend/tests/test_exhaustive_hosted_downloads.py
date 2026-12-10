@@ -8,6 +8,7 @@ from backend.tests.test_api import command, create
 from backend.tests.test_hosted import hosted, session_client
 from backend.tests.test_visual import png
 from round_robin.visual.assets import validate_raster
+from backend.tests.legacy_native_route import permit_synthetic_native_route
 
 
 @pytest.mark.parametrize("kind,suffix", [("structured_diagram", "svg"), ("structured_diagram", "json"), ("native_interface", "html")])
@@ -31,6 +32,7 @@ def test_hosted_native_attachments_keep_sandbox_and_host_framing_restrictions(ho
         digest = hashlib.sha256(source.encode()).hexdigest()
         rendered = SimpleNamespace(source=source, source_hash=digest, raster=validate_raster(png()), renderer_version="fixture", configuration_hash="a" * 64, checks=[], snapshot=SimpleNamespace(model_dump=lambda **kw: {"source_sha256": digest}))
         monkeypatch.setattr(visual, "render_interface", lambda *a, **kw: rendered)
+        permit_synthetic_native_route(monkeypatch)
         body, route = command(expected_revision=design["revision"], source=source, actions=[]), "native-interface"
     response = client.post(f"/api/design-sessions/{design['id']}/{route}", json=body)
     assert response.status_code == 201, response.text

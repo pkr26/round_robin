@@ -1,15 +1,21 @@
-from datetime import datetime, timedelta
+from datetime import timedelta
+import json
 
-from sqlalchemy import func, select
+from sqlalchemy import Text, func, select
 
 from round_robin.database.models import Attempt, BudgetOperation, Meeting, Run, Step, utcnow
-from round_robin.database.visual_models import DesignOperation, DesignSession
 from round_robin.database.services import append_event, lock_policies, locked_run
+from round_robin.providers.inference import FINAL_LEASE_SECONDS, ORDINARY_LEASE_SECONDS
 from .budget import BudgetDenied, active_elapsed, aware, checked_finish_hold, validate_run_ledger, remaining_active, reserve_finish
 
 
 TERMINAL = {"completed", "completed_with_limitations", "failed", "cancelled"}
-_UNKNOWN_VISUAL_EXPIRY = object()
+_EXTERNAL_MODEL_KINDS = {"visual_generation", "visual_edit", "visual_vision"}
+EXTERNAL_EXECUTOR_LEASE_SECONDS = 720
+
+
+class ReceiptCutoffPending(BudgetDenied):
+    """An in-flight receipt awaits the durability writer's cutoff."""
 
 
 def lock_work_run(session, run_id):
@@ -20,24 +26,99 @@ def lock_work_run(session, run_id):
     return locked_run(session, run_id)
 
 
-def check_eligible(session, run):
+def _dispatch_paused(policy, *, allow_durability_lock):
+    durability_lock = policy.get("durability_compromised") and policy.get("durability_prior_dispatch_locked") is False
+    return policy.get("restore_quarantine") or (
+        policy.get("dispatch_locked") and not (allow_durability_lock and durability_lock)
+    )
+
+
+def _check_receipt_cutoff(run, policy, pause):
+    if pause.cutoff_pending:
+        if _dispatch_paused(policy, allow_durability_lock=True):
+            raise BudgetDenied("dispatch_paused")
+        if run.configuration.get("active_clock_invalid"):
+            raise BudgetDenied("clock_regression")
+        raise ReceiptCutoffPending("durability_compromised")
+
+
+def check_eligible(
+    session, run, *, receipt_commit=None, receipt_clock=utcnow, authorized_configuration_hash=None,
+    authorized_configuration_expires_at=None, require_resolved_cutoff=False,
+):
+    """Return the receipt observation or the verified configuration expiry for new work."""
+    receipt = receipt_commit is not None
     checked_finish_hold(session, run, lock=True)
     validate_run_ledger(list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id))), simulated=run.configuration.get("mode", "simulated") == "simulated")
     from .protocol import verify_policy
     if not verify_policy(run.configuration):
         raise BudgetDenied("discussion_policy_incompatible")
-    from round_robin.operations.durability import marker_pending
-    if marker_pending(session=session):
+    from .pauses import sync_durability_pause_state
+    pause = sync_durability_pause_state(session, run)
+    deployment, _ = lock_policies(session, run.owner_id)
+    if pause.paused and not receipt:
         raise BudgetDenied("durability_compromised")
-    from .configuration import verify_frozen_briefs, verify_frozen_configuration, verify_saved_discussion
+    data = deployment.metadata_json
+    if receipt:
+        _check_receipt_cutoff(run, data, pause)
+    from .configuration import OperatorConfigurationReadFailed, verify_dispatch_configuration, verify_frozen_briefs, verify_frozen_configuration, verify_saved_discussion
     verify_frozen_briefs(run)
     verify_saved_discussion(session, run)
-    verify_frozen_configuration(run)
+    configuration_read_failure = None
+    configuration_expiry = None
+    if not receipt:
+        configuration_expiry = verify_dispatch_configuration(session, run)
+    else:
+        try:
+            if authorized_configuration_expires_at is not None:
+                configuration_expiry = verify_frozen_configuration(
+                    run, paused_configuration_hash=authorized_configuration_hash if pause.gate_observed else None,
+                    authorized_configuration_expires_at=authorized_configuration_expires_at,
+                )
+            else:
+                configuration_expiry = verify_frozen_configuration(run)
+        except OperatorConfigurationReadFailed as error:
+            if pause.gate_observed:
+                raise
+            configuration_read_failure = error
+    if receipt and not pause.gate_observed:
+        # The writer can publish its marker during the operator file read,
+        # while the receipt still holds the deployment policy lock.
+        pause = sync_durability_pause_state(session, run)
+        _check_receipt_cutoff(run, data, pause)
     meeting = session.get(Meeting, run.meeting_id)
     if not meeting or meeting.deleted_at:
         raise BudgetDenied("meeting_deleted")
-    deployment, _ = lock_policies(session, run.owner_id)
-    if deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine"):
+    observed_at = None
+    if receipt:
+        from round_robin.operations.durability import hold_marker_observation
+
+        # A clear gate stays clear through the receipt transaction. An
+        # exclusive writer may need our SQL policy lock, so use its visible
+        # anchor or let the caller release policy and wait for publication.
+        directory, contended = receipt_commit.enter_context(hold_marker_observation(session))
+        observed_at = receipt_clock()
+        pause = sync_durability_pause_state(session, run, now=observed_at)
+        _check_receipt_cutoff(run, data, pause)
+        if directory is None and not pause.gate_observed:
+            # A writer that released its lock between observations left no
+            # ordered receipt observation. Retry after the SQL transaction.
+            if contended:
+                raise ReceiptCutoffPending("durability_compromised")
+            raise BudgetDenied("durability_compromised")
+        if configuration_read_failure is not None:
+            # Only the ordered outage observation can justify checking the
+            # immutable authorization when the current file could not be read.
+            if (not pause.gate_observed or authorized_configuration_hash is None
+                    or authorized_configuration_expires_at is None):
+                raise configuration_read_failure
+            configuration_expiry = verify_frozen_configuration(
+                run, paused_configuration_hash=authorized_configuration_hash,
+                authorized_configuration_expires_at=authorized_configuration_expires_at,
+            )
+        if configuration_expiry is not None and configuration_expiry <= aware(observed_at):
+            raise BudgetDenied("frozen_configuration_expired")
+    if _dispatch_paused(data, allow_durability_lock=receipt and pause.gate_observed):
         raise BudgetDenied("dispatch_paused")
     if deployment.metadata_json.get("deployment_epoch", run.deployment_epoch) != run.deployment_epoch:
         raise BudgetDenied("execution_epoch_changed")
@@ -45,8 +126,13 @@ def check_eligible(session, run):
         raise BudgetDenied("schema_incompatible")
     if run.status in TERMINAL or run.status == "cancel_requested":
         raise BudgetDenied("run_terminal")
-    if run.first_admitted_at and remaining_active(run) <= 25:
+    if require_resolved_cutoff and pause.cutoff_pending and not run.configuration.get("active_clock_invalid"):
+        raise BudgetDenied("durability_compromised")
+    # A paused receipt keeps its hard deadline, including when storage is
+    # clear and funding is pending. New dispatch retains its time reserve.
+    if run.first_admitted_at and remaining_active(run, now=observed_at) <= (0 if receipt and pause.paused else 25):
         raise BudgetDenied("active_deadline_exceeded")
+    return observed_at if receipt else configuration_expiry
 
 
 def ensure_queue_capacity(session, owner_id, *, owner_limit=3, run_id=None):
@@ -60,55 +146,18 @@ def ensure_queue_capacity(session, owner_id, *, owner_limit=3, run_id=None):
         raise BudgetDenied("deployment_queue_limit")
 
 
-def _visual_capacity_expiry(operation, design, meeting):
-    """Return the active lease expiry, or reject an uninspectable record."""
-    payload = operation.payload
-    if design is None or not isinstance(payload, dict):
-        raise BudgetDenied("capacity_state_invalid")
-    status = payload.get("status")
-    if status is None and payload.get("kind") == "review_supplement":
-        return None
-    if not isinstance(status, str):
-        raise BudgetDenied("capacity_state_invalid")
-    # A deleted session's purge tombstone no longer has the lease needed to
-    # prove that an already-authorized or unknown call stopped running.
-    if design.status == "deleted" and not isinstance(payload.get("kind"), str) and status in {"authorized", "unknown"}:
-        if (operation.provider not in {"openai", "anthropic", "google"} or meeting is None
-                or not design.owner_id or design.owner_id != meeting.owner_id):
-            raise BudgetDenied("capacity_state_invalid")
-        return _UNKNOWN_VISUAL_EXPIRY
-    if status != "authorized":
-        if status in {"queued", "blocked", "completed", "failed", "fenced", "reserved", "released", "settled", "unknown", "refused", "cancelled", "expired", "skipped"}:
-            return None
-        raise BudgetDenied("capacity_state_invalid")
-    if (operation.provider not in {"openai", "anthropic", "google"} or meeting is None
-            or not design.owner_id or design.owner_id != meeting.owner_id):
-        raise BudgetDenied("capacity_state_invalid")
-    try:
-        return aware(datetime.fromisoformat(payload["lease_expires_at"]))
-    except (KeyError, TypeError, ValueError, OverflowError):
-        raise BudgetDenied("capacity_state_invalid") from None
-
-
-def capacity_delay_seconds(session):
-    """Conservative occupied-capacity bound, not an availability prediction."""
+def capacity_delay_seconds(session, exclude_run_id=None):
+    """Estimate text finishing delay, excluding the supplied run's own work."""
     now = utcnow()
     delays = [0.0]
     for attempt in session.scalars(select(Attempt).where(Attempt.status == "authorized", Attempt.completed_at.is_(None))):
+        if exclude_run_id is not None and attempt.run_id == exclude_run_id:
+            continue
         try:
             expiry = _attempt_capacity_expiry(session, attempt)
         except BudgetDenied:
             return float("inf")
         delays.append(max(0.0, (expiry - now).total_seconds()))
-    for operation, design, meeting in session.execute(select(DesignOperation, DesignSession, Meeting).outerjoin(DesignSession, DesignSession.id == DesignOperation.session_id).outerjoin(Meeting, Meeting.id == DesignSession.meeting_id)):
-        try:
-            expiry = _visual_capacity_expiry(operation, design, meeting)
-        except BudgetDenied:
-            return float("inf")
-        if expiry is _UNKNOWN_VISUAL_EXPIRY:
-            return float("inf")
-        if expiry is not None:
-            delays.append(max(0.0, (expiry - now).total_seconds()))
     return max(delays)
 
 
@@ -122,6 +171,9 @@ def admit_run(session, run) -> bool:
     if deployment.metadata_json.get("draining"):
         return False
     now = utcnow()
+    from .retry_reserve import retry_reserve_expired
+    if retry_reserve_expired(run, now=now):
+        raise BudgetDenied("resumption_expired")
     if run.first_admitted_at is None:
         if aware(run.initial_admission_expires_at) <= now:
             raise BudgetDenied("admission_expired")
@@ -143,8 +195,12 @@ def admit_run(session, run) -> bool:
     for queued in session.scalars(select(Run).where(Run.status == "queued", Run.id != run.id)):
         expiry = queued.resumption_expires_at if queued.first_admitted_at else queued.initial_admission_expires_at
         meeting = session.get(Meeting, queued.meeting_id)
-        if expiry and aware(expiry) > now and meeting and not meeting.deleted_at and ticket_key(queued) < current_ticket:
+        if (expiry and aware(expiry) > now and not retry_reserve_expired(queued, now=now)
+                and meeting and not meeting.deleted_at and ticket_key(queued) < current_ticket):
             return False
+    from round_robin.providers.base import PROVIDERS
+    if any(not provider_capacity_available(session, provider, mandatory=True) for provider in PROVIDERS):
+        return False
     resumed = run.first_admitted_at is not None
     run.status = "running"
     run.first_admitted_at = run.first_admitted_at or now
@@ -166,11 +222,27 @@ def _attempt_step_scoped(attempt, step):
 def _attempt_capacity_expiry(session, attempt):
     """Never use an unbound step to shorten an attempt's capacity lease."""
     try:
-        fallback = aware(attempt.authorized_at) + timedelta(seconds=150)
+        authorized_at = aware(attempt.authorized_at)
         step = session.get(Step, attempt.step_id, populate_existing=True)
         if _attempt_step_scoped(attempt, step) and step.lease_expires_at:
             return aware(step.lease_expires_at)
-        return fallback
+        # The ledger survives deletion redaction and binds the original lease
+        # even if the step's live lease has been cleared.
+        attempt_id = getattr(attempt, "id", None)
+        ledger = session.get(BudgetOperation, attempt_id, populate_existing=True) if attempt_id is not None else None
+        lease_seconds = ORDINARY_LEASE_SECONDS
+        if (ledger is not None and ledger.run_id == attempt.run_id and ledger.kind == "model"
+                and ledger.reserved_usd == attempt.reserved_usd and isinstance(ledger.metadata_json, dict)):
+            metadata = ledger.metadata_json
+            duration = metadata.get("execution_lease_seconds")
+            if (metadata.get("model_call") is True and metadata.get("step_id") == attempt.step_id
+                    and type(metadata.get("epoch")) is int and metadata["epoch"] == attempt.authorization_epoch
+                    and metadata.get("finish_role") in ("synthesis", "audit")
+                    and type(duration) is int and duration == FINAL_LEASE_SECONDS):
+                run = session.get(Run, attempt.run_id)
+                if run is not None and ledger.owner_id == run.owner_id:
+                    lease_seconds = duration
+        return authorized_at + timedelta(seconds=lease_seconds)
     except (AttributeError, TypeError, ValueError, OverflowError):
         raise BudgetDenied("capacity_state_invalid") from None
 
@@ -179,7 +251,7 @@ def attempt_occupies_capacity(session, attempt, *, now=None):
     """Separate a bounded executor lease from unresolved monetary exposure.
 
     Finalization clears step leases to fence content, so a recently cancelled
-    upstream call retains its original maximum 150-second lease. A lost worker
+    upstream call retains its original authorization lease. A lost worker
     cannot occupy execution capacity indefinitely after that lease expires.
     """
     return _attempt_capacity_expiry(session, attempt) > aware(now or utcnow())
@@ -191,6 +263,49 @@ def attempt_capacity_provider(session, attempt):
     return attempt.provider if _attempt_step_scoped(attempt, step) else None
 
 
+def external_executor_providers(session, *, now=None):
+    """Read bounded paid authorizations without consulting optional tables.
+
+    A returned executor can retain unknown billing. Only an explicit completion
+    receipt ends its local lease early; old records retain their original finite
+    allowance. An unreadable provider consumes one slot for every provider until
+    that same bound, rather than gaining an indefinite veto over text work.
+    """
+    from round_robin.providers.base import PROVIDERS
+
+    now = aware(now or utcnow())
+    query = select(BudgetOperation.run_id, BudgetOperation.owner_id, BudgetOperation.authorized_at,
+                   BudgetOperation.metadata_json.cast(Text)).where(
+                       BudgetOperation.kind.in_(_EXTERNAL_MODEL_KINDS),
+                       BudgetOperation.authorized_at > now - timedelta(seconds=EXTERNAL_EXECUTOR_LEASE_SECONDS))
+    providers = []
+    for run_id, owner_id, authorized_at, raw_metadata in session.execute(query):
+        try:
+            expiry = aware(authorized_at) + timedelta(seconds=EXTERNAL_EXECUTOR_LEASE_SECONDS)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            raise BudgetDenied("capacity_state_invalid") from None
+        if expiry <= now:
+            continue
+        try:
+            metadata = json.loads(raw_metadata)
+        except (TypeError, ValueError):
+            metadata = None
+        if not isinstance(metadata, dict):
+            providers.append(None)
+            continue
+        provider = metadata.get("provider")
+        scoped = (isinstance(run_id, str) and bool(run_id) and isinstance(owner_id, str) and bool(owner_id)
+                  and metadata.get("model_call") is True and metadata.get("session_id") == run_id
+                  and type(metadata.get("fence")) is int and metadata["fence"] >= 0
+                  and type(metadata.get("epoch")) is int and metadata["epoch"] >= 1
+                  and isinstance(provider, str) and provider in PROVIDERS)
+        executor = metadata.get("executor_capacity")
+        if scoped and isinstance(executor, dict) and executor.get("completed") is True:
+            continue
+        providers.append(provider if scoped else None)
+    return providers
+
+
 def provider_capacity_available(session, provider, *, mandatory=False):
     if not mandatory and session.scalar(select(Run.id).where(Run.status == "running", Run.stage.in_(["synthesis", "audit"])).limit(1)):
         # Existing calls retain their leases; new optional work cannot take the
@@ -199,9 +314,7 @@ def provider_capacity_available(session, provider, *, mandatory=False):
     pending = [attempt for attempt in session.scalars(select(Attempt).where(Attempt.status == "authorized", Attempt.completed_at.is_(None))) if attempt_occupies_capacity(session, attempt)]
     if any(attempt_capacity_provider(session, attempt) is None for attempt in pending):
         return False
-    images = []
-    for operation, design, meeting in session.execute(select(DesignOperation, DesignSession, Meeting).outerjoin(DesignSession, DesignSession.id == DesignOperation.session_id).outerjoin(Meeting, Meeting.id == DesignSession.meeting_id)):
-        expiry = _visual_capacity_expiry(operation, design, meeting)
-        if expiry is _UNKNOWN_VISUAL_EXPIRY or expiry is not None and expiry > utcnow():
-            images.append(operation)
-    return len(pending) + len(images) < 3 and sum(attempt.provider == provider for attempt in pending + images) < 2
+    external = external_executor_providers(session)
+    return (len(pending) + len(external) < 3
+            and sum(attempt.provider == provider for attempt in pending)
+            + sum(current is None or current == provider for current in external) < 2)

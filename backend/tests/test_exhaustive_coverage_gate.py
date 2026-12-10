@@ -221,6 +221,13 @@ def test_cli_captures_and_validates_then_replaces_stale_success_on_failure(evide
     "alembic.ini", ".python-version", ".dockerignore", "backend/migrations/script.py.mako",
     "scripts/native-renderer.Dockerfile", "scripts/pdf-qa.Dockerfile", "scripts/frontend_instrumentation.cjs",
     "frontend/vitest.config.mts", "frontend/next.config.ts", "frontend/tsconfig.json", "frontend/app/globals.css",
+    "README.md", "STATUS.md", "docs/APPLICATION_REMEDIATION.md", "docs/IMPLEMENTATION_BLUEPRINT.md",
+    "docs/ACCEPTANCE_BLOCKERS.md", "docs/PROJECT_PLAN.md", "docs/OWNER_BRIEF.md", "docs/FAILURE_HANDLING.md",
+    "docs/audits/2026-11-29/REPORT.md", "docs/audits/2026-11-29/IMPROVEMENT_PLAN.md",
+    "docs/audits/2026-11-29/REGISTER.md", "docs/evidence/offline-checks.json",
+    "docs/evidence/2026-11-27-verification.json", "docs/evidence/history/stat-only.log",
+    "docs/audits/2026-11-29/register.json", "docs/evidence/session-audit-2026-11-17/findings.json",
+    "docs/evidence/algorithm-audit-2026-11-17/findings.json", "docs/evidence/algorithm-fixes-2026-11-17/finalize.py",
 ])
 def test_verification_input_changes_additions_and_removals_invalidate_attestation(evidence, path):
     root, manifest, *reports = evidence
@@ -375,3 +382,57 @@ cov.json_report(outfile=sys.argv[2])
     row["summary"]["excluded_lines"] += 1
     result = gate.evaluate(*evidence)
     assert not result["passed"] and any("Protocol declarations" in item for item in result["failures"])
+
+
+def test_passing_audit_process_fixture_regression_invalidates_captured_verification(evidence, monkeypatch):
+    import backend.tests.test_audit_history_evidence_behavior as history
+
+    root, manifest, *_ = evidence
+    fixture_docs = root / "docs/audits/2026-11-29"
+    fixture_docs.mkdir(parents=True)
+    for name in ("REPORT.md", "IMPROVEMENT_PLAN.md"):
+        (fixture_docs / name).write_bytes((history.AUDIT_DOCS / name).read_bytes())
+    monkeypatch.setattr(history, "AUDIT_DOCS", fixture_docs)
+    history.test_audit_history_trajectory_6()
+    manifest["verification_inputs"] = gate.input_files(root)
+    assert gate.evaluate(*evidence)["passed"]
+
+    report = fixture_docs / "REPORT.md"
+    text = report.read_text()
+    assert "there is no debate in production" in text
+    report.write_text(text.replace("there is no debate in production", "capability gap omitted"))
+    with pytest.raises(AssertionError):
+        history.test_audit_history_trajectory_6()
+    result = gate.evaluate(*evidence)
+    assert not result["passed"] and not result["verification_inputs_verified"]
+
+
+@pytest.mark.parametrize("path", [
+    "docs/audits/retirement.md", "docs/audits/2030-02/resolution.json",
+    "docs/audits/nested/closure.txt", "docs/audits/__pycache__/disposition.pyc",
+    "docs/audits/test-results/disposition.tsbuildinfo", "docs/audits/playwright-report/closed.md",
+])
+def test_accepted_retirement_evidence_changes_invalidate_attestation(evidence, path):
+    from backend.tests.audit_register import require_retirement
+
+    root, manifest, *_ = evidence
+    finding = {"id": "independent-retired-control", "verification": "removed-with-subsystem", "evidence": path}
+    document = root / path
+    with pytest.raises(AssertionError, match="Missing retirement evidence"):
+        require_retirement(finding, root)
+    assert gate.evaluate(*evidence)["passed"]
+    document.parent.mkdir(parents=True, exist_ok=True)
+    document.write_text("Synthetic independently verified disposition")
+    require_retirement(finding, root)
+    assert not gate.evaluate(*evidence)["verification_inputs_verified"]
+    manifest["verification_inputs"] = gate.input_files(root)
+    assert gate.evaluate(*evidence)["passed"]
+    document.write_text("Changed synthetic disposition evidence")
+    require_retirement(finding, root)
+    assert not gate.evaluate(*evidence)["verification_inputs_verified"]
+    manifest["verification_inputs"] = gate.input_files(root)
+    document.unlink()
+    with pytest.raises(AssertionError, match="Missing retirement evidence"):
+        require_retirement(finding, root)
+    result = gate.evaluate(*evidence)
+    assert not result["passed"] and not result["verification_inputs_verified"]
