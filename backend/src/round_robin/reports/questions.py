@@ -157,6 +157,20 @@ def _can_cross(requirement, lower, upper):
     return lower <= threshold <= upper and lower != upper
 
 
+def _can_lower_cost(gap):
+    return gap.direction in {None, -1}
+
+
+def nonnegative_cost_floor(option, row, as_of):
+    """Use the rounded current subtotal when unresolved terms can only add cost."""
+    with localcontext(Context(prec=64, rounding=ROUND_HALF_EVEN)):
+        gaps = _cost_gaps(option, row, as_of)
+    if any(_can_lower_cost(gap) for gap in gaps):
+        return None
+    subtotal, _ = _current_subtotal(option, row, as_of)
+    return subtotal
+
+
 def _range(subtotal, gaps):
     if subtotal is None:
         return _ZERO, _INFINITY
@@ -165,7 +179,7 @@ def _range(subtotal, gaps):
         lower = upper = subtotal
         for gap in gaps:
             maximum = _INFINITY if gap.units is None else Decimal("1e12") * gap.units
-            if gap.direction in {None, -1}:
+            if _can_lower_cost(gap):
                 lower = max(_ZERO, lower - maximum)
             if gap.direction in {None, 1}:
                 upper += maximum

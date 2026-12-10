@@ -33,6 +33,7 @@ Open **http://127.0.0.1:3000/live**. The supervisor starts PostgreSQL and Redis,
 - Independent proposals, synthesis, a distinct audit and bounded correction/re-audit within the original allowance, with configured HTTP provider adapters, bounded retries, active deadlines, cancellation fences, queue recovery and ordered event replay.
 - A shared conservative spending ledger with run/owner/deployment ceilings, unresolved-exposure carryover, kill switch, and reserved finishing money/calls/time. Keys alone never authorize spending.
 - Canonical selected UTF-8 evidence, scope/hash checks, immutable claim versions, explicit parent-evidence selection and freshness downgrade, Decimal calculations, application-derived readiness, approved public-term search and DNS-pinned bounded retrieval. Missing or unchecked evidence stays explicit.
+- An incomplete quote fails a hard cost ceiling when its current subtotal already exceeds the limit and the remaining lines can only add cost. The report still shows the total as unknown.
 - JSON, Markdown and visually checked PDF exports from the same saved report version. Export retries do not call models.
 - Authlib OIDC/invitations, opaque sessions, CSRF/expiry/revocation, private artifact access, retention cleanup, operator commands, coherent backups and quarantined synthetic restore.
 - Gated raster versions, pixel-bound review contracts, bounded image jobs and native-source rendering. Actual provider/image quality and improvement need their own funded evaluation.

@@ -390,7 +390,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": null,
-      "verification": "expected-failure",
+      "verification": "passing",
       "source_probe": "probes/audit/verify/calculation-readiness-4/probe_verify.py",
       "test": "backend/tests/test_audit_calculation_behavior.py::test_calculation_readiness_4"
     },

@@ -149,7 +149,7 @@ def test_calculation_readiness_3():
     assert _recommendation(report) != "option_a"
 
 
-@pytest.mark.xfail(strict=True, raises=AuditBehaviorFailure, reason="calculation-readiness-4")
+@pytest.mark.audit_case("calculation-readiness-4")
 def test_calculation_readiness_4():
     brief = _compared_brief()
     brief.update(budget="3000", hard_requirements=[{

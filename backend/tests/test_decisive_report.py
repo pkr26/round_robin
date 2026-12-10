@@ -225,8 +225,8 @@ def test_price_parallel_runner_up_does_not_hide_the_decisive_crossover(applicati
     assert "Cobalt" in report["what_would_change_answer"]
 
 
-@pytest.mark.parametrize("upfront", ["5000", "1800"])
-def test_an_outstanding_fee_on_a_noncompetitive_offer_preserves_the_viable_crossover(application, client, upfront):
+@pytest.mark.parametrize("upfront,verdict,chosen", [("5000", "fail", "Amber"), ("1800", "unknown", None)])
+def test_an_outstanding_fee_on_a_noncompetitive_offer_preserves_the_viable_crossover(application, client, upfront, verdict, chosen):
     brief = offers()
     third = deepcopy(brief["options"][0])
     third.update(id="option_civic", label="Civic")
@@ -242,7 +242,13 @@ def test_an_outstanding_fee_on_a_noncompetitive_offer_preserves_the_viable_cross
     # variant (within budget at month 12) cannot undercut Amber's same-rate offer.
     assert civic["total"] is None
     assert Decimal(civic["known_subtotal"]) == Decimal(upfront) + 600
-    assert report["recommendation"] is None  # The original incomplete-quote policy still applies.
+    budget = next(result for result in civic["constraint_results"] if result["requirement_id"] == "requirement_budget")
+    assert budget["result"] == verdict
+    assert budget["basis_refs"] == ([civic["calculation_id"]] if verdict == "fail" else [])
+    if chosen is None:
+        assert report["recommendation"] is None
+    else:
+        assert report["recommendation"]["option_label"] == chosen
     question, = report["next_evidence"]
     assert report["next_evidence_count"] == 1
     assert "Civic" in question["question"] and "installation" in question["question"].lower()

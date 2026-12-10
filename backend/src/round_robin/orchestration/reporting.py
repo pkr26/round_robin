@@ -10,7 +10,7 @@ from round_robin.database.models import utcnow
 from round_robin.providers.base import receipt_provenance
 from round_robin.reports.readiness import derive_readiness
 from round_robin.reports.insights import comparison_blocker_note, decision_insights
-from round_robin.reports.questions import STANDARD_COST_KINDS, rank_question_worklist
+from round_robin.reports.questions import STANDARD_COST_KINDS, nonnegative_cost_floor, rank_question_worklist
 from round_robin.reports.tradeoffs import explain_tradeoff
 from round_robin.research.discussion import current_assessments, discussion_issues, expired_quote_refs
 from round_robin.research.calculator import CalculationError, lifecycle_total
@@ -84,7 +84,10 @@ def comparison_as_of(run, *, at=None):
 
 
 def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
+    as_of = as_of if as_of is not None else utcnow().date()
     comparisons, calculations = [], []
+    cost_ceiling_ids = {requirement.id for requirement in brief.hard_requirements
+                        if requirement.metric == "total_cost" and requirement.operator in {"lte", "eq"}}
     for option in brief.options:
         if brief.horizon_months is None:
             continue
@@ -104,10 +107,17 @@ def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
             comparisons.append({"option_id": option.id, "label": option.label, "role": option.role, "total": None, "known_subtotal": None, "missing_components": calculation.missing_components, "currency": brief.currency, "horizon_months": brief.horizon_months, "constraint_results": [], "calculation_id": calculation.id, "caveat": "No checked comparable total exists."})
             continue
         calculations.append(calculation.model_dump(mode="json"))
+        row = {
+            "option_id": option.id, "label": option.label, "role": option.role,
+            "total": calculation.output, "known_subtotal": calculation.known_subtotal,
+            "missing_components": calculation.missing_components, "currency": brief.currency,
+            "horizon_months": brief.horizon_months, "calculation_id": calculation.id,
+        }
+        floor = nonnegative_cost_floor(option, row, as_of) if calculation.output is None and cost_ceiling_ids else None
         constraints = []
         for requirement in brief.hard_requirements:
             result = "unknown"
-            reason = "This requirement needs supplied evidence or human verification; simulation cannot establish it."
+            reason = "This requirement needs supplied evidence or human verification."
             refs = []
             if requirement.metric == "total_cost" and calculation.output is not None and requirement.threshold is not None:
                 left, right = Decimal(calculation.output), Decimal(requirement.threshold)
@@ -116,8 +126,15 @@ def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
                     result = "pass" if passes else "fail"
                     reason = f"Checked {brief.horizon_months}-month cost {left} {brief.currency} {requirement.operator} {right} {brief.currency}."
                     refs = [calculation.id]
-            constraints.append(ConstraintResult(requirement_id=requirement.id, result=result, reason=reason, basis_refs=refs, method="deterministic_calculation" if refs else "fixture_assessment").model_dump(mode="json"))
-        comparisons.append(OptionComparison(option_id=option.id, label=option.label, role=option.role, total=calculation.output, known_subtotal=calculation.known_subtotal, missing_components=calculation.missing_components, currency=brief.currency, horizon_months=brief.horizon_months, constraint_results=[ConstraintResult.model_validate(item) for item in constraints], calculation_id=calculation.id, caveat="Entered costs are arithmetic inputs, not independently verified supplier facts.").model_dump(mode="json"))
+            elif floor is not None and requirement.id in cost_ceiling_ids and floor > Decimal(requirement.threshold):
+                result = "fail"
+                reason = (f"Current {brief.horizon_months}-month cost is at least {floor} {brief.currency}, "
+                          f"which exceeds the limit of {requirement.threshold} {brief.currency}.")
+                refs = [calculation.id]
+            constraints.append(ConstraintResult(requirement_id=requirement.id, result=result, reason=reason, basis_refs=refs,
+                                                method="deterministic_calculation" if refs else "fixture_assessment"))
+        comparisons.append(OptionComparison(**row, constraint_results=constraints,
+            caveat="Entered costs are arithmetic inputs, not independently verified supplier facts.").model_dump(mode="json"))
     return comparisons, calculations
 
 
