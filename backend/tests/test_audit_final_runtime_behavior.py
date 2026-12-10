@@ -1,7 +1,7 @@
 """Multi-day liveness, decision evidence, and portable fixture regressions."""
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import json
 
@@ -104,6 +104,18 @@ def test_tests_slice_6_4(factory):
 
 @pytest.mark.audit_case("budget-admission-9")
 def test_budget_admission_9(tmp_path, monkeypatch):
+    # Backdating operations crosses the monthly cap boundary in this fixture.
+    # Keep that boundary fixed while allowing leases and retry clocks to advance.
+    offset = datetime(2026, 12, 6, 12, tzinfo=UTC) - datetime.now(UTC)
+
+    class ScenarioDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + offset
+
+    # Patch the shared application clock's datetime binding so existing imports
+    # and database defaults agree on the date. Pytest restores it after this case.
+    monkeypatch.setattr("round_robin.database.models.datetime", ScenarioDateTime)
     app, configuration = live_app(tmp_path, monkeypatch, aggregate="1")
     sessions = app.state.session_factory
     registry, recorded = mock_registry(configuration)
