@@ -13,9 +13,14 @@ gate failed (a metric left its band, a meeting crashed or never settled, the
 prompts or the calibration changed, a chaos scenario failed, or the run's
 isolation checks failed), or --record refused (its preconditions, checked before
 any meeting runs, or a crashed meeting or failed chaos scenario); 2 usage error; 3 the environment was refused (provider credentials
-present, or no recorded baseline for this sample size); 4 the harness could not
+present, no recorded baseline for this sample size, or ROUND_ROBIN_REAL_MODEL_V0 set
+for --check or --record); 4 the harness could not
 run its meetings (for example, a worker could not verify the offline network
 boundary).
+
+With ROUND_ROBIN_REAL_MODEL_V0=1 every meeting is frozen with the real-model flag
+(IMPROVEMENT_PLAN 4.1), so a run without --check measures the flagged product. The
+baseline is recorded with the flag off, so --check and --record refuse the flag.
 """
 from __future__ import annotations
 
@@ -125,6 +130,12 @@ def _print_chaos(name, outcome):
     print(f"== {name}: {'passed' if outcome['passed'] else 'FAILED'}: {summary or 'no meetings ran'}; {stats.get('ticks')} dispatcher ticks, published {stats.get('published')}")
 
 
+def _real_model_v0() -> bool:
+    """Whether the meetings will be frozen with ROUND_ROBIN_REAL_MODEL_V0, by the product's own Settings rule."""
+    from round_robin.configuration import Settings
+    return Settings().real_model_v0
+
+
 def main(argv=None) -> int:
     # Gate lines go to stdout and stderr; keep them in order when both are redirected to one log.
     sys.stdout.reconfigure(line_buffering=True)
@@ -132,6 +143,11 @@ def main(argv=None) -> int:
     missing = credentials_present()
     if missing:
         print(f"Tier 0 refuses provider credentials ({len(missing)} set); remove them. Values are never printed.", file=sys.stderr)
+        return 3
+    flagged = _real_model_v0()
+    if flagged and (args.check or args.record):
+        print("Tier 0's baseline measures the product with ROUND_ROBIN_REAL_MODEL_V0 off: unset it for --check and --record, "
+              "or leave them out to measure the flagged product.", file=sys.stderr)
         return 3
     baseline = load_baseline(args.baseline)
     samples = max(PROFILES) if args.record else args.samples
@@ -175,7 +191,8 @@ def main(argv=None) -> int:
         _print_chaos(name, result["chaos"][name])
     output = {"tier": 0, "recorded_at_utc": datetime.now(timezone.utc).isoformat(), "samples": samples, "workers": args.workers, "elapsed_seconds": elapsed,
               "sabotage": args.sabotage, "sabotage_description": SABOTAGES.get(args.sabotage), "isolation": isolation,
-              "persona_calibration_sha256": calibration_digest(), "wire_prompts": wire, "scenarios": summary, "chaos": result["chaos"], "live_provider_calls": 0}
+              "persona_calibration_sha256": calibration_digest(), "wire_prompts": wire, "scenarios": summary, "chaos": result["chaos"], "live_provider_calls": 0,
+              "real_model_v0": flagged}
     status = 0
     if isolation["problems"]:
         print("TIER 0 ISOLATION FAILED: " + "; ".join(isolation["problems"]), file=sys.stderr)
@@ -242,7 +259,7 @@ def main(argv=None) -> int:
             print(f"TIER 0 GATE PASSED: {outcomes}wire prompts {frozen(baseline)['wire'][:12]} unchanged, {len(chaos_names)} chaos scenario(s) passed.")
         output["passed"] = status == 0
     print(f"Tier 0: {len(names)} scenarios x {samples} meetings and {len(chaos_names)} chaos scenario(s) in {elapsed}s on {isolation['worker_processes']} worker processes"
-          + (f" with sabotage {args.sabotage}" if args.sabotage else "") + ".")
+          + (f" with sabotage {args.sabotage}" if args.sabotage else "") + (" with ROUND_ROBIN_REAL_MODEL_V0" if flagged else "") + ".")
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(output, indent=1, default=str) + "\n", encoding="utf-8")

@@ -38,7 +38,7 @@ def main():
     parser.add_argument('--services', action='store_true', help='Also check actual service processes and connected browser journeys in a disposable schema')
     parser.add_argument('--native', action='store_true', help='Also execute the explicitly built native-renderer Docker sandbox checks')
     args = parser.parse_args()
-    app_env = {**os.environ, 'PYTHONPATH': str(ROOT / 'backend/src'), 'NEXT_TELEMETRY_DISABLED': '1', 'CI': 'true', 'ROUND_ROBIN_ENV': 'development', 'ROUND_ROBIN_EXECUTION_MODE': 'simulated', 'ROUND_ROBIN_PAID_ACCESS': '0', 'ROUND_ROBIN_TEST_ALLOW_LOOPBACK': '0', 'ROUND_ROBIN_TEST_NATIVE_RENDERER': '0', 'ROUND_ROBIN_NATIVE_INTERFACE_ENABLED': '0'}
+    app_env = {**os.environ, 'PYTHONPATH': str(ROOT / 'backend/src'), 'NEXT_TELEMETRY_DISABLED': '1', 'CI': 'true', 'ROUND_ROBIN_ENV': 'development', 'ROUND_ROBIN_EXECUTION_MODE': 'simulated', 'ROUND_ROBIN_PAID_ACCESS': '0', 'ROUND_ROBIN_REAL_MODEL_V0': '0', 'ROUND_ROBIN_TEST_ALLOW_LOOPBACK': '0', 'ROUND_ROBIN_TEST_NATIVE_RENDERER': '0', 'ROUND_ROBIN_NATIVE_INTERFACE_ENABLED': '0'}
     app_env.pop('ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY', None)
     record = {'recorded_at_utc': datetime.now(timezone.utc).isoformat(), 'scope': 'Phase-by-phase implementation; simulated product execution and bounded disposable services', 'service_profile': args.services, 'native_profile': args.native, 'docker_broker_fault_profile': args.services and os.environ.get('ROUND_ROBIN_TEST_DOCKER_FAULTS') == '1', 'phase_or_release_gates_passed': False, 'live_provider_calls': 0, 'environment': {'python': platform.python_version(), 'platform': platform.system(), 'machine': platform.machine()}, 'checks': []}
     def save_record():

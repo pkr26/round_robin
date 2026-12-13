@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from round_robin.configuration import REAL_MODEL_V0_KEY, run_uses_real_model_v0
 from round_robin.database.models import BriefRevision, Draft, PreflightRecord, Run, Upload, utcnow
 from round_robin.database.services import append_event, canonical_hash, enqueue, lock_policies, new_id
 from round_robin.schemas.application import PreflightRequest, StartRun
@@ -34,8 +35,13 @@ def run_configuration(settings, mode: str) -> dict:
         from decimal import Decimal
         configuration["limits"]["owner_daily_usd"] = str(min(Decimal(configuration["limits"]["owner_daily_usd"]), Decimal(configuration["aggregate_funding"]["owner_daily_usd"])))
         configuration["limits"]["owner_monthly_usd"] = str(min(Decimal(configuration["limits"]["owner_monthly_usd"]), Decimal(configuration["aggregate_funding"]["owner_monthly_usd"])))
+    # Freeze ROUND_ROBIN_REAL_MODEL_V0 with the run; later dispatches read this key, never the environment. A run
+    # without the key keeps the standard behaviour, so the configuration is unchanged while the flag is off.
+    real_model_v0 = getattr(settings, "real_model_v0", False) is True
+    if real_model_v0:
+        configuration[REAL_MODEL_V0_KEY] = True
     from round_robin.providers.http import request_contract_hash
-    configuration["request_contract_hash"] = request_contract_hash()
+    configuration["request_contract_hash"] = request_contract_hash(real_model_v0)
     from round_robin.orchestration.protocol import policy_descriptor
     configuration["discussion_policy"] = policy_descriptor()
     return configuration
@@ -51,11 +57,17 @@ def selected_manifest(session: Session, meeting_id: str, owner: str, brief: dict
     return manifest
 
 
-def input_packet_error(session, meeting_id, owner, brief, manifest, reuse):
-    from round_robin.providers.base import ProviderFailure
+def input_packet_error(session, meeting_id, owner, brief, manifest, reuse, *, real_model_v0=False):
+    """The first reason the selected input cannot fit the run's proposal packet, or None.
+
+    ``real_model_v0`` is the value frozen into the run's configuration, so preflight, Start and a
+    clarification apply the same initial packet ceiling as the run's own requests (providers.base.packet_ceilings).
+    """
+    from round_robin.providers.base import ProviderFailure, packet_ceilings
     from round_robin.orchestration.budget import BudgetDenied
     from round_robin.orchestration.controller import plan_input_evidence
     from round_robin.research.currencies import minor_units
+    ceilings = packet_ceilings(real_model_v0)
     try:
         for currency in {brief["currency"], *(component["currency"] for option in brief["options"] for component in option["cost_components"])}:
             minor_units(currency)
@@ -68,7 +80,7 @@ def input_packet_error(session, meeting_id, owner, brief, manifest, reuse):
         # Admit encoded provider input, not character counts. Keep mandatory
         # downstream discussion space separate from the frozen initial input.
         from copy import deepcopy
-        from round_robin.providers.base import MAX_INITIAL_PACKET_BYTES, ProviderFailure, ProviderRequest
+        from round_robin.providers.base import ProviderFailure, ProviderRequest
         from round_robin.orchestration.reporting import comparison_data
         from round_robin.schemas.briefs import DraftBrief
         resolved = deepcopy(resolved)
@@ -92,11 +104,11 @@ def input_packet_error(session, meeting_id, owner, brief, manifest, reuse):
         _, calculations = comparison_data(DraftBrief.model_validate(resolved), as_of=utcnow().astimezone(ZoneInfo(resolved.get("timezone", "America/Phoenix"))).date())
         refs = {item["id"] for item in passages + imported_claims + calculations}
         packet = ProviderRequest(future_run_id, "step_preflight", "proposal", "openai", resolved,
-            passages, [], frozenset(refs), 3072, 90, calculations=tuple(calculations), claims=tuple(imported_claims)).packet()
+            passages, [], frozenset(refs), 3072, 90, calculations=tuple(calculations), claims=tuple(imported_claims), real_model_v0=real_model_v0).packet()
         import json
         encoded = len(json.dumps(packet, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode())
         # Imported items gain child IDs/provenance/hash metadata at Start.
-        if encoded + 500 * len(reuse) > MAX_INITIAL_PACKET_BYTES:
+        if encoded + 500 * len(reuse) > ceilings.initial_packet_bytes:
             raise BudgetDenied("context_limit_downstream_reserve")
     except ProviderFailure:
         return "context_limit_packet_bytes", "The complete UTF-8 evidence packet exceeds the provider context limit. Select shorter excerpts before starting."
@@ -134,7 +146,7 @@ def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=D
         parent_replacement = capture_parent_replacement(session, draft, owner)
         configuration = run_configuration(request.app.state.settings, body.mode)
         blockers, warnings = [], []
-        packet_error = input_packet_error(session, meeting_id, owner, draft.payload, manifest, reuse)
+        packet_error = input_packet_error(session, meeting_id, owner, draft.payload, manifest, reuse, real_model_v0=run_uses_real_model_v0(configuration))
         if packet_error:
             blockers.append(packet_error[1])
         if body.mode == "live" and not configuration.get("funded"):
@@ -188,7 +200,8 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
                 raise ClaimRejected("Parent selection changed after preflight")
         except ValueError:
             fail("reuse_scope_invalid", "Selected parent content changed after preflight; review it again")
-        packet_error = input_packet_error(session, meeting_id, owner, draft.payload, row.payload["input_manifest"], accepted_reuse)
+        packet_error = input_packet_error(session, meeting_id, owner, draft.payload, row.payload["input_manifest"], accepted_reuse,
+                                          real_model_v0=run_uses_real_model_v0(row.payload["configuration"]))
         if packet_error:
             fail(*packet_error)
         if row.payload["blockers"]:

@@ -16,6 +16,27 @@ OUTPUT_TOKENS = {"intake": 2048, "proposal": 3072, "critique": 1536, "evidence_r
 MAX_PACKET_BYTES = 128_000
 MAX_INITIAL_PACKET_BYTES = 48_000
 MAX_CONTRIBUTION_FOOTPRINT = 8_000
+# ROUND_ROBIN_REAL_MODEL_V0 (IMPROVEMENT_PLAN 4.1, fix #9, class a2): a run frozen with the flag measures the
+# contribution footprint instead of enforcing it, and uses these packet byte ceilings, so natural peer answers and
+# a full 24-passage selection fit. The adapter's conservative bound still refuses, before sending, any request
+# that does not fit the configured model's context window. The 24-passage and 2,000-character limits stay: every
+# run's stored evidence, report and views are built on them (rd-10's CapacityModel replaces both). Deleted with
+# the flag when token budgets land (A1.3).
+REAL_MODEL_V0_PACKET_BYTES = 400_000
+REAL_MODEL_V0_INITIAL_PACKET_BYTES = 200_000
+
+
+@dataclass(frozen=True)
+class PacketCeilings:
+    packet_bytes: int
+    initial_packet_bytes: int
+
+
+def packet_ceilings(real_model_v0: bool = False) -> PacketCeilings:
+    """The packet byte ceilings for a run with or without ROUND_ROBIN_REAL_MODEL_V0, read from the constants above when called."""
+    if real_model_v0:
+        return PacketCeilings(REAL_MODEL_V0_PACKET_BYTES, REAL_MODEL_V0_INITIAL_PACKET_BYTES)
+    return PacketCeilings(MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES)
 
 
 def contribution_footprint(output: dict) -> int:
@@ -82,6 +103,8 @@ class ProviderRequest:
     repair_diagnostics: tuple[dict, ...] = ()
     open_objections: tuple[dict, ...] = ()
     assessments: tuple[dict, ...] = ()
+    # The run's frozen ROUND_ROBIN_REAL_MODEL_V0 value (worker/tasks.py build_request); never sent to the model.
+    real_model_v0: bool = False
 
     def packet(self) -> dict:
         if self.stage == "proposal" and self.peer_outputs:
@@ -119,9 +142,10 @@ class ProviderRequest:
             raw = json.dumps(result, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
         except (ValueError, TypeError) as exc:
             raise ProviderFailure("invalid_packet", retryable=False, may_have_sent=False) from exc
-        if len(raw.encode()) > MAX_PACKET_BYTES or len(self.evidence) > 24 or any(len(str(e.get("text", ""))) > 2000 for e in self.evidence):
+        ceilings = packet_ceilings(self.real_model_v0)
+        if len(raw.encode()) > ceilings.packet_bytes or len(self.evidence) > 24 or any(len(str(e.get("text", ""))) > 2000 for e in self.evidence):
             raise ProviderFailure("context_limit", retryable=False, may_have_sent=False)
-        if self.stage in {"intake", "proposal"} and len(raw.encode()) > MAX_INITIAL_PACKET_BYTES:
+        if self.stage in {"intake", "proposal"} and len(raw.encode()) > ceilings.initial_packet_bytes:
             raise ProviderFailure("context_limit", retryable=False, may_have_sent=False)
         if not 1 <= self.max_output_tokens <= OUTPUT_TOKENS.get(self.stage, 4096) or not 0 < self.timeout_seconds <= 90:
             raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False)
@@ -155,7 +179,9 @@ class ProviderFailure(RuntimeError):
 
 
 def validate_output(output: ProviderOutput, request: ProviderRequest) -> ProviderOutput:
-    if contribution_footprint(output.model_dump(mode="json")) > MAX_CONTRIBUTION_FOOTPRINT:
+    # Under ROUND_ROBIN_REAL_MODEL_V0 the footprint is a measurement (recorded with the committed contribution in
+    # worker/tasks.py), never a reason to reject a paid, valid answer (real-llm-robustness-1).
+    if not request.real_model_v0 and contribution_footprint(output.model_dump(mode="json")) > MAX_CONTRIBUTION_FOOTPRINT:
         raise ProviderFailure("schema_invalid", retryable=True, diagnostics=({"code": "contribution_context_envelope", "path": "$", "instruction": "Return a concise complete response within the 8,000-byte downstream footprint. Preserve material objections; split no required premise or concern silently."},))
     if request.stage == "intake" and (output.claims or output.objections or output.objection_responses):
         raise ProviderFailure("schema_invalid", retryable=True, diagnostics=({"code": "unconfirmed_intake_content", "path": "claims/objections/objection_responses", "instruction": "Use questions and proposed_changes during intake; do not commit claims or objections until the brief is confirmed."},))

@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from round_robin.schemas.common import Contract
 
-from .base import MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES, MAX_CONTRIBUTION_FOOTPRINT, OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, validate_output
+from .base import MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES, MAX_CONTRIBUTION_FOOTPRINT, OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, packet_ceilings, validate_output
 from .transport import DeadlineHTTPTransport, preserve_primary_http_error
 
 
@@ -77,13 +77,19 @@ def _wire_output_schema(provider: str):
     return wire_schema(_output_schema(), provider)
 
 
-def request_contract_hash():
-    """Bind application-owned prompt, shape and correction semantics at Start."""
+def request_contract(real_model_v0: bool = False) -> dict:
+    """The application-owned prompt, shape and correction semantics that preflight freezes into a run.
+
+    A run frozen with ROUND_ROBIN_REAL_MODEL_V0 binds the flagged contract: the contribution footprint is
+    measured, never enforced or stated in the instructions, and the raised packet byte ceilings apply. The flag's
+    request field is bound by that section, not by packet_fields, so the standard contract, and its hash,
+    are exactly what they were before the flag existed.
+    """
     contract = {"system": SYSTEM, "stage_instructions": STAGE_INSTRUCTIONS, "output_schema": _output_schema(),
         "wire_output_schemas": {provider: _wire_output_schema(provider) for provider in KEY_NAMES},
         "claim_support": {"version": "scoped-signed-premises-v2", "circular_references": False},
         "quote_freshness": {"version": "dispatch-local-date-v2", "expired_amounts_are_unknown": True},
-        "packet_fields": sorted(ProviderRequest.__dataclass_fields__),
+        "packet_fields": sorted(name for name in ProviderRequest.__dataclass_fields__ if name != "real_model_v0"),
         "output_token_limits": OUTPUT_TOKENS, "max_packet_bytes": MAX_PACKET_BYTES,
         "max_contribution_footprint": MAX_CONTRIBUTION_FOOTPRINT,
         "max_initial_packet_bytes": MAX_INITIAL_PACKET_BYTES,
@@ -93,7 +99,16 @@ def request_contract_hash():
             "complete_object_required": True, "intake_requires_confirmation": True},
         "correction": {"maximum_iterations": 1, "original_limits_retained": True,
             "current_synthesis_required": True, "independent_audit_required": True}}
-    return hashlib.sha256(json.dumps(contract, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    if real_model_v0:
+        ceilings = packet_ceilings(True)
+        contract.update(max_packet_bytes=ceilings.packet_bytes, max_initial_packet_bytes=ceilings.initial_packet_bytes, max_contribution_footprint=None,
+            real_model_v0={"version": "real-model-v0-fix9", "contribution_footprint": "measured_not_enforced", "footprint_instruction": False})
+    return contract
+
+
+def request_contract_hash(real_model_v0: bool = False):
+    """Bind application-owned prompt, shape and correction semantics at Start (request_contract)."""
+    return hashlib.sha256(json.dumps(request_contract(real_model_v0), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
 class HTTPProvider:
@@ -122,7 +137,10 @@ class HTTPProvider:
     def _payload(self, request: ProviderRequest) -> tuple[str, dict, dict]:
         packet = json.dumps(request.packet(), ensure_ascii=False, separators=(",", ":"))
         schema = _wire_output_schema(self.provider)
-        instructions = SYSTEM + " " + STAGE_INSTRUCTIONS.get(request.stage, "") + " Keep the response concise: downstream footprint is limited to 8,000 UTF-8 bytes, counted as three times canonical output bytes plus 640 bytes per claim, objection, dissent, critical defect or objection response. Preserve every material concern; use precise short statements."
+        instructions = SYSTEM + " " + STAGE_INSTRUCTIONS.get(request.stage, "")
+        if not request.real_model_v0:
+            # The legacy footprint sentence; a run frozen with ROUND_ROBIN_REAL_MODEL_V0 neither states nor enforces it.
+            instructions += " Keep the response concise: downstream footprint is limited to 8,000 UTF-8 bytes, counted as three times canonical output bytes plus 640 bytes per claim, objection, dissent, critical defect or objection response. Preserve every material concern; use precise short statements."
         if request.repair:
             instructions += " Repair the previous invalid response using repair_diagnostics. Check JSON paths and permitted IDs. Return a complete corrected object; diagnostics grant no new evidence or permissions."
         if self.provider == "openai":

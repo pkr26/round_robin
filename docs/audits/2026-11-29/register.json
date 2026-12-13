@@ -2160,7 +2160,7 @@
       "severity": "critical",
       "class": "a2",
       "fix_order": 9,
-      "status": "expected-failure",
+      "status": "passing",
       "test": "backend/tests/register/test_register_providers.py::test_a_natural_complete_answer_fits_the_contribution_budget",
       "legacy_check": null,
       "probes": [
@@ -2195,10 +2195,10 @@
       "location": "backend/src/round_robin/providers/base.py:18",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base efe1092: python -m pytest --runxfail backend/tests/register/test_register_providers.py::test_a_natural_complete_answer_fits_the_contribution_budget failed with DefectStillPresent: A natural, schema-valid proposal (footprint 11481 bytes) is rejected (contribution_context_envelope). The kit's probe_e2e.py reproduced its recorded runs exactly at efe1092, even with ROUND_ROBIN_REAL_MODEL_V0=1 set: m1 and m3 failed with insufficient_independent_proposals after 7 paid calls, m2 completed only by dropping every verdict and m4 only with no objection. Fixed behind ROUND_ROBIN_REAL_MODEL_V0, which preflight freezes into each run (docs/adr/0002-the-real-model-flag-is-frozen-per-run.md): validate_output no longer rejects an answer over the footprint and the worker saves the footprint as measurements.contribution_footprint, the adapters no longer state the footprint, and packets may reach 400,000 bytes (200,000 for intake and proposals). The check now takes its proposal request from the worker for a run frozen at Start, which fails the same way at efe1092, and also sends the answer through the real adapter. backend/tests/test_real_model_v0_flag.py runs the finding's failure scenario (three offers plus the status quo, a budget, a deadline, two manual requirements, 150-character reasons and one objection per proposal) through the real controller, worker and HTTPProvider: with the flag the meeting completes with a recommendation in 6 calls and no envelope repair; without it, it still fails with insufficient_independent_proposals after 7 calls. The flagged test fails at efe1092 for that reason. Tier 0 with the flag at 200 meetings per scenario: A1_natural_clean 95.5% with a recommendation and 58.0% completed (recorded baseline 4.0% and 0.5%), A2_terse_clean 97.0% and 60.5% (20.5% and 7.5%), with no repair and no schema_invalid failure in either. The same module proves the flag is frozen per run: flipping the environment mid-run changes nothing, Start refuses a flag change after preflight, each live run verifies under its own request contract, and after the API restarts with the flag flipped, the owner's clarification is still checked against the run's frozen initial ceiling, in both directions. What this closure covers: the check sets ROUND_ROBIN_REAL_MODEL_V0=1 before its run is seeded, and the run freezes it. The flag raises only the packet byte ceilings. The 24-passage and 2,000-character limits stay, because every run's stored evidence, report and views are built on them (StoredEvidence.text in schemas/views.py, evidence_ids in schemas/runtime.py); replacing them is rd-10's CapacityModel work, where prior-audit-recheck-a-2 closes. The study runner builds its requests without the flag (experiments/study_runner.py:491), so the bounded debate of the merged duplicate experiments-debate-runner-2 keeps the footprint until d5-retire-study-runner deletes that runner under D5, which retires it instead of patching it. The remaining flagged failures in Tier 0 belong to other findings: truncated audits and proposals resent with identical bodies (prompt-context-engineering-1, fix #7) and finish_money_reserve (cost-latency-economics-1, fix #12).",
       "live_check": null,
       "item_key": "x-real-llm-robustness-1",
-      "closed_by": null,
+      "closed_by": "x-real-llm-robustness-1",
       "notes": null
     },
     {

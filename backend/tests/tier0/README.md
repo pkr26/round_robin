@@ -150,14 +150,28 @@ uv run python -m backend.tests.tier0 --check --samples 100 --shard 2/4   # one C
 uv run python -m backend.tests.tier0 --check --scenarios chaos_0_no_fault
 uv run python -m backend.tests.tier0 --samples 200 --scenarios A1_natural_clean,C3_oracle_think2000 --output tier0.json
 uv run python -m backend.tests.tier0 --record --code-under-test "main at abc1234 plus fix #7"   # re-record the baseline
+ROUND_ROBIN_REAL_MODEL_V0=1 uv run python -m backend.tests.tier0 --samples 200 --output tier0-flagged.json   # measure the real-model flag
 ```
 
 `--workers` defaults to one per CPU, up to 8. Exit status: 0 passed, 1 the gate
 failed (a metric left its band, a meeting crashed, the prompts or the
 calibration changed, a chaos scenario failed, or an isolation check failed) or
 `--record` refused, 2 usage error, 3 environment refused (provider credentials
-set, or no recorded profile for that sample size), 4 the harness could not run
-its meetings.
+set, no recorded profile for that sample size, or `ROUND_ROBIN_REAL_MODEL_V0`
+set for `--check` or `--record`), 4 the harness could not run its meetings.
+
+**The real-model flag.** With `ROUND_ROBIN_REAL_MODEL_V0=1` in the environment,
+every meeting is frozen with the Phase-0 flag (IMPROVEMENT_PLAN 4.1; docs/adr/0002),
+so a run without `--check` measures the flagged product, and its output records
+`"real_model_v0": true`. `baseline.json` measures the product with the flag off,
+so `--check` and `--record` refuse it. The wire probe sends the flag too, so a
+flagged run checks that its meetings sent exactly the flagged prompts, which have
+no footprint sentence. The oracle still fits the legacy 8,000-byte footprint when
+its instructions state none (`model.stated_limit`, part of the frozen
+calibration), so the flag moves the natural and terse scenarios and leaves the
+oracle ones almost unchanged. When the flag was added, 200 meetings of each
+scenario showed one change among the oracle scenarios: in B1_oracle_mix, the
+oracle under the per-call fault mix, one meeting fewer ended with a recommendation.
 
 `scripts/verify.py` runs the 100-sample gate (so `pnpm verify` and `pnpm audit:full`
 do), the CI workflow runs it in four shards with an 8-minute limit each, and a

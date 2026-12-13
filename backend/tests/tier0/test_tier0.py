@@ -593,6 +593,17 @@ def test_the_chaos_runner_shares_one_database_between_two_meetings_and_b_complet
     assert not [path for path in tmp_path.iterdir() if path.name.startswith(RUN_FOLDER_PREFIX)], "the parent removes its run folder"
 
 
+def test_the_gate_and_the_record_refuse_the_real_model_flag(tmp_path):
+    """baseline.json measures the product with ROUND_ROBIN_REAL_MODEL_V0 off: a flagged run is a measurement, never the gate or a record."""
+    path = tmp_path / "baseline.json"
+    path.write_bytes(gate.BASELINE.read_bytes())
+    for arguments in (("--check", "--samples", "20", "--scenarios", "chaos_0_no_fault"), ("--record", "--code-under-test", "test")):
+        refused = tier0(*arguments, "--baseline", str(path), env={"ROUND_ROBIN_REAL_MODEL_V0": "1"}, timeout=90)
+        assert refused.returncode == 3, _gate_output(refused)[-3000:]
+        assert "ROUND_ROBIN_REAL_MODEL_V0" in refused.stderr and "== " not in refused.stdout
+    assert path.read_bytes() == gate.BASELINE.read_bytes()
+
+
 def test_the_chaos_runner_fails_when_meeting_b_cannot_complete():
     broken = tier0("--check", "--scenarios", "chaos_0_no_fault", "--sabotage", "break-meeting-b")
     assert broken.returncode == 1, _gate_output(broken)[-3000:]

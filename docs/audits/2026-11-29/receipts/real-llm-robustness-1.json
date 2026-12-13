@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "entry": "real-llm-robustness-1",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_providers.py::test_a_natural_complete_answer_fits_the_contribution_budget",
+  "legacy_check": null,
+  "closed_by": "x-real-llm-robustness-1",
+  "inputs": {
+    "sha256": "44150b2a74ce2e4fa3b799625281bba3f632adbec0d938546d8ff484224be2b1",
+    "files": 1189
+  },
+  "recorded_at": "2026-12-13T14:50:44+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_providers.py::test_a_natural_complete_answer_fits_the_contribution_budget"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-13T14:50:17+00:00",
+      "seconds": 4.63,
+      "nodes": {
+        "backend/tests/register/test_register_providers.py::test_a_natural_complete_answer_fits_the_contribution_budget": "passed"
+      },
+      "files": {},
+      "output_sha256": "39ee52f2529decb0231459c48e95eaebf976a6093ebc136f3533450da0a8704c",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (59 expected-failure, 1 requires-live-conformance, 249 needs-port, 55 needs-reproduction, 5 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n1 passed in 4.34s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_real_model_v0_flag.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-13T14:50:22+00:00",
+      "seconds": 9.235,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "9627442bb0df01d4a59249979b6a4e9c09991ceb7f526c94a7e6916cfd540c0c",
+      "output_tail": "..................................                                       [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (59 expected-failure, 1 requires-live-conformance, 249 needs-port, 55 needs-reproduction, 5 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n34 passed, 2 warnings in 8.82s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "20"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-13T14:50:31+00:00",
+      "seconds": 12.146,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "0d8197c366c08a4060f64b0809d798adf2f4bd9350d5078868a7a00ebdcb928b",
+      "output_tail": "t=90.0, mean_calls=7.8, mean_repairs=0, mean_identical_body_retries=0, over_footprint_first_attempt_pct=0.0, median_first_footprint=7116\n   status {'completed_with_limitations': 10, 'completed': 10}; stops {'independent_audit_incomplete_or_negative': 10, 'protocol_complete': 10}; step failures {}\n   wrong picks by cause {'the corrected synthesis kept a wrong pick': 1}\n== Q3_wrong_chair_caught (n=20): with_recommendation_pct=100.0, full_completed_pct=50.0, failed_pct=0.0, intake_unavailable_pct=0.0, correct_pick_pct=95.0, wrong_pick_pct=5.0, missed_pct=0.0, proposal_correct_pct=76.67, correction_pct=95.0, mean_calls=7.95, mean_repairs=0, mean_identical_body_retries=0, over_footprint_first_attempt_pct=0.0, median_first_footprint=7183\n   status {'completed_with_limitations': 10, 'completed': 10}; stops {'independent_audit_incomplete_or_negative': 10, 'protocol_complete': 10}; step failures {}\n   wrong picks by cause {'correction refused: a stage had used its call ceiling': 1}\n== Q4_wrong_chair_rubber_stamp (n=20): with_recommendation_pct=100.0, full_completed_pct=90.0, failed_pct=0.0, intake_unavailable_pct=0.0, correct_pick_pct=0.0, wrong_pick_pct=100.0, missed_pct=0.0, proposal_correct_pct=85.0, correction_pct=30.0, mean_calls=6.65, mean_repairs=0, mean_identical_body_retries=0, over_footprint_first_attempt_pct=0.0, median_first_footprint=7047\n   status {'completed': 18, 'completed_with_limitations': 2}; stops {'protocol_complete': 18, 'independent_audit_incomplete_or_negative': 2}; step failures {}\n   wrong picks by cause {'the first audit approved it': 20}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 3, 'execute': 12}\nTIER 0 GATE PASSED: 13 outcome scenarios x 20 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 1 chaos scenario(s) passed.\nTier 0: 13 scenarios x 20 meetings and 1 chaos scenario(s) in 11.8s on 8 worker processes."
+    }
+  ]
+}

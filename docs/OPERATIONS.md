@@ -31,6 +31,7 @@ uv run python scripts/dev.py --skip-services
 | `ROUND_ROBIN_ENV` | `development`; the identity is accepted only over loopback with allowed Host/Origin and no external proxy headers |
 | `ROUND_ROBIN_EXECUTION_MODE` | `simulated` |
 | `ROUND_ROBIN_PAID_ACCESS` | `0` |
+| `ROUND_ROBIN_REAL_MODEL_V0` | `0`; only `1` turns on the Phase-0 real-model flag, which preflight freezes into each run (see 'The real-model flag (Phase 0)' below) |
 | `ROUND_ROBIN_TASK_QUEUE` | `round_robin`; verification uses a separate generated queue |
 
 The saved sample remains fictional. Simulated runs process the user's actual saved brief through simulated adapters and retain that label in their reports. Saving or correcting a draft, preflight, reading evidence and exporting an existing report require no inference.
@@ -97,6 +98,17 @@ pnpm --filter @round-robin/web dev
 ```
 
 Live preflight also freezes the concrete request contract: the system instruction, strict output schema, request fields, output-token and packet bounds, and the correction policy. Each live dispatch checks this hash against the running code as well as the pinned operator configuration. A queued or resumed run with an absent or mismatched hash stops before a new send; a matching version label alone is insufficient. Preserve its original results and usage, then obtain a fresh preflight and explicit Start for the updated contract. Do not edit a saved hash or reset counters to resume old authority.
+
+### The real-model flag (Phase 0)
+
+`ROUND_ROBIN_REAL_MODEL_V0=1` turns on the interim patches that let real models take part before the Council replaces this engine (IMPROVEMENT_PLAN 4.1 and 7.2; [ADR 0002](adr/0002-the-real-model-flag-is-frozen-per-run.md)). Only the exact value `1` turns it on. Set it in the API's environment: preflight freezes it into the run's configuration and request contract, and the run keeps it until it ends, whatever the setting is later. If it changes between preflight and Start, Start refuses the preflight as stale. A run started with the flag:
+
+- measures each contribution's downstream footprint (three times its canonical bytes plus 640 bytes for each claim, objection, critical defect, dissent or objection response) and saves it with the contribution as `measurements.contribution_footprint`. It no longer rejects a paid, valid answer whose footprint exceeds 8,000 bytes, and no longer tells the advisers to fit one;
+- accepts packets of up to 400,000 bytes, and up to 200,000 bytes for intake and proposals (without the flag, 128,000 and 48,000), so that natural peer answers and a full selection of 24 passages fit. The 24-passage and 2,000-character passage limits are unchanged, and each adapter still refuses, before sending, a request that does not fit the configured model's context window.
+
+Preflight, Start and the owner's clarification check the input against the run's own initial ceiling, the one its intake and proposal requests use. A clarification uses the run's frozen value even after the API restarts with the flag changed. None of them yet compares the input with the configured model's context window (SESSION-RUNTIME-02). The adapter counts each byte of the whole request as a token, and the window is 128,000 tokens unless the provider configuration sets `context_window_tokens`. With that default and a 4,096-token output bound, the largest proposal packet an adapter sends is about 110,000 bytes of plain text, and less when the text has many characters that JSON escapes or the output bound is larger. A flagged run with a larger input can pass preflight and then stop at intake or proposals with `context_limit`, before anything is sent or charged. Public research, which is off by default, keeps the standard rule: it adds passages only while the proposal packet stays within 48,000 bytes, and a flagged run whose own input is already larger gets no research passages (research records the `downstream_context_reserve` limitation).
+
+Meetings run with the flag are experimental (IMPROVEMENT_PLAN, Phase 0b). The flag is deleted when token budgets replace these limits. The test suite runs with the flag off: `backend/tests/conftest.py` removes an exported `ROUND_ROBIN_REAL_MODEL_V0`, so `uv run pytest -q` also works from the API's shell, and each flagged test sets the flag itself.
 
 The UI exposes live mode when the service reports a configured live profile. The user must still inspect the exact draft, recipients, approved public terms, protocol, limits and expiry, then Start. A preflight expires after ten minutes and can create only one run. Initial admission expires thirty minutes after accepted Start. Replaying the original command UUID reconciles its existing outcome; it does not create a fresh allowance.
 

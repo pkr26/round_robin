@@ -3,7 +3,7 @@
 from datetime import datetime
 
 from pydantic import ValidationError
-from round_robin.configuration import settings
+from round_robin.configuration import run_uses_real_model_v0, settings
 from round_robin.database.models import utcnow
 from round_robin.database.services import canonical_hash
 from round_robin.operations.config_files import read_operator_configuration
@@ -55,7 +55,8 @@ def verify_frozen_configuration(run, *, operator_settings=None):
         if configured.deployment_epoch != run.deployment_epoch:
             raise BudgetDenied("execution_epoch_changed")
         from round_robin.providers.http import request_contract_hash
-        if run.configuration.get("request_contract_hash") != request_contract_hash():
+        # The contract the run froze, with or without ROUND_ROBIN_REAL_MODEL_V0; an edited flag no longer matches it.
+        if run.configuration.get("request_contract_hash") != request_contract_hash(run_uses_real_model_v0(run.configuration)):
             raise BudgetDenied("frozen_request_contract_changed")
     except BudgetDenied:
         raise

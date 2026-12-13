@@ -312,8 +312,10 @@ def clarify(run_id: str, body: Clarification, request: Request, owner=Depends(re
         if body.brief.selected_attachment_ids != run.input_snapshot.get("selected_attachment_ids", []) or [item.model_dump() for item in body.brief.public_research_terms] != run.input_snapshot.get("public_research_terms", []):
             fail("input_scope_invalid", "Clarification cannot add attachments or change approved public scope")
         from .preflight import input_packet_error
+        from round_robin.configuration import run_uses_real_model_v0
         packet_error = input_packet_error(session, run.meeting_id, owner, body.brief.model_dump(mode="json"),
-            run.configuration.get("input_manifest", []), run.configuration.get("reuse_manifest", []))
+            run.configuration.get("input_manifest", []), run.configuration.get("reuse_manifest", []),
+            real_model_v0=run_uses_real_model_v0(run.configuration))
         if packet_error:
             fail(*packet_error)
         from round_robin.orchestration.admission import ensure_queue_capacity

@@ -10,6 +10,7 @@ import time
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from round_robin.configuration import run_uses_real_model_v0
 from round_robin.database.models import Attempt, BudgetOperation, DeletionRecord, EvidenceRecord, Meeting, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue, new_id
 from round_robin.database.session import SessionLocal
@@ -19,7 +20,7 @@ from round_robin.orchestration.budget import BudgetDenied, active_elapsed, amoun
 from round_robin.orchestration.controller import advance_run, finalize_run, intake_evidence_view, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
 from round_robin.orchestration.policies import plan_recovery
-from round_robin.providers.base import OUTPUT_TOKENS, ProviderFailure, ProviderRequest
+from round_robin.providers.base import OUTPUT_TOKENS, ProviderFailure, ProviderRequest, contribution_footprint
 from round_robin.providers.http import configured_provider
 from .app import celery_app
 
@@ -68,7 +69,8 @@ def build_request(session, run, step):
     issues = [] if step.stage in {"proposal", "intake"} else open_objection_packet(session, run)
     return ProviderRequest(run.id, step.id, step.stage, step.role_slot_id, brief, evidence, peers, frozenset(references), OUTPUT_TOKENS.get(step.stage, 2048), timeout, step.calls > 0 and step.error_code in {"schema_invalid", "malformed_response", "invalid_reference"}, tuple(calculations), tuple(claims), cost_as_of=cost_as_of.isoformat(),
         repair_diagnostics=tuple(run.configuration.get("step_dispatch", {}).get(step.id, {}).get("repair_diagnostics", [])),
-        open_objections=tuple(issues), assessments=tuple(current_assessments(run, {item["id"]: item for item in evidence}, now=dispatched_at)))
+        open_objections=tuple(issues), assessments=tuple(current_assessments(run, {item["id"]: item for item in evidence}, now=dispatched_at)),
+        real_model_v0=run_uses_real_model_v0(run.configuration))
 
 
 def _settle_failure(session, run, step, failure):
@@ -362,7 +364,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         if result:
                             record_outcome(session, run, step.provider)
                             step.status, step.error_code = "succeeded", None
-                            step.result_json = {"output": committed_output, "usage": result.usage, "simulated": result.simulated, "actual_provider": result.actual_provider, "actual_model": result.actual_model, "attempt_id": attempt_id}
+                            contribution = {"output": committed_output, "usage": result.usage, "simulated": result.simulated, "actual_provider": result.actual_provider, "actual_model": result.actual_model, "attempt_id": attempt_id}
+                            if request.real_model_v0:
+                                # ROUND_ROBIN_REAL_MODEL_V0: the legacy footprint of the accepted answer is measured, not enforced.
+                                contribution["measurements"] = {"contribution_footprint": contribution_footprint(result.output.model_dump(mode="json"))}
+                            step.result_json = contribution
                             attempt.response_json = step.result_json
                             step.lease_owner, step.lease_expires_at = None, None
                             qualifying = bool(not result.simulated and step.stage in {"proposal", "synthesis"} and any(constraint.basis_refs and constraint.reason for constraint in result.output.constraints))

@@ -4,6 +4,8 @@ Production credentials cause collection to stop before fixtures can erase them.
 Tests may inject synthetic sentinel keys to exercise rejection paths. IP sockets
 deny all destinations by default. Explicit ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1
 permits only loopback disposable services, including a post-resolution IP check.
+The suite tests the product with the real-model flag off: an exported
+ROUND_ROBIN_REAL_MODEL_V0 is removed, and a test that needs the flag sets it.
 """
 
 from __future__ import annotations
@@ -35,8 +37,14 @@ class OfflineNetworkBlocked(RuntimeError):
 
 _SESSION_BOUNDARY = pytest.MonkeyPatch()
 
+#: The Phase-0 real-model flag (docs/adr/0002-the-real-model-flag-is-frozen-per-run.md). An operator who turned it
+#: on for the API may run the suite from the same shell; its tests assert the product without the flag.
+REAL_MODEL_FLAG = "ROUND_ROBIN_REAL_MODEL_V0"
+
 
 def pytest_configure(config: pytest.Config) -> None:
+    # Before any test module reads Settings; every subprocess a test starts inherits the removal.
+    _SESSION_BOUNDARY.delenv(REAL_MODEL_FLAG, raising=False)
     # The audit register (docs/audits/2026-11-29/REGISTER.md) decides how each
     # linked test runs; a broken register or binding stops the run.
     import audit_register

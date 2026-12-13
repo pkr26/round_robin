@@ -414,10 +414,14 @@ def wire_prompts() -> dict:
     the footprint and repair sentences written inline in ``_payload`` are covered as
     well as the system prompt and the stage instructions. Returns the digest of the
     whole map, the digest per provider, stage and attempt kind, and the texts by digest.
+    The probe requests carry the ROUND_ROBIN_REAL_MODEL_V0 value that the meetings'
+    configuration froze, so a flagged measurement probes the prompts its meetings send.
     """
+    from round_robin.configuration import run_uses_real_model_v0
     from round_robin.providers.base import OUTPUT_TOKENS, ProviderFailure, ProviderRequest
     from round_robin.providers.http import HTTPProvider
     configuration = live_configuration()
+    flagged = run_uses_real_model_v0(configuration)
     sent, texts = {}, {}
     for provider in PROVIDERS:
         captured = []
@@ -430,7 +434,7 @@ def wire_prompts() -> dict:
         for stage in STAGE_ORDER:
             for kind in ("first", "repair"):
                 request = ProviderRequest("run_tier0_wire_probe", f"step_tier0_wire_probe_{stage}", stage, "tier0_wire_probe", {}, [], [], frozenset(),
-                                          min(1024, OUTPUT_TOKENS.get(stage, 1024)), 30.0, repair=kind == "repair")
+                                          min(1024, OUTPUT_TOKENS.get(stage, 1024)), 30.0, repair=kind == "repair", real_model_v0=flagged)
                 captured.clear()
                 try:
                     adapter.generate(request)

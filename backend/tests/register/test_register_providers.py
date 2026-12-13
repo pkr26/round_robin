@@ -7,7 +7,6 @@ with synthetic keys: nothing leaves the process.
 
 from __future__ import annotations
 
-from datetime import date
 from decimal import Decimal
 import json
 import re
@@ -21,9 +20,8 @@ from register_support import ScriptedAdviser, drain, factory, meeting_brief, ref
 from round_robin.database.models import Run, Step
 from round_robin.fixtures import sample_brief
 from round_robin.orchestration.admission import lock_work_run
-from round_robin.orchestration.controller import advance_run, resolved_brief
-from round_robin.orchestration.reporting import comparison_data
-from round_robin.providers.base import OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, contribution_footprint, validate_output
+from round_robin.orchestration.controller import advance_run
+from round_robin.providers.base import ProviderFailure, ProviderOutput, ProviderRequest, contribution_footprint, validate_output
 from round_robin.providers.http import HTTPProvider
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.schemas.briefs import DraftBrief
@@ -155,33 +153,37 @@ def test_stop_reasons_cached_tokens_and_the_reported_model_map_correctly():
     assert_corrected(not terminal, f"HTTP 408 and 409 are terminal, so one request timeout or conflict fails the stage: {terminal}")
 
 
-def natural_proposal():
-    """The sample brief's natural proposal: one 150-character reason per option and requirement."""
-    run_id = "run_" + "0" * 32
-    brief, _ = resolved_brief(sample_brief().model_dump(mode="json"))
-    _, calculations = comparison_data(DraftBrief.model_validate(brief), as_of=date(2026, 11, 29))
-    from round_robin.orchestration.controller import _evidence_id
-    quote = {option["id"]: _evidence_id(run_id, f"structured:{option['cost_components'][0]['source_ref']}") for option in brief["options"]}
-    calculation = {option["id"]: item["id"] for option, item in zip(brief["options"], calculations)}
+def natural_proposal(factory):
+    """The sample brief's natural proposal, one 150-character reason per option and requirement, answering the
+    proposal request the worker builds for a run whose configuration was frozen at Start (seed's run_configuration)."""
+    run_id = seed(factory, suffix="rlr1")
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, run_id))
+        intake = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "intake"))
+    execute_step(intake, session_factory=factory, adapter_registry={provider: SimulatedProvider(provider) for provider in ("openai", "anthropic", "google")})
+    with factory.begin() as session:
+        run = lock_work_run(session, run_id)
+        step = session.scalar(select(Step).where(Step.run_id == run_id, Step.stage == "proposal").order_by(Step.provider).limit(1))
+        assert step is not None and step.status == "pending", run.status
+        request = build_request(session, run, step)
+    brief = request.brief
+    calculation = {option["id"]: item["id"] for option, item in zip(brief["options"], request.calculations)}
     cost_requirements = {item["id"] for item in brief["hard_requirements"] if item["metric"] == "total_cost"}
     reason = ("Supplier quote confirms the scope, but the written delivery date and installation slot are not yet committed. " * 2)[:149] + "."
     constraints = [{"option_id": option["id"], "requirement_id": requirement["id"], "result": "unknown", "reason": reason,
-                    "basis_refs": [calculation[option["id"]] if requirement["id"] in cost_requirements else quote[option["id"]]]}
+                    "basis_refs": [calculation[option["id"]] if requirement["id"] in cost_requirements else ref_for(request, option["id"])]}
                    for option in brief["options"] for requirement in brief["hard_requirements"]]
     output = ProviderOutput.model_validate({
         "summary": ("Option A is the provisional choice on the supplied costs; the delivery date and installation slot remain to be confirmed. " * 3)[:300],
         "recommendation_option_id": brief["options"][0]["id"], "reference_ids": sorted({ref for row in constraints for ref in row["basis_refs"]}),
         "questions": [], "assumptions": [], "constraints": constraints, "audit_passed": None, "critical_defects": [], "dissent": []})
-    request = ProviderRequest(run_id, "step_x", "proposal", "proposal", brief, [{"id": ref, "verification_status": "user_supplied", "text": "x"} for ref in sorted(set(quote.values()))],
-                              [], frozenset(quote.values()) | frozenset(calculation.values()), OUTPUT_TOKENS["proposal"], 60,
-                              calculations=tuple({"id": identity, "output": "1"} for identity in calculation.values()))
     return output, request
 
 
 @finding("real-llm-robustness-1")
-def test_a_natural_complete_answer_fits_the_contribution_budget(monkeypatch):
+def test_a_natural_complete_answer_fits_the_contribution_budget(factory, monkeypatch):
     monkeypatch.setenv(REAL_MODEL_FLAG, "1")
-    output, request = natural_proposal()
+    output, request = natural_proposal(factory)
     footprint = contribution_footprint(output.model_dump(mode="json"))
     try:
         validate_output(output, request)
@@ -189,6 +191,14 @@ def test_a_natural_complete_answer_fits_the_contribution_budget(monkeypatch):
     except ProviderFailure as failure:
         rejected = failure
     assert_corrected(rejected is None, f"A natural, schema-valid proposal (footprint {footprint} bytes) is rejected: {getattr(rejected, 'diagnostics', None)}")
+    # Through the real adapter: the answer is accepted, and the request never asked the adviser to fit the 8,000-byte footprint.
+    answer = {"id": "resp_rlr1", "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(output.model_dump(mode="json"))}]}],
+              "usage": {"input_tokens": 6000, "output_tokens": 1200, "input_tokens_details": {"cached_tokens": 0}}}
+    adapter, sent = capture("openai", answer)
+    outcome = failure_of(adapter, request)
+    assert len(sent) == 1
+    assert_corrected(not isinstance(outcome, ProviderFailure) and "footprint" not in sent[0]["instructions"],
+                     f"The adapter states the footprint to a natural adviser or rejects its answer ({getattr(outcome, 'code', None)}): {sent[0]['instructions'][-300:]}")
 
 
 @finding("real-llm-robustness-4")

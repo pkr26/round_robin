@@ -36,12 +36,31 @@ def _canonical_public_origin(value: str) -> str:
     return f"https://{host}" + (f":{port}" if port not in {None, 443} else "")
 
 
+#: The run-configuration key that freezes ROUND_ROBIN_REAL_MODEL_V0 for one run (IMPROVEMENT_PLAN 7.2, class a2).
+REAL_MODEL_V0_KEY = "real_model_v0"
+
+
+def run_uses_real_model_v0(configuration) -> bool:
+    """Whether a run was started under ROUND_ROBIN_REAL_MODEL_V0.
+
+    The flag is read from the environment once, into Settings, and preflight
+    freezes it into the run's configuration (api/preflight.py run_configuration).
+    Every later step reads it from here, never from the environment, so a run
+    never changes behaviour mid-flight. A run frozen without the key, including
+    every run started before the flag existed, keeps the standard behaviour.
+    """
+    return isinstance(configuration, dict) and configuration.get(REAL_MODEL_V0_KEY) is True
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_DATABASE_URL", "postgresql+psycopg://round_robin:round_robin_local@127.0.0.1:55432/round_robin"))
     development: bool = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_ENV", "development") == "development")
     execution_mode: str = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_EXECUTION_MODE", "simulated"))
     paid_access_enabled: bool = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_PAID_ACCESS", "0") == "1")
+    # The Phase-0 real-model survival flag (IMPROVEMENT_PLAN 4.1 and 7.2), the switch for every interim (a2) patch.
+    # On only when exactly "1"; preflight freezes it into each run (run_uses_real_model_v0).
+    real_model_v0: bool = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_REAL_MODEL_V0", "0") == "1")
     provider_config_file: Path | None = field(default_factory=lambda: Path(os.environ["ROUND_ROBIN_PROVIDER_CONFIG_FILE"]) if os.environ.get("ROUND_ROBIN_PROVIDER_CONFIG_FILE") else None)
     deployment_epoch: int = field(default_factory=lambda: int(os.environ.get("ROUND_ROBIN_DEPLOYMENT_EPOCH", "1")))
     artifact_directory: Path = field(default_factory=lambda: Path(os.environ.get("ROUND_ROBIN_ARTIFACT_DIRECTORY", ".local/artifacts")))
