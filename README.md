@@ -46,6 +46,17 @@ and the frontend tests run; every other entry gains its check when the work item
 that owns it ports the audit's probe. A finding is never dropped between cycles,
 and it closes only with proof: a passing check of the corrected behaviour, or
 recorded evidence that the defect no longer reproduces or that its code was deleted.
+Meeting outcomes are measured by the [Tier 0 benchmark](backend/tests/tier0/README.md),
+which `pnpm verify`, `pnpm audit:full` and CI run: synthetic meetings with
+realistic fake models (natural-length, provider-shaped answers from advisers that
+follow the instructions they are actually sent) go through the production request
+builders, HTTP adapters, worker, ledger and saved report, each with an answer key,
+and `--check` fails when completion, recommendation or decision-quality rates
+leave the recorded baseline, when a meeting crashes, when the instruction text
+sent to the advisers changes in any words, or when a chaos scenario lets a fault
+in one meeting stop an unrelated one. That baseline records today's poor outcomes:
+for example, naturally verbose advisers get a recommendation in about 4% of
+meetings (the 2026-11-29 audit measured 3%).
 Earlier audits remain historical records, including the [exhaustive audit](docs/evidence/exhaustive-audit/REPORT.md)
 with its independent domain reviews and cross-reviews, adversarial regressions,
 actual service/browser/native checks, dependency scans and strict coverage
@@ -95,6 +106,7 @@ Useful checks and tools:
 
 ```sh
 uv run pytest -q
+uv run python -m backend.tests.tier0 --check --samples 100   # Tier 0 meeting benchmark
 pnpm contracts:check
 uv run python scripts/scenario_summary.py --check
 uv run python -m experiments.evaluation validate

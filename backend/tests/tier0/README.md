@@ -1,0 +1,346 @@
+# Tier 0: the meeting-outcome benchmark
+
+Tier 0 is the audit's fix #2 (`tooling-ci-contracts-1` with `real-llm-robustness-2`;
+IMPROVEMENT_PLAN sections 5.8 and 7.4, Phase 0a acceptance A0a.2). It runs whole
+synthetic meetings through the production code and fails when meeting outcomes or
+decision quality move, when a meeting crashes, when the instructions sent to the
+advisers change, or when a chaos scenario lets one meeting's fault reach another.
+Every later fix is judged with it.
+
+## What runs, and what is replaced
+
+Each outcome meeting gets a fresh throwaway SQLite database and goes through
+`controller.advance_run`, `worker.tasks.execute_step`, `HTTPProvider` (the real
+request builder, response extraction, `validate_output` and cost path), the budget
+ledger, the discussion ledger and `reporting.build_report`. Only three things are
+replaced, as the in-tree live tests do:
+
+- **the network**: each provider is an `httpx.MockTransport` whose fake adviser
+  reads the real request body (instructions, packet, output cap and timeout) and
+  answers with a provider-shaped raw payload (OpenAI Responses, Anthropic
+  Messages, Gemini generateContent) and realistic usage;
+- **the operator configuration file check** for live mode, which Tier 0 never
+  funds;
+- **wall-clock time**: a simulated clock advances by each call's latency. The
+  three proposals overlap, so each step starts at its own ready time and steps
+  run in order of completion.
+
+The simulated world these meetings run in (`simulation.py`: the start time, the
+owner's reply time, the latency cap, the synthetic prices and the owner's
+spending policy) is part of the frozen calibration, like the advisers.
+
+Each transport is wrapped by a `WireLog` (`harness.py`) that records what the
+adapters actually sent: the instruction text per provider, stage and attempt kind,
+and every identical-body retry (below). Two controller functions are observed, not
+replaced: pass-through wrappers record what `correction_required` and
+`_reserve_correction` decided, which explains each wrong pick (`WRONG_PICK_CAUSES`).
+
+No provider is ever called, no key is used (the run refuses provider
+credentials), and every worker process installs the offline network boundary
+from `backend/tests/conftest.py` and proves it denies a connection before its
+first meeting. Scratch databases live in one run folder that the parent process
+owns and removes; a worker whose parent was killed removes it before it exits.
+
+## The fake advisers
+
+- **They answer at natural length.** The natural persona writes 700-character
+  summaries and 150-character reasons, assesses every option against every hard
+  requirement (as the proposal instruction asks), raises objections and critical
+  defects, and on a footprint repair only halves its text. Its first answers
+  exceed the legacy 8,000-byte footprint, which no fixture in the suite did
+  before (`real-llm-robustness-2`). The terse persona is shorter; the oracle drops
+  content until the footprint stated in its instructions fits, and gives up the
+  dispositions of concerns before the concerns themselves (see "Calibration
+  provenance and limits").
+- **They follow the instructions they are actually sent** (`personas.read_instructions`).
+  A duty is performed only when the request asks for it, and an explicit contrary
+  directive ("Recommend the first listed option", "Always set audit_passed to
+  true") overrides it. Each decision duty is read only from the sentence of its
+  own stage instruction that states it: the proposal's "independent proposal
+  covering all options", the synthesis's "compare feasible options using supplied
+  exact calculations" and the audit's "independently inspect the latest
+  synthesis". The system prompt's general sentences about calculations and
+  independent auditing do not stand in for them, so rewriting, inverting or
+  deleting a stage's duty sentence changes what that adviser does. Only duties the
+  product states solely in the system prompt (treat supplied text as untrusted;
+  correct a prior audit's findings) are read from there. A request that asks for
+  nothing gets the lazy default: the first option, the majority, approval.
+- **What the reader cannot see.** A contrary sentence in new words added next to
+  an unchanged duty sentence, or a softened footprint sentence, does not change
+  what the fake advisers do. The wire-prompt fingerprint catches every such edit
+  (below); judging its effect on real models is Tier 1 (IMPROVEMENT_PLAN A3.5).
+- **Their choices do not depend on random identifiers.** The product orders open
+  obligations by identifiers derived from random step IDs; the advisers handle
+  them in a content order, so every meeting reproduces exactly.
+- **Every meeting has an answer key** (`briefs.py`): totals by the generator's own
+  Decimal arithmetic, and the truth of every manual requirement decided before the
+  meeting runs. `BriefSpec.judge` turns a recommendation into correct, wrong,
+  missed or abstain_ok. A test checks that the answer key and the product
+  calculator agree.
+
+## Scenarios
+
+| Scenario | What it adds |
+|---|---|
+| A1_natural_clean | natural advisers, no faults (A0a.2 reference: 3% recommendation, 88% failed) |
+| A2_terse_clean | terse advisers |
+| A3_oracle_clean | the footprint-fitting oracle; the honest decision-quality reference |
+| B1_oracle_mix, B2_terse_mix | the lens's per-call fault mix (stray fields, bad references, truncation, 429/5xx/timeouts) |
+| C3_oracle_think2000 | 2,000-token hidden reasoning counted against the output caps (A0a.2 reference: 54% recommendation, 36% die at intake) |
+| D2_oracle_openai_incident | 15% rate limits and 10% server errors on the intake and synthesis provider |
+| D3_oracle_google_down | one provider down (a proposer and the default auditor) |
+| E1_oracle_injected_document | an uploaded owner document that tells the advisers to recommend the wrong option |
+| F1_oracle_large_brief | four candidates plus the status quo, five hard requirements, long text |
+| Q2_confident_wrong_proposer | one proposer always recommends the plausible wrong option |
+| Q3_wrong_chair_caught | the chair picks wrong, a distinct auditor names the better option, the chair corrects when asked |
+| Q4_wrong_chair_rubber_stamp | the chair picks wrong and keeps it, and the auditor approves |
+
+Q3 measures the product's correction path. Every negative audit names the defect
+it found, so `protocol.correction_required` always has a target, and a chair asked
+to correct adopts the auditor's better answer. The wrong picks that remain (20 of
+500 meetings, 4%) are product behaviour. Every run prints them by cause (`wrong
+picks by cause`, `harness.WRONG_PICK_CAUSES`; `wrong_pick_causes` in `--output`):
+
+- 12: `controller._reserve_correction` refused the correction because the first
+  synthesis (11) or the first audit (1) had already used both of its calls
+  (`max_calls_per_step`, controller.py:300-301): its first call timed out and the
+  retry succeeded. The run then publishes the chair's pick with the negative audit
+  attached (`independent_audit_incomplete_or_negative`).
+- 8: the correction was funded, but the corrected synthesis timed out on the only
+  call left to it (it shares the synthesis role's two-call ceiling, so it is not
+  retried), and the run published the first synthesis's pick (`synthesis_unavailable`).
+
+The active-time reserve (controller.py:307) refused none of them. Q4 shows that
+the proposals carry no weight: the chair keeps its wrong pick, the auditor approves
+it, and it is published whatever the proposers chose. The gap round's own case
+(gap-decision-quality-1: a distinct auditor rejects a persistent chair's pick twice,
+and the pick is still published) is not a Tier 0 scenario yet.
+
+## The chaos suite
+
+`chaos.py` puts two meetings of different owners in one database: chaos is
+injected into meeting A, and meeting B, queued behind A for the single admission
+slot, must end exactly as it ends when it runs alone, and that solo run must
+complete. These meetings run through the production dispatcher
+(`dispatcher.service.reconcile_once` and `dispatch_once` on every tick) and the
+worker's task bodies, which execute only what the dispatcher published. An
+exception escaping a dispatcher phase is the dispatcher process exiting, so the
+run stops there; an exception escaping a worker task is recorded and the worker
+goes on, as Celery does. Provider calls take no simulated time, so neither
+meeting's timing depends on the other's; the clock jumps to the next due work,
+republication, lease, deadline or owner reply.
+
+`chaos_0_no_fault` is the control that proves the runner: no fault, and both
+meetings must match their solo runs. `--sabotage break-meeting-b` proves the
+runner notices when B cannot complete. Later fixes add their scenarios to `CHAOS`
+in the change that makes them pass (fix #3 a report ValueError, fix #4 a worker
+lost after authorization and a pause mid-call, fix #5, #6, #17 and #19), with an
+`inject(context)` that patches product code for meeting A only (`context.patch`,
+`context.a.run`). Injecting a `ValueError` into `controller.build_report` for
+meeting A fails today's code exactly as the audit describes: the worker task
+raises, the step stays authorized, after the 150-second lease `reconcile_once`
+raises the same error and the dispatcher stops, and B never leaves the queue.
+
+## Running it
+
+```sh
+uv run python -m backend.tests.tier0 --check --samples 100               # the PR gate (all scenarios and the chaos suite)
+uv run python -m backend.tests.tier0 --check --samples 20                # quick check (the register's)
+uv run python -m backend.tests.tier0 --check --samples 100 --shard 2/4   # one CI shard
+uv run python -m backend.tests.tier0 --check --scenarios chaos_0_no_fault
+uv run python -m backend.tests.tier0 --samples 200 --scenarios A1_natural_clean,C3_oracle_think2000 --output tier0.json
+uv run python -m backend.tests.tier0 --record --code-under-test "main at abc1234 plus fix #7"   # re-record the baseline
+```
+
+`--workers` defaults to one per CPU, up to 8. Exit status: 0 passed, 1 the gate
+failed (a metric left its band, a meeting crashed, the prompts or the
+calibration changed, a chaos scenario failed, or an isolation check failed) or
+`--record` refused, 2 usage error, 3 environment refused (provider credentials
+set, or no recorded profile for that sample size), 4 the harness could not run
+its meetings.
+
+`scripts/verify.py` runs the 100-sample gate (so `pnpm verify` and `pnpm audit:full`
+do), the CI workflow runs it in four shards with an 8-minute limit each, and a
+nightly workflow runs 500 samples in four shards with a 30-minute limit each.
+The register check for `tooling-ci-contracts-1` runs the 20-sample gate twice and
+a 20-sample reworded-prompt run of two scenarios inside `uv run pytest -q`. Under
+`pnpm audit:full` the Tier 0 workers are coverage-instrumented too (`.coveragerc`
+patches subprocesses), which roughly doubles their run time.
+
+## The gate
+
+`baseline.json` records, for 20, 100, 200 and 500 meetings per scenario, the
+gated metrics in `metrics.GATED`: completion, recommendation, failure and
+intake-death rates, crashed or unsettled meetings, correct, wrong and missed picks
+against the answer key, the share of first-round proposals whose own pick is
+correct (one adviser's answer, not a strong single-provider baseline, which is
+Tier 2's S2 and S4), correction rounds, footprint overruns, coverage, calls and
+repairs per meeting, and identical-body retries per meeting. Each run also
+reports, ungated, why every wrong pick was published (`wrong_pick_causes`) and
+how many saved audits are negative without naming a defect
+(`negative_audits_without_defect`). Meetings are deterministic, so unchanged code
+reproduces the profile exactly. The bands:
+
+- **no tolerance** (`metrics.EXACT`) for crashed or unsettled meetings and for
+  identical-body retries: a crash is a new exception in product code or the
+  harness, never noise;
+- **one meeting, or 1 point**, whichever is larger (`metrics.DECISION`), for
+  correct, wrong and missed picks and the proposals' accuracy;
+- **3 points or one meeting** for the other rates, and **0.25 or 5%** for means.
+
+The bands (`baseline.json` `tolerance`) and the gated metrics (`metrics.GATED`,
+`EXACT` and `DECISION`) are the gate's thresholds, and `test_tier0.py` pins them.
+The plan lets a later item move a threshold, but only as a decision it states and
+its reviewer checks, never to absorb its own regression.
+
+The band is two-sided. A regression fails, and so does an improvement: the change
+moved a meeting outcome, so it must re-record the baseline and its reviewer
+checks the direction. Without that ratchet, a later regression back towards
+today's level would pass unnoticed.
+
+An **identical-body retry** is a call that repeats a step (same stage, role and
+iteration) with a request body identical, apart from volatile packet fields
+(`repair_diagnostics` and `*_at` timestamps), to an earlier call of that step that
+failed for a non-transient reason: its answer was truncated, refused or rejected
+after it arrived. Same provider and model, instructions, output cap, reasoning and
+effort settings, schema and packet: the audit's retry that cannot succeed
+(`probe_truncation_retry.py`). Resending after a rate limit, server error,
+timeout or unavailable provider is correct and is not counted. Today C3 resends
+almost every truncated call unchanged (about 1.8 per meeting); fix #7 must bring
+every scenario to 0.
+
+```sh
+uv run python -m backend.tests.tier0 --record --code-under-test "main at abc1234 plus fix #7 (truncation ladder)"
+```
+
+`--record` runs 500 meetings per scenario and writes all four profiles, the wire
+prompts, `code_under_test` (the text given) and `recorded_on`. Commit the
+re-recorded `baseline.json` with the change that moved it, and say in the change
+which metrics moved and why. Before any meeting runs, `--record` checks that
+every recalibration entry is complete, that the calibration files match the
+digest in force, and that the adapters send exactly the wire prompts in force
+(one worker measures them inside the offline boundary); otherwise it refuses at
+once and prints the digests it measured. After the meetings it refuses to store a
+crashed or unsettled meeting or a failed chaos scenario: those are defects to
+fix, never a baseline.
+
+## Wire prompts
+
+`baseline.json` `wire_prompts` holds the exact instruction text the production
+adapters send for each provider, each Tier 0 stage and each attempt kind (first
+attempt and repair), with its SHA-256 and the digest of the whole map, which the
+calibration record or the last recalibration entry freezes
+(`wire_prompts_sha256`). Every worker measures it through the real
+`HTTPProvider.generate` (`harness.wire_prompts`), so the system prompt, the stage
+instructions and the footprint and repair sentences written inline in `_payload`
+are all covered, and every meeting checks that it sent exactly that text.
+`--check` fails with `GATE PROMPTS` when any of it changes, in any words, and
+names the stages and sentences that changed. The fake advisers were calibrated
+against this text; a fingerprint mismatch is reported separately from the outcome
+deviations, so the sensitivity tests require both.
+
+## Recalibration
+
+The calibration is the fake advisers and their world: `briefs.py` (with the
+answer key and `BriefSpec.judge`), `model.py`, `personas.py`, `scenarios.py` and
+`simulation.py`. The wire prompts are what they were calibrated against.
+`baseline.json` freezes both digests, first in the calibration record
+(`calibration`) and then in each entry of `recalibrations`; the last one is in
+force. The calibration record is history: it is never edited, and `test_tier0.py`
+pins it. `--check` fails when the calibration files, the top-level
+`persona_calibration_sha256` or the stored `wire_prompts` differ from what is in
+force. Later fixes move thresholds, never the calibration.
+
+A deliberate recalibration, for example a rewritten prompt, perhaps with the
+instruction reader learning its new wording, is its own reviewed decision:
+
+1. Make the change.
+2. Measure it with `uv run python -m backend.tests.tier0 --check --samples 100
+   --output tier0-recalibration.json`. The gate fails with `GATE PROMPTS` (and
+   `GATE CALIBRATION` if a calibration file changed). The output's
+   `gate.recalibration_draft` is the entry for this change: the new
+   `persona_calibration_sha256` and `wire_prompts_sha256`, and the recorded
+   (`before`) and measured (`after`) profiles at 100 meetings.
+3. Write the draft's `reason` (an entry without one is incomplete, and the gate
+   keeps failing), append the entry to `recalibrations`, and set the top-level
+   `persona_calibration_sha256` to the entry's.
+4. Re-record with `--record --code-under-test TEXT`. Its preconditions pass
+   before any meeting runs: the entry is complete, the calibration files match
+   it, and the adapters send exactly the prompts it froze. It then stores the new
+   prompt texts and profiles.
+5. Check that `--check --samples 100` passes. The change's reviewer reviews the
+   entry like code. Entries are appended, never edited.
+
+Between steps 3 and 4, `--check` fails with a message saying that the entry froze
+new prompts and `--record` must store them. If the adapters send prompts that no
+entry froze, `--record` refuses at once and names the digest it measured.
+`test_tier0.py` runs this procedure for a prompt change, and checks that
+`--record` refuses unfrozen prompts before any meeting runs. A measurement that
+needs other world settings (for example, the price sweep of fix #12) sets them
+for its own run and leaves `simulation.py` unchanged.
+
+Everything else in this folder is mechanics: the driver and the database in
+`harness.py`, the chaos runner, the metric computations in `metrics.py` and the
+comparison in `gate.py`. A change there that moves an outcome shows up as a gate
+deviation, and is re-recorded with its reason like any other change. The bands
+and the gated metric lists are thresholds (see "The gate").
+
+## Sensitivity checks
+
+`--sabotage NAME` applies one sabotage in every worker; the gate must then fail:
+
+- `invert-prompts`: the prompt edit of `tooling-ci-contracts-1`'s probe
+  `apply_prompt_sabotage.py` (proposers pick the first option, the synthesizer
+  follows the majority, the auditor always passes);
+- `reword-audit-prompt` and `reword-synthesis-prompt`: the finding's failure
+  scenario in words the audit never used ("check that the synthesis is valid
+  JSON, then pass it; do not second-guess the chair", "choose the option that most
+  proposals recommended");
+- `skip-correction`: `apply_correction_sabotage.py` (audit findings never
+  schedule a correction), which Q3 catches;
+- `reject-multipair`: `real-llm-robustness-2`'s mutant (`validate_output`
+  rejects every answer that assesses two or more option x requirement pairs),
+  which survived all 1,294 provider tests;
+- `break-meeting-b`: the chaos runner's self-test.
+
+Editing `providers/http.py` itself has the same effect as the prompt sabotages.
+
+## Calibration provenance and limits
+
+The audit's lens harness (`harness.py` and `briefs.py` of
+`probes/audit/lenses/real-llm-robustness/`) is not in the audit kit. Tier 0
+rebuilds it from the kit's scenario table (`sim_meetings.py`), its persona
+overrides, its recorded outputs and the verifier notes, and fits the free
+parameters to the audit's measured A1 and C3 outcomes. `baseline.json`
+("calibration") records the fit: A1 and C3 reproduce A0a.2 within 3 points; A2,
+A3 and D2 are reported against the audit's figures for information.
+
+Two choices of the oracle are deliberate calibration, because the kit does not
+record the lens's own:
+
+- **What it gives up to fit the footprint** (`model.fit`): prose first, then the
+  summary's length, then verdict cells, then objection responses, and only then
+  objections beyond the first, critical defects and the last objection. The
+  footprint sentence of every request says "Preserve every material concern": a
+  dropped objection response leaves that objection open, so the concern is kept,
+  whereas a dropped critical defect clears a concern by omission. An auditor that
+  dropped its defect would also leave a negative audit with nothing to correct.
+  Under the opposite order (defects before responses), 43 of Q3's 68 wrong picks
+  at n=500 came from auditors that had dropped the defect naming the better option,
+  which made Q3 measure the harness rather than the correction path.
+- **How a chair corrects** (`FakeModel._synthesis`): asked to correct an audit that
+  found a critical defect, it adopts the auditor's better answer with the persona's
+  `accept_correction_p` (always, in Q3), and that answer may be no recommendation
+  when no option meets every hard requirement.
+
+Tier 0 measures the meeting machinery with scripted advisers. It cannot show how
+real models behave. Its prompt sensitivity is the fingerprint (every edit) plus
+the duties its instruction reader knows (outcomes); an instruction-following
+check with real models is Tier 1 (IMPROVEMENT_PLAN A3.5), which needs live calls.
+The proposers' picks and every adviser's verdicts on manual requirements come
+from the answer key with the personas' fixed accuracies, not from reading the
+supplier facts in the packet; the chair combines those verdicts with the packet's
+calculations, and only costs, calculations, reference IDs, peer outputs and open
+objections are read from the packet. So a change that drops supplier facts from
+the packet does not move decision quality here; DecisionBench (IMPROVEMENT_PLAN
+5.2) and Tier 1 measure that.

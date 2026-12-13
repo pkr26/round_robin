@@ -1,0 +1,36 @@
+name: Tier 0 nightly meeting benchmark
+# IMPROVEMENT_PLAN section 5.8: the realistic fake-model harness at n = 500 per
+# scenario, plus the chaos suite, compared with the recorded baseline. Four
+# shards: on a 2-vCPU runner each takes about 10 minutes. Offline and
+# simulated; no provider is ever called.
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+jobs:
+  tier0-nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - '1/4'
+          - '2/4'
+          - '3/4'
+          - '4/4'
+    env:
+      CI: 'true'
+      ROUND_ROBIN_PROFILE: simulated
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run --frozen python -m backend.tests.tier0 --check --samples 500 --shard ${{ matrix.shard }} --output test-results/tier0-nightly.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tier0-nightly-shard-${{ strategy.job-index }}
+          path: test-results/

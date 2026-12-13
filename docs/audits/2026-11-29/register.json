@@ -1805,7 +1805,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 2,
-      "status": "expected-failure",
+      "status": "passing",
       "test": "backend/tests/register/test_register_process.py::test_ci_measures_answer_quality_and_catches_an_inverted_prompt",
       "probes": [
         "probes/audit/verify/tooling-ci-contracts-1/probes/apply_correction_sabotage.py",
@@ -1822,9 +1822,9 @@
       "location": "scripts/scenario_summary.py:34",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced on the parent commit 731a0ac: the registered check fails there with DefectStillPresent: No CI or audit step measures answer quality: there is no decision-quality harness in the standard commands (python -m pytest --runxfail backend/tests/register/test_register_process.py::test_ci_measures_answer_quality_and_catches_an_inverted_prompt). The kit probe apply_prompt_sabotage.py, applied to a copy of 731a0ac, left the whole backend suite green (4,799 passed, 33 skipped, 60 xfailed; the only failures were the 7 known N9 parallel-order artifacts, which pass serially). Closed by Tier 0 (backend/tests/tier0; run by scripts/verify.py, by a four-shard CI job with an 8-minute limit and nightly at n=500 in four shards): realistic fake-model meetings through the production request builders, HTTP adapters, worker, ledger and saved report, each with an independent answer key, gated on outcome and decision-quality rates in backend/tests/tier0/baseline.json, which also pins the exact instruction text the adapters send (wire_prompts, measured through HTTPProvider.generate for every provider, stage and attempt kind) and holds a chaos suite that runs two meetings through the production dispatcher. The same check passes; its assertions were strengthened: the inversion must also regress correct or wrong picks, and a reworded audit prompt must fail. With the probe's edit applied to providers/http.py, python -m backend.tests.tier0 --check --samples 100 fails with GATE PROMPTS and 51 regressions (A3_oracle_clean correct picks 88% to 31%, wrong picks 7% to 60%); --sabotage invert-prompts applies the same text (same wire digest 47860aca) and fails at n=20 with 34 regressions. The finding's failure scenario in words the audit never used also fails, through the fingerprint and through outcomes, because each decision duty is read only from its own stage instruction: the audit instruction rewritten as 'Check that the synthesis is valid JSON with every declared field, then pass it. Do not second-guess the chair's recommendation or its cost figures.' fails at n=100 with 20 regressions (A3 wrong picks 7% to 20%) and at n=20 on Q3_wrong_chair_caught (wrong picks 5% to 100%); deleting the audit instruction fails the same way; the synthesis rewritten as 'Choose the option that most proposals recommended.' fails at n=100 with 8 regressions. An edit the fake advisers cannot act on (dropping 'Preserve every material concern' from the inline footprint sentence) fails through the fingerprint alone. The kit's correction sabotage fails Q3_wrong_chair_caught (wrong picks 5% to 100% at n=20). Q3's remaining wrong picks are product behaviour with measured causes (at n=500, 12 corrections refused at the per-step call ceiling and 8 corrected syntheses that timed out), reported in every run's output and pinned by test_q3_publishes_wrong_picks_only_through_the_product_limits_the_readme_names: the oracle auditor keeps the critical defect that names the better option when it fits the footprint, so no negative audit is left with nothing to correct. Prompt sensitivity is scripted: the real-model instruction-following check is Tier 1 (IMPROVEMENT_PLAN A3.5), and the project's own pre-build quality gate (13 of 16 useful results and a benefit over a strong single-provider baseline, human-graded) needs real models (see audit-history-trajectory-1). The pinned prompts can still change through a reviewed recalibration, with no edit of Tier 0's code or of the stored record: --check --output drafts the entry, and --record checks its preconditions before any meeting runs (complete entries, the calibration digest in force, and the prompts the adapters send, measured by one worker inside the offline boundary), then stores the new prompt texts. test_a_prompt_change_is_recalibrated_through_the_documented_procedure and test_record_refuses_prompts_no_record_froze_before_any_meeting_runs cover this, and the procedure was rehearsed end to end in a scratch copy: after an edit of the audit instruction, --check failed with GATE PROMPTS, the drafted entry was appended, --record stored wire prompts 8870a392 in 295 s, and --check and the Tier 0 and register tests then passed. The registered check runs Tier 0 three times inside uv run pytest -q: two 20-sample runs of every scenario and one 20-sample run of two scenarios.",
       "live_check": null,
-      "closed_by": null,
+      "closed_by": "x-tooling-ci-contracts-1",
       "notes": "The check fixes Tier 0's interface ahead of fix #2: backend/tests/tier0 run as python -m backend.tests.tier0 --check --samples 20, wired into scripts/verify.py, passing on the unchanged prompts and failing (not exit 2) under --sabotage invert-prompts. Fix #2 implements this interface, or adapts the invocation under REGISTER.md's rules with both corrected-behaviour assertions kept. Keep Tier 0's --check fast: this check runs it twice inside uv run pytest -q, each run with a 600 s timeout."
     },
     {
@@ -1834,8 +1834,8 @@
       "severity": "medium",
       "class": "a-process",
       "fix_order": 2,
-      "status": "needs-port",
-      "test": null,
+      "status": "passing",
+      "test": "backend/tests/register/test_register_process.py::test_the_suite_sends_realistically_sized_answers_through_the_real_adapters",
       "probes": [
         "probes/audit/lenses/real-llm-robustness/probe_packet.py",
         "probes/audit/side/tests/slice-1/probes/probe_footprint_realistic.py",
@@ -1851,9 +1851,9 @@
       "location": "backend/src/round_robin/providers/simulated.py:56",
       "audit_status": "confirmed",
       "theme": "T13 Tests, tooling, docs and process",
-      "evidence": null,
+      "evidence": "Ported and reproduced on the parent commit 731a0ac: with only this check added, linked as expected-failure, python -m pytest --runxfail backend/tests/register/test_register_process.py::test_the_suite_sends_realistically_sized_answers_through_the_real_adapters fails with DefectStillPresent: No fixture or simulated adviser produces a realistically sized contribution: there is no realistic fake-model suite. On 731a0ac the kit's mutant_multipair.py plugin left 4,806 backend tests passing and no test failed because a full-coverage answer was rejected (its only 3 failures were strict XPASSes of register checks whose arrangements the mutant made unreachable). Closed by Tier 0's natural advisers: every first-attempt proposal assesses every option against every hard requirement, and at n=200 97.4% of first answers exceed the legacy 8,000-byte footprint (median 17,669; the audit measured 98% and 18,581). After contribution_context_envelope rejections, 95.5% of those meetings end as insufficient_independent_proposals and 86.5% fail; baseline.json gates those rates. With --sabotage reject-multipair (the audit's mutant) the gate fails (A3_oracle_clean and B1_oracle_mix at n=20: 12 regressions; A3_oracle_clean recommendations 100% to 15%, correct picks 90% to 5%).",
       "live_check": null,
-      "closed_by": null,
+      "closed_by": "x-tooling-ci-contracts-1",
       "notes": null
     },
     {

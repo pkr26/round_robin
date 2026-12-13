@@ -98,6 +98,10 @@ def main():
             ['pnpm', 'typecheck'], ['pnpm', 'build'],
         ]:
             check(command)
+        # Tier 0 (audit fix #2): realistic fake-model meetings through the production
+        # pipeline, gated on meeting outcomes and decision quality (backend/tests/tier0).
+        check(['uv', 'run', '--frozen', 'python', '-m', 'backend.tests.tier0', '--check', '--samples', '100',
+               '--output', str(args.output.with_name(args.output.stem + '-tier0.json'))])
         smoke = ['uv', 'run', 'python', '-m', 'experiments.runner', '--journal-dir', str(Path(disposable.name) / 'journal'), '--batch-id', 'verification-001', '--simulate']
         check(smoke)
         check(smoke)

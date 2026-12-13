@@ -28,6 +28,36 @@ jobs:
           path: |
             test-results/
             playwright-report/
+  tier0:
+    # IMPROVEMENT_PLAN section 5.8: the meeting-outcome yardstick and the chaos
+    # suite on every push, n = 100 per outcome scenario, split so each shard fits
+    # GitHub's 8-minute limit even on a 2-vCPU runner. Offline and simulated; no
+    # provider is called.
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - '1/4'
+          - '2/4'
+          - '3/4'
+          - '4/4'
+    env:
+      CI: 'true'
+      ROUND_ROBIN_PROFILE: simulated
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run --frozen python -m backend.tests.tier0 --check --samples 100 --shard ${{ matrix.shard }} --output test-results/tier0.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tier0-shard-${{ strategy.job-index }}
+          path: test-results/
   services:
     runs-on: ubuntu-latest
     env:
