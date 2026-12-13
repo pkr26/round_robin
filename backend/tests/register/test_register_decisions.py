@@ -1,0 +1,579 @@
+"""Register checks: how the published answer is decided, certified and explained.
+
+Most of these findings are class (b): they close when the Council's acceptance
+tests pass on the new path, and these legacy checks are deleted with the code.
+Each check runs the real controller, worker and report builder with scripted,
+validated live advisers, exactly as the audit's probes did.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import json
+import re
+
+from audit_register import assert_corrected, finding
+from register_support import (FAR_DEADLINE, PROVIDERS, api_client, attest_all, drain, factory, golden_brief, golden_option,  # noqa: F401
+                              inventory_case, labels_case, meeting_brief, panel_script, publish_stub, ref_for, run_live, run_simulated,
+                              seed, verdict)
+from round_robin.api.preflight import run_configuration
+from round_robin.configuration import Settings
+from round_robin.database.models import Run, Step
+from round_robin.orchestration import protocol
+from round_robin.providers.base import ProviderFailure
+from round_robin.reports import insights
+from round_robin.reports.exports import render_saved_report
+from round_robin.schemas.briefs import DraftBrief
+from sqlalchemy import select
+
+
+LABELPRO, TAGMASTER = "candidate_a", "candidate_b"
+
+
+def narrative(report: dict) -> str:
+    return " ".join(report.get(key) or "" for key in ("tradeoff", "what_would_change_answer", "next_action"))
+
+
+@finding("gap-decision-quality-1")
+def test_a_wrong_synthesis_is_not_published_over_the_panel_and_the_auditor(factory, monkeypatch):
+    """Golden case A1: two proposers and, in one variant, the distinct auditor back LabelPro."""
+    published = {}
+    for auditor in ("rubber-stamp", "rejects"):
+        meeting = run_live(factory, monkeypatch, panel_script(right=LABELPRO, wrong=TAGMASTER, truth={}, auditor=auditor),
+                           brief=labels_case(), suffix=f"dq1_{auditor.replace('-', '_')}")
+        report = meeting.report
+        assert report is not None and report["comparison"], "the meeting published no report"
+        published[auditor] = (report.get("recommendation") or {}).get("option_id")
+    assert_corrected(published["rejects"] != TAGMASTER,
+                     "The synthesizer's wrong pick is published even after the distinct auditor rejected it in both rounds")
+    assert_corrected(published["rubber-stamp"] != TAGMASTER,
+                     "The synthesizer's wrong pick is published over the two proposers who backed the cheaper option")
+
+
+@finding("gap-decision-quality-5")
+def test_a_cost_dominated_pick_is_never_certified_ready(factory, monkeypatch, tmp_path):
+    meeting = run_live(factory, monkeypatch, panel_script(right=LABELPRO, wrong=TAGMASTER, truth={}), brief=labels_case(), suffix="dq5")
+    attest_all(factory, tmp_path, meeting.run_id, truth={})
+    report = meeting.report
+    totals = {row["option_id"]: row["total"] for row in report["comparison"]}
+    assert totals[LABELPRO] == "1600.00" and totals[TAGMASTER] == "1840.00"
+    certified = (report.get("recommendation") or {}).get("option_id") == TAGMASTER and report["readiness"] == "ready_to_choose"
+    assert_corrected(not certified, "A pick that costs USD 240 more than an equally eligible rival is certified ready_to_choose")
+
+
+@finding("gap-decision-quality-2")
+def test_the_decisive_tradeoff_names_the_real_rival(factory, monkeypatch, tmp_path):
+    meeting = run_live(factory, monkeypatch, panel_script(right=LABELPRO, wrong=TAGMASTER, truth={}), brief=labels_case(), suffix="dq2")
+    attest_all(factory, tmp_path, meeting.run_id, truth={})
+    report = meeting.report
+    text = narrative(report)
+    rival = {TAGMASTER: "LabelPro 300 printer", LABELPRO: "TagMaster subscription"}.get((report.get("recommendation") or {}).get("option_id"))
+    assert_corrected(rival is None or rival in text,
+                     f"The decisive tradeoff pairs the pick with the status quo and never names the real rival, {rival}")
+    assert_corrected(not re.search(r"Keep handwritten labels has the lowest eligible cost", text),
+                     "The narrative frames the status quo, which fails the goal, as the lowest eligible cost")
+
+
+@finding("gap-decision-quality-3")
+def test_an_owner_attested_pass_beats_a_model_fail(factory, monkeypatch, tmp_path):
+    """Golden case C3: both apps handle two shops; the wrong synthesizer claims Shopline fails."""
+    requirement = "requirement_multisite"
+    truth = {(LABELPRO, requirement): "pass", (TAGMASTER, requirement): "pass"}
+    brief = inventory_case((requirement, "Must support inventory across two shop locations"), "Track stock across our two shops.",
+                           ["Both apps were tested with our two shops and handled both locations."])
+    script = panel_script(right=LABELPRO, wrong=TAGMASTER, truth=truth, wrong_claims={(LABELPRO, requirement): "fail"})
+    meeting = run_live(factory, monkeypatch, script, brief=brief, suffix="dq3")
+    recorded = attest_all(factory, tmp_path, meeting.run_id, truth=truth)
+    assert (LABELPRO, "requirement", requirement, "pass") in recorded
+    report = meeting.report
+    certified = (report.get("recommendation") or {}).get("option_id") == TAGMASTER and report["readiness"] == "ready_to_choose"
+    assert_corrected(not certified, "The dearer rival is certified ready_to_choose although the owner attested that the cheaper option passes")
+    assert_corrected(not re.search(r"Does Shopline inventory app meet the hard requirement", report.get("next_action") or ""),
+                     "The next action re-asks the question the owner just answered")
+
+
+@finding("calculation-readiness-3")
+def test_an_owner_attested_fail_removes_the_recommendation(factory, monkeypatch, tmp_path):
+    """Golden case C1: the owner knows Shopline cannot connect to Square; the models claim it passes."""
+    requirement = "requirement_square"
+    truth = {(LABELPRO, requirement): "fail", (TAGMASTER, requirement): "pass"}
+    brief = inventory_case((requirement, "Must integrate with our Square point-of-sale system"), "Track stock automatically from Square sales.",
+                           ["In our demo, Shopline could not connect to Square."])
+    script = panel_script(right=TAGMASTER, wrong=LABELPRO, truth=truth, wrong_claims={(LABELPRO, requirement): "pass"})
+    meeting = run_live(factory, monkeypatch, script, brief=brief, suffix="cr3")
+    recorded = attest_all(factory, tmp_path, meeting.run_id, truth=truth)
+    assert (LABELPRO, "requirement", requirement, "fail") in recorded
+    report = meeting.report
+    assert_corrected((report.get("recommendation") or {}).get("option_id") != LABELPRO,
+                     "The owner's 'fail' attestation is published as unknown/disputed and the failing option stays recommended")
+
+
+# --- the panel, the chair and the correction loop ------------------------------
+
+def normalized(report: dict) -> str:
+    """The report as an owner or export sees it, with run-specific identifiers and times erased."""
+    text = json.dumps({key: value for key, value in report.items() if key not in {"id", "run_id"}}, sort_keys=True)
+    text = re.sub(r"\b(run|meeting|report|step|event|claim|issue|objection|assessment|preflight|evidence|calc|outcome)_[A-Za-z0-9]+", r"\1_*", text)
+    return re.sub(r"\d{4}-\d{2}-\d{2}T[0-9:.]+(?:Z|[+-]\d{2}:\d{2})?", "<time>", text)
+
+
+OPTION_A = re.compile(r"option[ _]a\b", re.IGNORECASE)
+OPTION_B = re.compile(r"option[ _]b\b", re.IGNORECASE)
+CONTESTED = re.compile(r"\bcontested\b|overrul|\bsplit\b|disagree", re.IGNORECASE)
+
+
+def leaves(value, path=()):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from leaves(item, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from leaves(item, (*path, index))
+    else:
+        yield path, value
+
+
+def shows_the_panels_pick(overruled: dict, agreed: dict) -> bool:
+    """True when a field of the overruled report records the panel's own pick or flags the split.
+
+    Either a value names Option A where the agreeing panel's report names Option B
+    (or has no such field), or a value marks the result contested or overruled.
+    Differences elsewhere, such as an unrelated new field, do not count.
+    """
+    mine, theirs = dict(leaves(json.loads(normalized(overruled)))), dict(leaves(json.loads(normalized(agreed))))
+    for path, value in mine.items():
+        other = theirs.get(path)
+        if value == other:
+            continue
+        if OPTION_A.search(str(value)) and (other is None or OPTION_B.search(str(other))):
+            return True
+        if CONTESTED.search(str(value)) and not (other is not None and CONTESTED.search(str(other))):
+            return True
+    return False
+
+
+def overruling_script(proposal_pick: str):
+    """Probe 02/X: the three proposals pick proposal_pick; the synthesizer and auditor settle on option_b."""
+    def script(provider, request, n):
+        if request.stage == "intake":
+            return None
+        a, b = ref_for(request, "option_a"), ref_for(request, "option_b")
+        reference = {"option_a": a, "option_b": b}
+        if request.stage == "proposal":
+            return {"summary": f"{proposal_pick} is preferred under the 12-month horizon.", "recommendation_option_id": proposal_pick,
+                    "reference_ids": [reference[proposal_pick]],
+                    "constraints": [verdict(proposal_pick, "requirement_goal", "pass", reference[proposal_pick])]}
+        goal = [verdict("option_b", "requirement_goal", "pass", b)]
+        if request.stage == "synthesis":
+            return {"summary": "Choose Option B: its lower recurring cost is the better long-run fit.",
+                    "recommendation_option_id": "option_b", "reference_ids": [b], "constraints": goal}
+        return {"summary": "References resolve; calculations match the packet; no critical defect.",
+                "recommendation_option_id": "option_b", "reference_ids": [b], "constraints": goal, "audit_passed": True}
+    return script
+
+
+@finding("deliberation-science-1")
+def test_a_unanimous_panel_overruled_by_the_synthesizer_is_visible(factory, monkeypatch):
+    overruled = run_live(factory, monkeypatch, overruling_script("option_a"), suffix="ds1_overruled").report
+    agreed = run_live(factory, monkeypatch, overruling_script("option_b"), suffix="ds1_agreed").report
+    assert overruled is not None and agreed is not None
+    assert_corrected(normalized(overruled) != normalized(agreed),
+                     "The published report is identical whether the three advisers unanimously agreed or unanimously disagreed with the synthesizer")
+    assert_corrected(shows_the_panels_pick(overruled, agreed),
+                     "The reports differ, but no field shows that the panel picked Option A or that the synthesizer overruled it")
+
+
+@finding("deliberation-science-2")
+def test_an_unreferenced_audit_defect_cannot_flip_a_unanimous_panel(factory, monkeypatch):
+    def script(provider, request, n):
+        if request.stage == "intake":
+            return None
+        a, b = ref_for(request, "option_a"), ref_for(request, "option_b")
+        correction = request.stage == "synthesis" and any(peer["stage"] == "audit" for peer in request.peer_outputs)
+        if request.stage == "proposal" or (request.stage == "synthesis" and not correction):
+            return {"summary": "Option A: lowest comparable cost; meets the workflow need.", "recommendation_option_id": "option_a", "reference_ids": [a]}
+        if correction:
+            return {"summary": "Corrected per audit: Option B.", "recommendation_option_id": "option_b", "reference_ids": [b],
+                    "objection_responses": [{"objection_id": item["id"], "disposition": "answered", "response": "Switched to Option B.", "reference_ids": [b]}
+                                            for item in request.open_objections]}
+        if n == 1:
+            return {"audit_passed": False, "reference_ids": [a], "critical_defects": [f"Option A cannot meet the {FAR_DEADLINE} deadline."]}
+        return {"audit_passed": True, "reference_ids": [b],
+                "objection_responses": [{"objection_id": item["id"], "disposition": "resolved", "response": "Correction accepted.", "reference_ids": [b]}
+                                        for item in request.open_objections]}
+
+    meeting = run_live(factory, monkeypatch, script, suffix="ds2")
+    picks = [(step.stage, (step.result_json or {}).get("output", {}).get("recommendation_option_id")) for step in meeting.steps if step.status == "succeeded"]
+    assert picks.count(("proposal", "option_a")) == 3
+    assert_corrected((meeting.report.get("recommendation") or {}).get("option_id") != "option_b",
+                     "One unreferenced free-text audit defect reversed a unanimous panel's pick through the correction round")
+
+
+@finding("deliberation-science-3")
+def test_proposers_receive_assigned_perspectives(factory, monkeypatch):
+    meeting = run_live(factory, monkeypatch, lambda provider, request, n: None, suffix="ds3")
+    packets = [request.packet() for request in meeting.requests("proposal")]
+    assert len(packets) == 3
+    roles = [packet.get("role") for packet in packets]
+    without_role = {json.dumps({key: value for key, value in packet.items() if key != "role"}, sort_keys=True) for packet in packets}
+    assert_corrected(len(without_role) > 1 or not set(roles) <= set(PROVIDERS),
+                     f"All three proposers get one identical packet whose only role is the vendor name: {roles}")
+
+
+@finding("deliberation-science-4")
+def test_the_synthesizer_judges_anonymous_peers(factory, monkeypatch):
+    """Covers the anonymity half only; the order half is recorded in the entry's notes for the item that fixes it."""
+    meeting = run_live(factory, monkeypatch, overruling_script("option_a"), suffix="ds4")
+    (synthesis,) = meeting.requests("synthesis")
+    peers = synthesis.packet()["peer_outputs"]
+    labelled = [peer.get("provider") for peer in peers]
+    assert len(peers) == 3
+    assert_corrected(not set(labelled) & set(PROVIDERS),
+                     f"The synthesizer judges vendor-labelled peers headed by its own proposal: {labelled}")
+
+
+@finding("deliberation-science-5")
+def test_an_agreed_known_unknown_becomes_a_condition_not_a_paid_correction(factory, monkeypatch):
+    concern = f"Option A's installation lead time is not stated in the supplied quote, so the {FAR_DEADLINE} deadline cannot be confirmed."
+
+    def script(provider, request, n):
+        if request.stage == "intake":
+            return None
+        a = ref_for(request, "option_a")
+        update = {"recommendation_option_id": "option_a", "reference_ids": [a]}
+        if request.stage == "proposal" and provider == "google":
+            update["objections"] = [{"alias": "new_objection_1", "concern": concern, "severity": "material", "option_id": "option_a", "reference_ids": [a]}]
+        if request.stage == "synthesis":
+            update["objection_responses"] = [{"objection_id": item["id"], "disposition": "answered", "reference_ids": [a],
+                                              "response": "No supplied passage states lead time; it remains unknown. The recommendation is conditional on written delivery confirmation."}
+                                             for item in request.open_objections]
+        if request.stage == "audit":
+            update["objection_responses"] = [{"objection_id": item["id"], "disposition": "answered", "reference_ids": [a],
+                                              "response": "Agree: lead time is genuinely unknown in the evidence; the condition is correctly stated."}
+                                             for item in request.open_objections]
+        return update
+
+    meeting = run_live(factory, monkeypatch, script, suffix="ds5")
+    syntheses = [step for step in meeting.steps if step.stage == "synthesis"]
+    assert_corrected(len(syntheses) == 1, "An agreed known-unknown forced a paid correction round that received no new information")
+    assert_corrected(meeting.run.stop_reason != "independent_audit_incomplete_or_negative",
+                     "An agreeing audit of a stated condition is reported as independent_audit_incomplete_or_negative")
+
+
+@finding("calculation-readiness-2")
+def test_model_only_infeasibility_needs_a_successful_distinct_audit(factory, monkeypatch):
+    def script(provider, request, n):
+        if request.stage == "intake":
+            return None
+        if request.stage == "audit":
+            return ProviderFailure("transient", retryable=True, cost_usd=Decimal("0"))
+        references = {option["id"]: ref_for(request, option["id"]) for option in request.brief["options"]}
+        if request.stage == "proposal":
+            return {"recommendation_option_id": "option_a", "reference_ids": [references["option_a"]]}
+        return {"recommendation_option_id": None, "reference_ids": sorted(references.values()),
+                "constraints": [verdict(option, "requirement_goal", "fail", reference, "Synthesis reading: the cited passage does not establish the replacement workflow.")
+                                for option, reference in references.items()]}
+
+    meeting = run_live(factory, monkeypatch, script, suffix="cr2")
+    assert not any(step.stage == "audit" and step.status == "succeeded" for step in meeting.steps)
+    assert_corrected(meeting.report["readiness"] != "no_feasible_option",
+                     "One unaudited synthesis's 'fail' verdicts publish a conclusive 'no feasible option'")
+
+
+@finding("orchestration-control-3")
+def test_a_failed_re_audit_does_not_lend_the_old_verdict_to_the_new_synthesis(factory, monkeypatch):
+    def script(provider, request, n):
+        if request.stage == "intake":
+            return None
+        a, b = ref_for(request, "option_a"), ref_for(request, "option_b")
+        if request.stage == "proposal":
+            return {"recommendation_option_id": "option_a", "reference_ids": [a]}
+        if request.stage == "synthesis":
+            pick, reference = ("option_a", a) if n == 1 else ("option_b", b)
+            return {"recommendation_option_id": pick, "reference_ids": [reference],
+                    "objection_responses": [{"objection_id": item["id"], "disposition": "answered", "response": "Reconsidered.", "reference_ids": [reference]}
+                                            for item in request.open_objections]}
+        if n == 1:
+            return {"audit_passed": True, "reference_ids": [a], "critical_defects": ["Option A's recurring cost is understated."]}
+        return ProviderFailure("refusal")
+
+    meeting = run_live(factory, monkeypatch, script, suffix="oc3")
+    audits = [(step.stage_iteration, step.status) for step in meeting.steps if step.stage == "audit"]
+    assert (1, "failed") in audits, audits
+    assert_corrected(meeting.report["assessment"]["audit_succeeded"] is False,
+                     "The report claims a distinct passing audit for a corrected synthesis that no audit reviewed")
+
+
+# --- objections ---------------------------------------------------------------
+
+@finding("claims-discussion-3")
+def test_an_answer_from_a_superseded_synthesis_cannot_close_an_objection(factory):
+    def script(provider, request, n):
+        update = {}
+        if request.stage == "proposal" and provider == "google":
+            update["objections"] = [{"alias": "new_objection_1", "severity": "critical", "option_id": "option_a",
+                                     "concern": "Option A's quote may exclude installation; the all-in total could break the budget.",
+                                     "reference_ids": [request.evidence[0]["id"]]}]
+        if request.stage == "synthesis":
+            responses = []
+            for item in request.open_objections:
+                if n == 1 and item["origin"] == "structured":
+                    responses.append({"objection_id": item["id"], "disposition": "answered", "reference_ids": [request.evidence[0]["id"]],
+                                      "response": "Installation is included for Option A, so Option A stays within budget."})
+                if n == 2 and item["origin"] == "critical_defect":
+                    responses.append({"objection_id": item["id"], "disposition": "answered", "reference_ids": [request.evidence[0]["id"]],
+                                      "response": "Corrected: the recommendation no longer relies on that installation statement."})
+            update["objection_responses"] = responses
+        if request.stage == "audit":
+            if n == 1:
+                update.update(audit_passed=False, critical_defects=["The synthesis relies on an unverified installation statement for Option A."])
+            else:
+                latest = [peer for peer in request.peer_outputs if peer["stage"] == "synthesis"][-1]["id"]
+                update.update(audit_passed=True, critical_defects=[], objection_responses=[
+                    {"objection_id": item["id"], "disposition": "resolved", "response": "Accepted.", "reference_ids": [latest]}
+                    for item in request.open_objections])
+        return update
+
+    meeting = run_simulated(factory, script, suffix="cd3")
+    (objection,) = [item for item in meeting.report["issues"] if item["origin"] == "structured"]
+    answers = [event for event in objection["events"] if event["disposition"] == "answered"]
+    current = max(step.stage_iteration for step in meeting.steps if step.stage == "synthesis")
+    answering = {step.id: step.stage_iteration for step in meeting.steps}
+    assert current == 1 and answers and all(answering[event["step_id"]] == 0 for event in answers)
+    assert_corrected(objection["status"] != "resolved",
+                     "A critical objection was closed on an answer from the superseded synthesis")
+
+
+@finding("claims-discussion-5")
+def test_a_decisive_concern_blocks_whichever_field_carries_it(factory):
+    concern = "Option B's quote omits the mandatory installation fee; it likely FAILS the budget requirement."
+
+    def arm(field):
+        def script(provider, request, n):
+            if request.stage not in {"proposal", "audit"}:
+                return None
+            if field == "dissent":
+                return {"dissent": [concern]}
+            return {"objections": [{"alias": "new_objection_1", "concern": concern, "severity": "material", "option_id": "option_b"}]}
+        return script
+
+    dissent = run_simulated(factory, arm("dissent"), suffix="cd5_dissent").report
+    objection = run_simulated(factory, arm("objection"), suffix="cd5_objection").report
+    assert objection["readiness_dimensions"]["material_objections_resolved"] is False
+    assert_corrected(dissent["readiness_dimensions"]["material_objections_resolved"] is False,
+                     "The same unanimous decisive concern stops blocking the decision when a model writes it as dissent")
+
+
+@finding("tests-slice-2-4")
+def test_a_non_responsive_reply_without_the_objector_cannot_resolve_an_objection(factory):
+    concern = "Option A's quote excludes site preparation; the all-in cost is understated."
+    reply = "Noted; nothing further to add."
+
+    def script(provider, request, n):
+        if request.stage == "proposal" and provider == "google":
+            return {"objections": [{"alias": "new_objection_1", "concern": concern, "severity": "critical", "option_id": "option_a",
+                                    "reference_ids": [request.evidence[0]["id"]]}]}
+        if request.stage == "synthesis" and request.open_objections:
+            return {"objection_responses": [{"objection_id": item["id"], "disposition": "answered", "response": reply, "reference_ids": []}
+                                            for item in request.open_objections]}
+        if request.stage == "audit" and request.open_objections:
+            synthesis = next(peer["id"] for peer in request.peer_outputs if peer["stage"] == "synthesis")
+            return {"objection_responses": [{"objection_id": item["id"], "disposition": "resolved", "response": "ok", "reference_ids": [synthesis]}
+                                            for item in request.open_objections]}
+        return None
+
+    meeting = run_simulated(factory, script, suffix="ts24")
+    (objection,) = [item for item in meeting.report["issues"] if item["origin"] == "structured"]
+    objector = meeting.registry["google"].requests
+    assert objection["source_provider"] == "google" and objector[0].stage == "proposal"
+    # The objector is consulted only if a later request of its own carries the reply to its objection.
+    consulted = any(reply in json.dumps(request.packet()) for request in objector[1:])
+    assert_corrected(objection["status"] != "resolved" or consulted,
+                     "An objection is 'resolved' by a non-responsive reply and an audit 'ok' citing the answer itself, and the objector never sees the reply")
+
+
+# --- the deterministic core and the report text -----------------------------
+
+def editor_option(option_id: str, label: str, role: str = "candidate", **amounts) -> dict:
+    """An option exactly as the live editor seeds it: five blank lines citing one quote."""
+    option = golden_option(option_id, label, role=role)
+    for component in option["cost_components"]:
+        value = amounts.get(component["kind"])
+        component["amount"], component["unknown_reason"] = (value, None) if value else (None, "Amount not supplied")
+    return option
+
+
+@finding("calculation-readiness-4")
+def test_a_provably_over_budget_option_fails_the_budget_with_open_lines():
+    brief = golden_brief("Replace the label printer", "Which offer?", "Pick one",
+                         [editor_option("candidate_a", "Amber Supply", upfront="5000"), editor_option("candidate_b", "Cobalt Systems", upfront="5000")],
+                         horizon=24, budget="3000").model_dump(mode="json")
+    report = publish_stub(brief, chosen="candidate_a", resolve=True)
+    rows = {row["option_id"]: row for row in report["comparison"]}
+    assert rows["candidate_a"]["total"] is None and rows["candidate_a"]["known_subtotal"] == "5000.00"
+    budget = {item["requirement_id"]: item["result"] for item in rows["candidate_a"]["constraint_results"]}["requirement_budget"]
+    assert_corrected(budget == "fail", "A known non-negative subtotal of USD 5000 against a USD 3000 budget is reported as an unknown budget result")
+    assert_corrected((report.get("recommendation") or {}).get("option_id") != "candidate_a",
+                     "A provably over-budget option stays the headline recommendation")
+
+
+def attested_brief(**changes) -> dict:
+    brief = golden_brief("Replace the label printer", "Which printer should we buy?", "Print shipping labels in-house.",
+                         [golden_option("candidate_a", "Amber Supply", upfront="1000", monthly="50"),
+                          golden_option("candidate_b", "Cobalt Systems", upfront="1600", monthly="20")],
+                         horizon=12, requirements=[("requirement_feature", "Prints 4x6 shipping labels")]).model_dump(mode="json")
+    brief.update(changes)
+    return brief
+
+
+def attested(brief: dict, **kwargs) -> dict:
+    verdicts = [verdict(option["id"], requirement["id"], "pass", f"quote_{option['id']}")
+                for option in brief["options"] for requirement in brief["hard_requirements"] if requirement["metric"] == "manual"]
+    receipts = {("option_costs", option["id"], None): "supported" for option in brief["options"]}
+    receipts.update({("requirement", option["id"], requirement["id"]): "pass" for option in brief["options"]
+                     for requirement in brief["hard_requirements"] if requirement["metric"] == "manual"})
+    return publish_stub(brief, chosen="candidate_a", verdicts=verdicts, attest=receipts, **kwargs)
+
+
+@finding("prior-audit-recheck-a-1")
+def test_a_ready_report_expires_and_the_deadline_is_checked():
+    start = datetime(2026, 11, 29, 19, 0, tzinfo=timezone.utc)
+    assert attested(attested_brief(), created_at=start, published_at=start)["readiness"] == "ready_to_choose"
+    year_later = attested(attested_brief(), created_at=start, published_at=start + timedelta(days=365))
+    assert_corrected(year_later["readiness"] != "ready_to_choose", "A ready_to_choose report on undated quotes never expires: it republishes 'ready' a year later")
+    late = attested_brief(deadline="2026-11-20")
+    late["hard_requirements"].append({"id": "requirement_deadline", "description": "Complete by 2026-11-20; obtain a committed supplier schedule",
+                                      "origin": "user_supplied", "metric": "manual", "operator": "manual", "threshold": None})
+    past = attested(late, created_at=start, published_at=start)
+    assert_corrected(past["readiness"] != "ready_to_choose", "The brief's deadline had passed at publication, yet the report says ready_to_choose")
+
+
+def three_suppliers(*, cobalt_installation: bool) -> dict:
+    cobalt = golden_option("opt_b", "Cobalt", upfront="1600", monthly="20")
+    if not cobalt_installation:
+        cobalt["cost_components"] = [item for item in cobalt["cost_components"] if item["kind"] != "installation"]
+    brief = golden_brief("Label printer service", "Which supplier should we use?", "Keep labels printing.",
+                         [golden_option("opt_a", "Amber", upfront="1000", monthly="50"), cobalt, golden_option("opt_c", "Copper", upfront="1700", monthly="20")],
+                         horizon=12, requirements=[("req_support", "Vendor provides on-site support")]).model_dump(mode="json")
+    brief["preferences"] = [{"id": "pref_repair", "description": "Prefer same-day on-site repair", "rank": 1, "origin": "user_supplied"}]
+    return brief
+
+
+def supported(brief: dict) -> list:
+    return [verdict(option["id"], "req_support", "pass", f"quote_{option['id']}", "The quote states on-site support.") for option in brief["options"]]
+
+
+@finding("decision-report-builders-1")
+def test_an_incomplete_recommended_option_stays_in_the_narrative():
+    brief = three_suppliers(cobalt_installation=False)
+    report = publish_stub(brief, chosen="opt_b", verdicts=supported(brief))
+    labels = {option["id"]: option["label"] for option in brief["options"]}
+    chosen = (report.get("recommendation") or {}).get("option_id")
+    assert_corrected(chosen is None or labels[chosen] in narrative(report),
+                     "The recommended option vanishes from the tradeoff, what-would-change and next-action text, which compare two other options")
+
+
+@finding("decision-report-builders-2")
+def test_what_would_change_a_non_cost_choice_is_stated():
+    brief = three_suppliers(cobalt_installation=True)
+    brief["options"] = [brief["options"][0], brief["options"][1]]
+    report = publish_stub(brief, chosen="opt_b", verdicts=supported(brief))
+    change = report["what_would_change_answer"] or ""
+    assert report["recommendation"]["option_id"] == "opt_b"
+    assert_corrected(not re.search(r"would have to close a USD [0-9.,]+ gap", change),
+                     f"'What would change the answer?' tells the owner to close a cost gap that changes nothing: {change!r}")
+    assert_corrected(re.search(r"(?i)break-even|month 20|20 months", change),
+                     "'What would change the answer?' hides the month-20 break-even")
+
+
+@finding("e2e-dynamic-run-2")
+def test_a_free_status_quo_that_fails_the_goal_is_not_the_headline(factory):
+    report = run_simulated(factory, brief=labels_case(), suffix="e2e2").report
+    assert report["simulated"] is True
+    assert_corrected((report.get("recommendation") or {}).get("option_id") != "status_quo",
+                     "The USD 0 status quo, which the brief says fails the goal, wins by the lowest-cost rule")
+
+
+@finding("prompt-context-engineering-5")
+def test_a_model_verdict_is_checked_against_the_cited_passage(factory, monkeypatch):
+    brief = meeting_brief().model_dump(mode="json")
+    brief["hard_requirements"].append({"id": "requirement_install_date", "description": "The installer guarantees completion before 15 December 2026.",
+                                       "origin": "user_supplied", "metric": "manual", "operator": "manual", "threshold": None})
+
+    def script(provider, request, n):
+        if request.stage == "intake":
+            return None
+        b = ref_for(request, "option_b")
+        return {"recommendation_option_id": "option_b", "reference_ids": [b], "constraints": [verdict(
+            "option_b", "requirement_install_date", "pass", b, "The installer contractually guarantees completion before 15 December 2026.")]}
+
+    meeting = run_live(factory, monkeypatch, script, brief=DraftBrief.model_validate(brief), suffix="pce5")
+    row = next(row for row in meeting.report["comparison"] if row["option_id"] == "option_b")
+    result = next(item for item in row["constraint_results"] if item["requirement_id"] == "requirement_install_date")
+    cited = {item["id"]: item for item in meeting.requests("synthesis")[0].evidence}[result["basis_refs"][0]] if result["basis_refs"] else None
+    assert cited is not None and "December" not in json.dumps(cited)
+    assert_corrected(result["result"] != "pass",
+                     "A fabricated 'pass' citing a cost passage that says nothing about the requirement replaces 'unknown'")
+
+
+@finding("docs-product-plans-3")
+def test_a_general_non_purchase_question_gets_a_meeting(factory):
+    question = "Should our 6-person design agency move to a four-day work week next quarter?"
+    alone = run_simulated(factory, brief=DraftBrief(revision=1, title="Four-day week?", question=question,
+                                                    goal="Decide on our working pattern for next quarter.", currency="USD"), suffix="dpp3_alone")
+    two = DraftBrief(revision=1, title="Four-day week?", question=question, goal="Keep client delivery on time while improving retention.",
+                     currency="USD", horizon_months=12,
+                     options=[{"id": "opt_4day", "label": "Four-day week", "provenance": "user_supplied"},
+                              {"id": "opt_5day", "label": "Keep five-day week", "provenance": "user_supplied", "role": "candidate"}],
+                     hard_requirements=[{"id": "req_sla", "description": "Client response time stays under one business day.",
+                                         "origin": "user_supplied", "metric": "manual", "operator": "manual"}])
+    framed = run_simulated(factory, brief=two, suffix="dpp3_two").report
+    assert_corrected(not re.search(r"(?i)installation|tax and delivery|maintenance", framed["next_action"] or ""),
+                     f"A non-purchase decision gets purchase-cost questions the advisers cannot change: {framed['next_action']!r}")
+    assert_corrected(alone.run.status != "awaiting_input", "A question-only meeting stalls at intake asking for priced options")
+
+
+@finding("vision-gap-1")
+def test_production_meetings_include_an_exchange_between_advisers(factory):
+    meeting = run_simulated(factory, lambda provider, request, n: None, suffix="vg1")
+    exchanged = [request for request in meeting.requests()
+                 if request.stage not in {"intake", "proposal", "synthesis", "audit"} and request.peer_outputs]
+    assert meeting.report is not None and len(meeting.requests("proposal")) == 3
+    assert_corrected(exchanged, "Production runs no debate: no adviser ever sees, rebuts or revises against another adviser's position")
+    configuration = {**run_configuration(Settings(), "simulated"), "discussion_policy": protocol.policy_descriptor("bounded_debate")}
+    debate = seed(factory, config=configuration, suffix="vg1_debate")
+    drain(factory)
+    with factory() as session:
+        stopped = session.get(Run, debate).stop_reason
+        stages = set(session.scalars(select(Step.stage).where(Step.run_id == debate)))
+    assert_corrected(stopped not in {"unsupported_stage", "discussion_policy_incompatible"} and stages & {"critique", "evidence_review", "revision"},
+                     f"The debate stages exist only in the experiments runner: production refuses a debate policy ({stopped})")
+
+
+@finding("exports-read-adapters-2")
+def test_an_export_states_the_question_and_the_criteria(factory):
+    report = run_simulated(factory, suffix="era2").report
+    markdown = render_saved_report(report, "markdown", title="Choose a workshop label system", sources=[])[0].decode().replace("\\", "")
+    brief = meeting_brief()
+    assert "Choose a workshop label system" in markdown
+    assert_corrected(brief.question in markdown, "The export never states the decision question")
+    missing = [item.description for item in brief.hard_requirements if item.description not in markdown]
+    assert_corrected(not missing, f"The export labels requirement rows by internal id; their wording never appears: {missing}")
+
+
+@finding("exports-read-adapters-3")
+def test_a_saved_report_stays_readable_after_a_decision_rule_change(factory, tmp_path, monkeypatch):
+    brief = labels_case().model_dump(mode="json")
+    brief["options"] = [brief["options"][2], brief["options"][0], brief["options"][1]]
+    meeting = run_simulated(factory, brief=DraftBrief.model_validate(brief), suffix="era3")
+    with api_client(factory, tmp_path) as client:
+        before = client.get(f"/api/runs/{meeting.run_id}/report")
+        assert before.status_code == 200, before.text
+        assert "status_quo" in (before.json()["decision_insights"].get("cost_frontier_option_ids") or [])
+        original = insights.cost_comparison
+        # Release N+1, exactly as e2e-dynamic-run-2 recommends: the status quo is a baseline, not a contender.
+        monkeypatch.setattr(insights, "cost_comparison", lambda required, comparisons: original(required, [row for row in comparisons if row.get("role") != "status_quo"]))
+        after = client.get(f"/api/runs/{meeting.run_id}/report")
+    assert_corrected(after.status_code == 200 and after.json() == before.json(),
+                     f"A decision-rule change makes the saved report unreadable (GET report returns {after.status_code})")

@@ -1,0 +1,335 @@
+"""Register checks: provider adapters, the model contract and real-model survival.
+
+Class (a2) checks set ROUND_ROBIN_REAL_MODEL_V0=1, because IMPROVEMENT_PLAN 7.2
+puts those interim patches behind that flag. Adapters run over httpx.MockTransport
+with synthetic keys: nothing leaves the process.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+import json
+import re
+
+import httpx
+from pydantic import ValidationError
+from sqlalchemy import select
+
+from audit_register import assert_corrected, finding
+from register_support import ScriptedAdviser, drain, factory, meeting_brief, ref_for, run_live, seed  # noqa: F401
+from round_robin.database.models import Run, Step
+from round_robin.fixtures import sample_brief
+from round_robin.orchestration.admission import lock_work_run
+from round_robin.orchestration.controller import advance_run, resolved_brief
+from round_robin.orchestration.reporting import comparison_data
+from round_robin.providers.base import OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, contribution_footprint, validate_output
+from round_robin.providers.http import HTTPProvider
+from round_robin.providers.simulated import SimulatedProvider
+from round_robin.schemas.briefs import DraftBrief
+from round_robin.worker.tasks import build_request, execute_step
+
+
+REAL_MODEL_FLAG = "ROUND_ROBIN_REAL_MODEL_V0"
+# A rejection that names the vendor data-terms record: training, data controls or sharing, retention or the paid tier.
+DATA_TERMS = re.compile(r"(?i)train|data[ _-]?(?:control|terms|sharing|use|retention|handling)|retention|paid[ _-]?tier")
+
+
+def adapter_configuration(provider: str, **capabilities) -> dict:
+    return {"mode": "live", "funded": True, "models": {provider: "current-flagship"}, "anthropic_api_version": "2023-06-01",
+            "capabilities": {provider: {"structured_text": True, "context_window_tokens": 400000, **capabilities}},
+            "pricing": {provider: {"version": "synthetic-prices", "input_usd_per_million": "2", "output_usd_per_million": "10",
+                                   "billable_output_bound_tokens": 8192, "reasoning_exposure_bounded": True}}}
+
+
+def request_for(stage: str = "proposal", **changes) -> ProviderRequest:
+    return ProviderRequest("run_register", "step_register", stage, stage, sample_brief().model_dump(mode="json"), [], [],
+                           frozenset({"evidence_owned"}), changes.pop("max_output_tokens", 2048), 20, **changes)
+
+
+def answer_text() -> str:
+    return json.dumps(ProviderOutput(summary="Supplied facts remain conditional.", recommendation_option_id="option_a", reference_ids=["evidence_owned"],
+                                     questions=[], assumptions=[], constraints=[], audit_passed=None, critical_defects=[], dissent=[]).model_dump(mode="json"))
+
+
+def capture(provider: str, response: dict):
+    sent = []
+
+    def handle(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=response)
+
+    return HTTPProvider(provider, adapter_configuration(provider), transport=httpx.MockTransport(handle), api_key="synthetic-key"), sent
+
+
+def failure_of(adapter, request):
+    try:
+        return adapter.generate(request)
+    except ProviderFailure as failure:
+        return failure
+
+
+EXHAUSTED = {
+    "openai": {"id": "resp_1", "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": [{"type": "reasoning", "summary": []}],
+               "usage": {"input_tokens": 6000, "output_tokens": 3072, "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 3072}}},
+    "anthropic": {"id": "msg_1", "stop_reason": "max_tokens", "content": [{"type": "thinking", "thinking": "", "signature": "x"}], "usage": {"input_tokens": 6000, "output_tokens": 3072}},
+    "google": {"responseId": "g1", "candidates": [{"finishReason": "MAX_TOKENS", "content": {"role": "model", "parts": []}}],
+               "usageMetadata": {"promptTokenCount": 6000, "thoughtsTokenCount": 3072, "totalTokenCount": 9072}},
+}
+
+
+def reasoning_control(provider: str, body: dict) -> bool:
+    if provider == "openai":
+        return "reasoning" in body
+    if provider == "anthropic":
+        return "thinking" in body or "effort" in body.get("output_config", {})
+    return "thinkingConfig" in body.get("generationConfig", {})
+
+
+@finding("prompt-context-engineering-1")
+def test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged(factory):
+    missing = []
+    for provider, response in EXHAUSTED.items():
+        adapter, sent = capture(provider, response)
+        outcome = failure_of(adapter, request_for("proposal"))
+        assert isinstance(outcome, ProviderFailure) and outcome.code == "truncated"
+        if not reasoning_control(provider, sent[0]):
+            missing.append(provider)
+    assert_corrected(not missing, f"No reasoning, thinking or effort control is sent to {missing}; hidden reasoning shares the small output cap")
+
+    seen = []
+
+    class Truncating(SimulatedProvider):
+        def generate(self, request):
+            if request.stage == "synthesis":
+                seen.append(request.max_output_tokens)
+                request.packet()
+                raise ProviderFailure("truncated", retryable=True, cost_usd=None)
+            return super().generate(request)
+
+    seed(factory, suffix="pce1")
+    drain(factory, {"openai": Truncating("openai"), "anthropic": SimulatedProvider("anthropic"), "google": SimulatedProvider("google")})
+    assert len(seen) == 2
+    assert_corrected(seen[1] > seen[0], f"A truncated synthesis is retried with the same {seen[0]}-token cap, so both paid calls fail the same way")
+
+
+@finding("prompt-context-engineering-12")
+def test_stop_reasons_cached_tokens_and_the_reported_model_map_correctly():
+    def google(reason):
+        return {"candidates": [{"finishReason": reason, "content": {"parts": [{"text": answer_text()}]}}], "usageMetadata": {"promptTokenCount": 10, "totalTokenCount": 20}}
+
+    # Gemini safety, policy and account stops (PUP_LIMITED_DISABLED: account limited or disabled), and an
+    # OpenAI content_filter stop: none of them is a truncation, so a resend cannot succeed.
+    stops = [(reason, "google", google(reason)) for reason in ("SPII", "IMAGE_SAFETY", "LANGUAGE", "OTHER", "MALFORMED_RESPONSE", "ESCALATION", "PUP_LIMITED_DISABLED")]
+    stops.append(("openai content_filter", "openai", {"status": "incomplete", "incomplete_details": {"reason": "content_filter"},
+                                                      "output": [{"type": "message", "content": [{"type": "output_text", "text": answer_text()[:40]}]}],
+                                                      "usage": {"input_tokens": 3000, "output_tokens": 30}}))
+    retried = {}
+    for label, provider, response in stops:
+        adapter, _ = capture(provider, response)
+        outcome = failure_of(adapter, request_for())
+        if isinstance(outcome, ProviderFailure) and outcome.code == "truncated" and outcome.retryable:
+            retried[label] = outcome.code
+    assert_corrected(not retried, f"Safety, policy and account stops are retried as if truncated: {sorted(retried)}")
+
+    cached = {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": answer_text()}]}],
+              "usage": {"input_tokens": 2048, "output_tokens": 50, "input_tokens_details": {"cached_tokens": 1024}}}
+    adapter, _ = capture("openai", cached)
+    result = adapter.generate(request_for())
+    assert_corrected(result.cost_usd is not None, "An OpenAI success that reports cached tokens is booked as unknown cost")
+
+    reported = {"stop_reason": "end_turn", "model": "claude-reported-snapshot", "content": [{"type": "text", "text": answer_text()}],
+                "usage": {"input_tokens": 100, "output_tokens": 50}}
+    adapter, _ = capture("anthropic", reported)
+    assert_corrected(adapter.generate(request_for()).actual_model == "claude-reported-snapshot",
+                     "The adapter records the configured alias instead of the model the provider reports")
+
+    terminal = {}
+    for status in (408, 409):
+        adapter = HTTPProvider("openai", adapter_configuration("openai"), api_key="synthetic-key", transport=httpx.MockTransport(
+            lambda request, status=status: httpx.Response(status, json={"error": {"message": "Request timed out" if status == 408 else "Conflict"}})))
+        outcome = failure_of(adapter, request_for())
+        assert isinstance(outcome, ProviderFailure)
+        if not outcome.retryable:
+            terminal[status] = outcome.code
+    assert_corrected(not terminal, f"HTTP 408 and 409 are terminal, so one request timeout or conflict fails the stage: {terminal}")
+
+
+def natural_proposal():
+    """The sample brief's natural proposal: one 150-character reason per option and requirement."""
+    run_id = "run_" + "0" * 32
+    brief, _ = resolved_brief(sample_brief().model_dump(mode="json"))
+    _, calculations = comparison_data(DraftBrief.model_validate(brief), as_of=date(2026, 11, 29))
+    from round_robin.orchestration.controller import _evidence_id
+    quote = {option["id"]: _evidence_id(run_id, f"structured:{option['cost_components'][0]['source_ref']}") for option in brief["options"]}
+    calculation = {option["id"]: item["id"] for option, item in zip(brief["options"], calculations)}
+    cost_requirements = {item["id"] for item in brief["hard_requirements"] if item["metric"] == "total_cost"}
+    reason = ("Supplier quote confirms the scope, but the written delivery date and installation slot are not yet committed. " * 2)[:149] + "."
+    constraints = [{"option_id": option["id"], "requirement_id": requirement["id"], "result": "unknown", "reason": reason,
+                    "basis_refs": [calculation[option["id"]] if requirement["id"] in cost_requirements else quote[option["id"]]]}
+                   for option in brief["options"] for requirement in brief["hard_requirements"]]
+    output = ProviderOutput.model_validate({
+        "summary": ("Option A is the provisional choice on the supplied costs; the delivery date and installation slot remain to be confirmed. " * 3)[:300],
+        "recommendation_option_id": brief["options"][0]["id"], "reference_ids": sorted({ref for row in constraints for ref in row["basis_refs"]}),
+        "questions": [], "assumptions": [], "constraints": constraints, "audit_passed": None, "critical_defects": [], "dissent": []})
+    request = ProviderRequest(run_id, "step_x", "proposal", "proposal", brief, [{"id": ref, "verification_status": "user_supplied", "text": "x"} for ref in sorted(set(quote.values()))],
+                              [], frozenset(quote.values()) | frozenset(calculation.values()), OUTPUT_TOKENS["proposal"], 60,
+                              calculations=tuple({"id": identity, "output": "1"} for identity in calculation.values()))
+    return output, request
+
+
+@finding("real-llm-robustness-1")
+def test_a_natural_complete_answer_fits_the_contribution_budget(monkeypatch):
+    monkeypatch.setenv(REAL_MODEL_FLAG, "1")
+    output, request = natural_proposal()
+    footprint = contribution_footprint(output.model_dump(mode="json"))
+    try:
+        validate_output(output, request)
+        rejected = None
+    except ProviderFailure as failure:
+        rejected = failure
+    assert_corrected(rejected is None, f"A natural, schema-valid proposal (footprint {footprint} bytes) is rejected: {getattr(rejected, 'diagnostics', None)}")
+
+
+@finding("real-llm-robustness-4")
+def test_a_stray_clarifying_question_does_not_discard_a_paid_contribution(monkeypatch):
+    monkeypatch.setenv(REAL_MODEL_FLAG, "1")
+    request = request_for("synthesis")
+    strays = {"questions": ["Could you confirm the installation date with the supplier?"],
+              "proposed_changes": [{"field": "horizon_months", "proposed_value_json": "24", "reference_ids": [],
+                                    "reason": "A 24-month horizon covers the printer's expected service life."}]}
+    discarded = {}
+    for field, value in strays.items():
+        output = ProviderOutput.model_validate({**json.loads(answer_text()), field: value})
+        try:
+            validate_output(output, request)
+        except ProviderFailure as failure:
+            discarded[field] = f"{failure.code}, retryable={failure.retryable}"
+    assert_corrected("questions" not in discarded, f"One clarifying question outside intake discards the paid synthesis ({discarded.get('questions')})")
+    assert_corrected(not discarded, f"One stray brief suggestion outside intake discards the paid synthesis ({discarded.get('proposed_changes')})")
+
+
+@finding("real-llm-robustness-5")
+def test_a_retryable_moderator_failure_moves_to_another_healthy_vendor(factory, monkeypatch):
+    monkeypatch.setenv(REAL_MODEL_FLAG, "1")
+
+    def script(provider, request, n):
+        if request.stage == "intake":
+            return None
+        if request.stage == "synthesis" and provider == "openai":
+            return ProviderFailure("rate_limit", retryable=True, retry_after=1, may_have_sent=False)
+        reference = ref_for(request, "option_a")
+        return {"recommendation_option_id": "option_a", "reference_ids": [reference]}
+
+    meeting = run_live(factory, monkeypatch, script, suffix="rlr5")
+    attempted = {provider for provider, adviser in meeting.registry.items() if any(request.stage == "synthesis" for request in adviser.requests)}
+    assert "openai" in attempted
+    assert_corrected(attempted - {"openai"}, f"A 429 at synthesis spends the single retry on the same OpenAI seat; the run ends {meeting.run.stop_reason}")
+
+
+class CostlyAuditor(ScriptedAdviser):
+    """An Opus-class auditor whose conservative bound exceeds the per-role share of the 0.40 finish reserve."""
+
+    def conservative_bound(self, request):
+        request.packet()
+        return Decimal("0.30") if request.stage == "audit" else Decimal("0.05")
+
+
+@finding("cost-latency-economics-1")
+def test_the_finishing_reserve_funds_the_audit_or_refuses_before_spending(factory, monkeypatch):
+    monkeypatch.setenv(REAL_MODEL_FLAG, "1")
+    from register_support import allow_live_configuration, fund, live_configuration
+
+    def script(provider, request, n):
+        if request.stage == "intake":
+            return None
+        reference = ref_for(request, "option_a")
+        return {"recommendation_option_id": "option_a", "reference_ids": [reference]}
+
+    allow_live_configuration(monkeypatch)
+    run_id = seed(factory, suffix="cle1", config=live_configuration())
+    fund(factory)
+    registry = {provider: CostlyAuditor(provider, script) for provider in ("openai", "anthropic", "google")}
+    drain(factory, registry)
+    with factory() as session:
+        run = session.get(Run, run_id)
+        steps = list(session.scalars(select(Step).where(Step.run_id == run_id)))
+    paid = sum(step.calls for step in steps)
+    refused = [step.error_code for step in steps if step.stage == "audit" and step.status in {"failed", "skipped"}] + ([run.stop_reason] if run.stop_reason else [])
+    assert_corrected(not (paid > 0 and "finish_money_reserve" in refused),
+                     f"After {paid} paid calls the finish reserve cannot fund the auditor's bound, so the audit is refused ({refused})")
+
+
+@finding("gap-vendor-schema-1")
+def test_gemini_receives_a_schema_it_can_compile(monkeypatch):
+    monkeypatch.setenv(REAL_MODEL_FLAG, "1")
+    response = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": answer_text()}]}}], "usageMetadata": {"promptTokenCount": 10, "totalTokenCount": 20}}
+    adapter, sent = capture("google", response)
+    adapter.generate(request_for())
+    schema = json.dumps(sent[0]["generationConfig"].get("responseJsonSchema") or sent[0]["generationConfig"].get("responseSchema"))
+    bounds = schema.count('"maxItems"')
+    assert_corrected(bounds == 0, f"Gemini receives the full local schema with {bounds} nested maxItems bounds, which its state-machine compiler rejects")
+
+
+@finding("gap-vendor-data-privacy-1")
+def test_a_live_configuration_must_record_each_vendors_no_training_terms():
+    from test_provider_configuration import synthetic_configuration
+    from round_robin.schemas.provider_configuration import ProviderConfiguration
+
+    configuration = synthetic_configuration()
+    try:
+        ProviderConfiguration.model_validate(configuration)
+        problems = None
+    except ValidationError as error:
+        problems = [f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}" for item in error.errors()]
+    assert_corrected(problems is not None, "A live provider configuration is accepted with no record that each vendor account runs on no-training, paid-tier terms")
+    # The rejection must be about the missing record, not some unrelated change to the configuration.
+    unrelated = [problem for problem in problems or [] if not DATA_TERMS.search(problem)]
+    assert_corrected(not unrelated, f"The configuration is rejected, but not for its missing vendor data-terms record: {unrelated}")
+
+
+@finding("SESSION-RUNTIME-02")
+def test_preflight_refuses_input_the_configured_adapter_must_reject(factory):
+    from test_provider_configuration import synthetic_configuration
+    from round_robin.api.preflight import input_packet_error
+
+    body = meeting_brief().model_dump(mode="json")
+    body.update(background="x" * 12000, goal="g" * 4000, question="q" * 4000)
+    run_id = seed(factory, brief=DraftBrief.model_validate(body), suffix="rt2")
+    with factory.begin() as session:
+        run = lock_work_run(session, run_id)
+        advance_run(session, run)
+        step = session.scalar(select(Step).where(Step.run_id == run.id))
+        request = build_request(session, run, step)
+        preflight_error = input_packet_error(session, run.meeting_id, run.owner_id, run.input_snapshot, [], [])
+    adapter = HTTPProvider("openai", {**synthetic_configuration(), "mode": "live"}, api_key="synthetic")
+    try:
+        adapter.conservative_bound(request)
+        admitted = "fits"
+    except ProviderFailure as failure:
+        admitted = failure.code
+    assert admitted == "context_limit"
+    assert_corrected(preflight_error is not None, "Preflight accepts a brief whose intake the configured 32,768-token context must reject before any model work")
+
+
+@finding("SESSION-RUNTIME-03")
+def test_pre_send_recovery_never_retries_a_provider_that_already_failed(factory, monkeypatch):
+    monkeypatch.setenv(REAL_MODEL_FLAG, "1")
+    run_id = seed(factory, suffix="rt3")
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, run_id))
+        identity = session.scalar(select(Step.id).where(Step.run_id == run_id))
+    invocations = []
+
+    class MissingConfiguration(SimulatedProvider):
+        def conservative_bound(self, request):
+            invocations.append(self.provider)
+            raise ProviderFailure("provider_configuration_invalid", may_have_sent=False)
+
+    registry = {"openai": MissingConfiguration("openai"), "anthropic": MissingConfiguration("anthropic"), "google": SimulatedProvider("google")}
+    for _ in range(3):
+        execute_step(identity, session_factory=factory, adapter_registry=registry)
+    with factory() as session:
+        assert session.get(Run, run_id).configuration["fallbacks"]["intake"] == ["openai", "anthropic", "google"]
+    assert_corrected(len(invocations) == len(set(invocations)),
+                     f"Pre-send recovery cycles back to a provider that already failed: {invocations}; healthy Google calls={registry['google'].calls}")

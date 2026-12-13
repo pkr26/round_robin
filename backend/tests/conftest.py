@@ -36,6 +36,14 @@ class OfflineNetworkBlocked(RuntimeError):
 _SESSION_BOUNDARY = pytest.MonkeyPatch()
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    # The audit register (docs/audits/2026-11-29/REGISTER.md) decides how each
+    # linked test runs; a broken register or binding stops the run.
+    import audit_register
+
+    audit_register.install(config)
+
+
 def pytest_sessionstart(session: pytest.Session) -> None:
     if any(os.environ.get(name) for name in PROVIDER_CREDENTIAL_NAMES):
         raise pytest.UsageError("Offline test profile refuses production provider credentials. Remove credentials before running tests; values are never printed.")

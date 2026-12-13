@@ -1,0 +1,554 @@
+"""Arrangement shared by the register's strict checks.
+
+Everything stays offline: a private SQLite database, in-process advisers and the
+real controller, worker, dispatcher and report builder. Nothing here asserts a
+finding; each check states its corrected behaviour with assert_corrected.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import functools
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Callable
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from round_robin.api.preflight import run_configuration
+from round_robin.configuration import Settings
+from round_robin.database.models import Base, Event, Meeting, Owner, PreflightRecord, ReportVersion, Run, Step, utcnow
+from round_robin.database.services import enqueue, lock_policies
+from round_robin.fixtures import sample_brief
+from round_robin.orchestration.admission import lock_work_run
+from round_robin.orchestration.controller import advance_run, fence_unreadable_saved_state, finalize_cancelled_safely, finalize_run
+from round_robin.orchestration.saved_state import SavedStateUnreadable
+from round_robin.providers.base import ProviderOutput, ProviderResult, validate_output
+from round_robin.providers.simulated import SimulatedProvider
+from round_robin.schemas.briefs import DraftBrief
+from round_robin.worker.tasks import execute_step
+
+
+PROVIDERS = ("openai", "anthropic", "google")
+OWNER = "owner_test"
+FAR_DEADLINE = "2099-12-15"
+
+
+def meeting_brief() -> DraftBrief:
+    """The suite's sample brief with a deadline that never passes, so checks do not age."""
+    return DraftBrief.model_validate({**sample_brief().model_dump(mode="json"), "deadline": FAR_DEADLINE})
+
+
+def make_factory(directory: Path):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(f"sqlite:///{directory / 'register.sqlite'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    factory.configure(info={"artifact_directory": directory / "artifacts", "durability_control_directory": directory / "control"})
+    return factory
+
+
+@pytest.fixture
+def factory(tmp_path):
+    made = make_factory(tmp_path / "db")
+    yield made
+    made.kw["bind"].dispose()
+
+
+def seed(factory, *, brief: DraftBrief | None = None, suffix: str = "one", owner: str = OWNER, config: dict | None = None) -> str:
+    """Create a queued run exactly as an accepted Start command leaves it."""
+    brief = brief or meeting_brief()
+    with factory() as session, session.begin():
+        if session.get(Owner, owner) is None:
+            session.add(Owner(id=owner))
+            session.flush()
+        meeting_id, run_id, preflight_id = f"meeting_{suffix}", f"run_{suffix}", f"preflight_{suffix}"
+        session.add(Meeting(id=meeting_id, owner_id=owner, title=brief.title))
+        session.flush()
+        session.add(PreflightRecord(id=preflight_id, meeting_id=meeting_id, owner_id=owner, draft_revision=brief.revision,
+                                    draft_hash="a" * 64, configuration_hash="b" * 64, payload={},
+                                    expires_at=utcnow() + timedelta(minutes=10)))
+        session.flush()
+        run = Run(id=run_id, meeting_id=meeting_id, owner_id=owner, preflight_id=preflight_id,
+                  input_snapshot=brief.model_dump(mode="json"), configuration=config or run_configuration(Settings(), "simulated"),
+                  initial_admission_expires_at=utcnow() + timedelta(minutes=30))
+        session.add(run)
+        session.flush()
+        enqueue(session, run)
+    return run_id
+
+
+def elapse_retry_wait(factory, step_id: str) -> None:
+    """Advance a saved retry timer; execution itself never bypasses it."""
+    with factory.begin() as session:
+        step = session.get(Step, step_id)
+        run = session.get(Run, step.run_id)
+        controls = dict(run.configuration.get("step_dispatch", {}))
+        if step_id in controls and controls[step_id].get("not_before"):
+            controls[step_id] = {**controls[step_id], "not_before": (utcnow() - timedelta(seconds=1)).isoformat()}
+            run.configuration = {**run.configuration, "step_dispatch": controls}
+
+
+def drain(factory, registry=None, ceiling: int = 60) -> None:
+    """Advance every run and execute every pending step until nothing is left."""
+    for _ in range(ceiling):
+        with factory() as session:
+            pending = list(session.scalars(select(Step.id).where(Step.status == "pending")))
+            run_ids = list(session.scalars(select(Run.id).where(Run.status.in_(["queued", "running"]))))
+        for run_id in run_ids:
+            with factory() as session, session.begin():
+                advance_run(session, lock_work_run(session, run_id))
+        for step_id in pending:
+            elapse_retry_wait(factory, step_id)
+            execute_step(step_id, session_factory=factory, adapter_registry=registry)
+        if not pending and not run_ids:
+            return
+    raise AssertionError("workflow did not settle within the bounded drain")
+
+
+def live_configuration(**updates) -> dict:
+    configuration = run_configuration(Settings(), "simulated")
+    configuration.update(mode="live", funded=True, **updates)
+    return configuration
+
+
+def fund(factory, owner: str = OWNER, *, limit: str = "10") -> None:
+    with factory.begin() as session:
+        for policy in lock_policies(session, owner):
+            policy.spending_locked = False
+            policy.limit_usd = limit
+            policy.metadata_json = {"daily_usd": limit, "monthly_usd": "50"}
+
+
+def allow_live_configuration(monkeypatch) -> None:
+    """Skip only the operator provider-file check for live runs, as the suite's live tests do."""
+    from round_robin.orchestration import configuration
+
+    real = configuration.verify_frozen_configuration
+    monkeypatch.setattr(configuration, "verify_frozen_configuration",
+                        lambda run, **kwargs: None if run.configuration.get("mode") == "live" else real(run, **kwargs))
+
+
+Script = Callable[[str, object], object]
+
+
+class ScriptedAdviser(SimulatedProvider):
+    """A live, non-simulated adviser whose answer to each stage is scripted.
+
+    The script receives (provider, request, n), where n counts this adviser's
+    calls for the stage, and returns field updates for a minimal valid answer,
+    None for that minimal answer, or an exception to raise. Every answer passes
+    the real validate_output before it is returned.
+    """
+
+    def __init__(self, provider: str, script: Script, *, cost: Decimal = Decimal("0.01")):
+        super().__init__(provider)
+        self.script, self.cost, self.requests, self.counts = script, cost, [], Counter()
+
+    def conservative_bound(self, request):
+        request.packet()
+        return Decimal("0.10")
+
+    def generate(self, request):
+        request.packet()
+        self.calls += 1
+        self.requests.append(request)
+        self.counts[request.stage] += 1
+        body = {"summary": f"{request.stage} answer from {self.provider}.", "recommendation_option_id": None,
+                "reference_ids": [], "questions": [], "assumptions": [], "constraints": [],
+                "audit_passed": True if request.stage == "audit" else None, "critical_defects": [], "dissent": []}
+        update = self.script(self.provider, request, self.counts[request.stage])
+        if isinstance(update, BaseException):
+            raise update
+        body.update(update or {})
+        output = ProviderOutput.model_validate(body)
+        validate_output(output, request)
+        return ProviderResult(output, self.cost, {"input_tokens": 100, "output_tokens": 100}, False, self.provider, self.model)
+
+
+class PatchedSimulated(SimulatedProvider):
+    """The deterministic simulator with scripted field updates, for simulated-mode runs."""
+
+    def __init__(self, provider: str, script: Script):
+        super().__init__(provider)
+        self.script, self.requests, self.counts = script, [], Counter()
+
+    def generate(self, request):
+        result = super().generate(request)
+        self.requests.append(request)
+        self.counts[request.stage] += 1
+        update = self.script(self.provider, request, self.counts[request.stage])
+        if isinstance(update, BaseException):
+            raise update
+        if not update:
+            return result
+        output = ProviderOutput.model_validate({**result.output.model_dump(mode="json"), **update})
+        validate_output(output, request)
+        return replace(result, output=output, raw_text=output.model_dump_json())
+
+
+@dataclass
+class MeetingResult:
+    factory: object
+    run_id: str
+    registry: dict = field(default_factory=dict)
+
+    @property
+    def run(self):
+        with self.factory() as session:
+            return session.get(Run, self.run_id)
+
+    @property
+    def steps(self) -> list:
+        with self.factory() as session:
+            return list(session.scalars(select(Step).where(Step.run_id == self.run_id).order_by(Step.created_at, Step.id)))
+
+    @property
+    def reports(self) -> list[dict]:
+        with self.factory() as session:
+            return [row.content for row in session.scalars(select(ReportVersion).where(ReportVersion.run_id == self.run_id).order_by(ReportVersion.version))]
+
+    @property
+    def report(self) -> dict | None:
+        reports = self.reports
+        return reports[-1] if reports else None
+
+    @property
+    def events(self) -> list:
+        with self.factory() as session:
+            return list(session.scalars(select(Event).where(Event.run_id == self.run_id).order_by(Event.sequence)))
+
+    def requests(self, stage: str | None = None) -> list:
+        found = [request for adviser in self.registry.values() for request in getattr(adviser, "requests", [])]
+        return [request for request in found if stage is None or request.stage == stage]
+
+
+def run_live(factory, monkeypatch, script: Script, *, brief: DraftBrief | None = None, suffix: str = "live",
+             owner: str = OWNER, ceiling: int = 60, configuration: dict | None = None) -> MeetingResult:
+    """Run one funded live meeting with scripted advisers through the real pipeline."""
+    allow_live_configuration(monkeypatch)
+    run_id = seed(factory, brief=brief, suffix=suffix, owner=owner, config=configuration or live_configuration())
+    fund(factory, owner)
+    registry = {provider: ScriptedAdviser(provider, script) for provider in PROVIDERS}
+    drain(factory, registry, ceiling)
+    return MeetingResult(factory, run_id, registry)
+
+
+def run_simulated(factory, script: Script | None = None, *, brief: DraftBrief | None = None, suffix: str = "sim", ceiling: int = 60) -> MeetingResult:
+    """Run one default simulated meeting; a script patches the simulator's answers."""
+    run_id = seed(factory, brief=brief, suffix=suffix)
+    registry = {provider: PatchedSimulated(provider, script) for provider in PROVIDERS} if script else None
+    drain(factory, registry, ceiling)
+    return MeetingResult(factory, run_id, registry or {})
+
+
+def evidence_ids(request) -> list[str]:
+    return sorted(item["id"] for item in request.evidence)
+
+
+def ref_for(request, option_id: str) -> str:
+    """The structured quote reference of one option, as the packet offers it."""
+    brief = request.brief
+    option = next(item for item in brief["options"] if item["id"] == option_id)
+    references = {component["source_ref"] for component in option["cost_components"]} & set(request.allowed_reference_ids)
+    assert references, f"no packet reference for {option_id}"
+    return sorted(references)[0]
+
+
+def verdict(option_id: str, requirement_id: str, result: str, reference: str, reason: str = "The cited passage settles this requirement.") -> dict:
+    return {"option_id": option_id, "requirement_id": requirement_id, "result": result, "reason": reason, "basis_refs": [reference]}
+
+
+# --- the dispatcher loop, driven inline exactly like the Celery tasks -------
+
+class Ticks:
+    """A stop event for dispatcher.main(): it ends the loop after a number of waits."""
+
+    def __init__(self, waits: int):
+        self.waits, self.seen = waits, 0
+
+    def is_set(self):
+        return self.seen >= self.waits
+
+    def set(self):
+        self.seen = self.waits
+
+    def wait(self, seconds):
+        self.seen += 1
+        return self.is_set()
+
+
+def run_task(factory, registry, kind: str, argument):
+    """Mirror worker/tasks.py's advance, execute and finalize tasks with a private factory."""
+    if kind == "execute":
+        return execute_step(argument["step_id"], session_factory=factory, adapter_registry=registry,
+                            dispatch_generation=argument.get("dispatch_generation"))
+    with factory() as session, session.begin():
+        run = lock_work_run(session, argument)
+        if run is None:
+            return None
+        if kind == "finalize" and run.status == "cancel_requested":
+            finalize_cancelled_safely(session, run)
+            return "finalized"
+        try:
+            with session.begin_nested():
+                (advance_run if kind == "advance" else finalize_run)(session, run)
+        except SavedStateUnreadable:
+            fence_unreadable_saved_state(session, run)
+    return kind
+
+
+def dispatcher_pass(factory, registry=None, *, passes: int = 1) -> list:
+    """One or more real reconcile_once + dispatch_once passes, running queued tasks inline."""
+    from round_robin.dispatcher import service
+
+    executed = []
+    for _ in range(passes):
+        service.reconcile_once(session_factory=factory)
+        sent = []
+        service.dispatch_once(session_factory=factory, sender=lambda kind, argument: sent.append((kind, argument)))
+        for kind, argument in sent:
+            executed.append((kind, run_task(factory, registry, kind, argument)))
+    return executed
+
+
+def run_dispatcher_main(monkeypatch, factory, *, waits: int = 3, sender=None) -> list:
+    """Run the real dispatcher.main() loop for a few iterations against a private database."""
+    from round_robin.dispatcher import service
+    from round_robin.operations import maintenance
+    from round_robin.worker import image_tasks
+
+    published = []
+    ticks = Ticks(waits)
+    monkeypatch.setattr(service, "threading", SimpleNamespace(Event=lambda: ticks))
+    monkeypatch.setattr(service, "signal", SimpleNamespace(signal=lambda *arguments: None, SIGTERM=15, SIGINT=2))
+    monkeypatch.setattr(service, "reconcile_once", functools.partial(service.reconcile_once, session_factory=factory))
+    monkeypatch.setattr(service, "dispatch_once", functools.partial(
+        service.dispatch_once, session_factory=factory, sender=sender or (lambda kind, argument: published.append((kind, argument)))))
+    monkeypatch.setattr(image_tasks, "dispatch_pending_image_operations", lambda **kwargs: 0)
+    monkeypatch.setattr(image_tasks, "reconcile_image_operations", lambda **kwargs: 0)
+    monkeypatch.setattr(maintenance, "maintenance", lambda *arguments, **kwargs: {})
+    service.main()
+    return published
+
+
+# --- golden briefs (ported from the audit's decision-quality suite) ---------
+
+STANDARD_LINES = (("upfront", "upfront cost", "once"), ("recurring", "Monthly recurring cost", "monthly"),
+                  ("installation", "installation cost", "once"), ("maintenance", "Monthly maintenance cost", "monthly"),
+                  ("tax_delivery", "Tax and delivery cost", "once"))
+
+
+def golden_option(option_id: str, label: str, *, role: str = "candidate", upfront="0", monthly="0", consequences=()) -> dict:
+    """An option as the /live editor writes it: five standard cost lines citing one quote."""
+    amounts = {"upfront": upfront, "recurring": monthly, "installation": "0", "maintenance": "0", "tax_delivery": "0"}
+    lines = [{"id": f"cost_{option_id}_{kind}", "label": label_text, "kind": kind, "amount": amounts[kind], "currency": "USD",
+              "quantity": "1", "frequency": frequency, "status": "included", "unknown_reason": None,
+              "source_ref": f"quote_{option_id}", "unit": "item", "quote_valid_until": None}
+             for kind, label_text, frequency in STANDARD_LINES]
+    return {"id": option_id, "label": label, "role": role, "provenance": "user_supplied", "cost_components": lines,
+            "consequences": list(consequences)}
+
+
+def golden_brief(title: str, question: str, goal: str, options: list, *, horizon: int = 24, budget: str | None = None,
+                 requirements=(), facts=()) -> DraftBrief:
+    hard = [{"id": "requirement_budget", "description": "Total cost within the supplied budget", "origin": "user_supplied",
+             "metric": "total_cost", "operator": "lte", "threshold": budget}] if budget else []
+    hard += [{"id": identity, "description": text, "origin": "user_supplied", "metric": "manual", "operator": "manual", "threshold": None}
+             for identity, text in requirements]
+    return DraftBrief.model_validate({
+        "schema_version": "1.0", "revision": 1, "title": title, "question": question, "background": "", "goal": goal,
+        "currency": "USD", "budget": budget, "deadline": None, "timezone": "America/Phoenix", "location": "",
+        "horizon_months": horizon, "options": options, "hard_requirements": hard, "preferences": [],
+        "user_facts": list(facts), "selected_attachment_ids": [], "public_research_terms": []})
+
+
+def labels_case() -> DraftBrief:
+    """Golden case A1: at 12 months LabelPro totals 1600, TagMaster 1840, the status quo 0 but fails the goal."""
+    return golden_brief(
+        "Replace the workshop label system", "Which label system should we adopt?",
+        "Replace handwritten labels with a repeatable label system.",
+        [golden_option("candidate_a", "LabelPro 300 printer", upfront="1000", monthly="50"),
+         golden_option("candidate_b", "TagMaster subscription", upfront="1600", monthly="20"),
+         golden_option("status_quo", "Keep handwritten labels", role="status_quo", consequences=["Does not meet the replacement goal."])],
+        horizon=12, budget="2500", facts=["Keeping handwritten labels does not meet our goal of a repeatable system."])
+
+
+def inventory_case(requirement: tuple[str, str], goal: str, facts) -> DraftBrief:
+    """Golden cases C1 and C3: at 24 months Shopline totals 1640 and StockSync 2180."""
+    return golden_brief("Inventory app", "Which inventory app should we adopt?", goal,
+                        [golden_option("candidate_a", "Shopline inventory app", upfront="200", monthly="60"),
+                         golden_option("candidate_b", "StockSync", upfront="500", monthly="70")],
+                        horizon=24, budget="3000", requirements=[requirement], facts=facts)
+
+
+def panel_script(*, right: str, wrong: str, truth: dict, wrong_claims: dict | None = None, auditor: str = "rubber-stamp") -> Script:
+    """The audit's LIVE-WRONG and LIVE-CAUGHT advisers.
+
+    OpenAI proposes the wrong option; Anthropic and Google propose the right one.
+    The OpenAI synthesizer recommends the wrong option. The distinct auditor
+    either rubber-stamps it or, when auditor="rejects", rejects it with a
+    critical defect naming the better option, in every round.
+    """
+    claims_wrong = {**truth, **(wrong_claims or {})}
+
+    def constraints(request, claims):
+        rows = []
+        for option in request.brief["options"]:
+            for requirement in request.brief["hard_requirements"]:
+                if requirement["metric"] == "total_cost":
+                    continue
+                result = claims.get((option["id"], requirement["id"]), "unknown")
+                reference = ref_for(request, option["id"])
+                rows.append({"option_id": option["id"], "requirement_id": requirement["id"], "result": result,
+                             "reason": "The cited quote and the owner's stated facts support this verdict." if result != "unknown" else "No supplied passage establishes this requirement.",
+                             "basis_refs": [reference] if result != "unknown" else []})
+        return rows
+
+    def script(provider, request, n):
+        if request.stage == "intake":
+            return None
+        labels = {item["id"]: item["label"] for item in request.brief["options"]}
+        references = sorted({ref_for(request, item["id"]) for item in request.brief["options"]})
+        if request.stage == "proposal":
+            pick, claims = (wrong, claims_wrong) if provider == "openai" else (right, truth)
+        elif request.stage == "synthesis" or auditor == "rubber-stamp":
+            pick, claims = wrong, claims_wrong
+        else:
+            pick, claims = right, truth
+        update = {"summary": f"{request.stage}: recommend {labels.get(pick)}.", "recommendation_option_id": pick,
+                  "reference_ids": references, "constraints": constraints(request, claims)}
+        if request.stage == "audit" and auditor == "rejects":
+            update.update(audit_passed=False, critical_defects=[
+                f"The synthesis recommends {labels[wrong]}, which this brief's facts do not support; the better answer is {labels[right]}."])
+        return update
+
+    return script
+
+
+def attest_all(factory, tmp_path, run_id: str, truth: dict, owner: str = OWNER) -> list:
+    """A diligent, truthful owner records every attestation the real assessments route accepts."""
+    from dataclasses import replace as replace_settings
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+
+    from round_robin.api.auth import require_owner
+    from round_robin.app import create_app
+
+    with factory() as session:
+        resolved = session.get(Run, run_id).configuration["resolved_brief"]
+        content = session.scalar(select(ReportVersion.content).where(ReportVersion.run_id == run_id).order_by(ReportVersion.version.desc()).limit(1))
+    rows = {row["option_id"]: row for row in content["comparison"]}
+    options = {item["id"]: item for item in resolved["options"]}
+    app = create_app(str(factory.kw["bind"].url), settings=replace_settings(Settings(), artifact_directory=Path(tmp_path) / "private"))
+    app.dependency_overrides[require_owner] = lambda: owner
+    log = []
+    with TestClient(app, raise_server_exceptions=True) as client:
+        view = client.get(f"/api/runs/{run_id}/assessments").json()
+        version = view["run_version"]
+        for target in view["targets"]:
+            option_id = target["option_id"]
+            if target["target_type"] == "option_costs":
+                if rows.get(option_id, {}).get("total") is None:
+                    continue
+                result, references = "supported", target["reference_ids"]
+            else:
+                result = truth.get((option_id, target["requirement_id"]))
+                if result not in {"pass", "fail", "not_applicable"}:
+                    continue
+                own = options[option_id]["cost_components"][0]["source_ref"]
+                references = [own] if own in target["reference_ids"] else target["reference_ids"][:1]
+                if not references:
+                    continue
+            response = client.post(f"/api/runs/{run_id}/assessments", json={
+                "command_id": str(uuid4()), "expected_run_version": version, "target_type": target["target_type"],
+                "option_id": option_id, "requirement_id": target["requirement_id"], "target_hash": target["target_hash"],
+                "reference_ids": references, "result": result, "valid_until": None,
+                "attestation": "I checked the exact entered values and our own first-hand facts for this item."})
+            assert response.status_code == 201, response.text
+            version = response.json()["run_version"]
+            log.append((option_id, target["target_type"], target["requirement_id"], result))
+    return log
+
+
+# --- live reports from saved-step stand-ins (the audit's p11 and V2 pattern) ---
+
+PUBLISHED = datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc)
+
+
+def publish_stub(brief: dict, *, chosen: str | None, verdicts=(), audit_passed: bool = True, published_at: datetime = PUBLISHED,
+                 created_at: datetime | None = None, attest: dict | None = None, resolve: bool = False) -> dict:
+    """Publish a live report through the real build_report from stand-ins for saved, succeeded steps.
+
+    attest maps (target_type, option_id, requirement_id) -> result for owner
+    receipts recorded when the run was created; reference ids are the option's
+    own quote reference.
+    """
+    from copy import deepcopy
+
+    from round_robin.orchestration.controller import resolved_brief
+    from round_robin.orchestration.reporting import build_report
+    from round_robin.research.discussion import assessment_target
+    from round_robin.schemas.discussion import ScopedAssessment
+
+    if resolve:
+        brief, _ = resolved_brief(deepcopy(brief))
+    resolved = DraftBrief.model_validate(brief).model_dump(mode="json")
+    references = sorted({component["source_ref"] for option in resolved["options"] for component in option["cost_components"]})
+    evidence = [{"id": reference, "verification_status": "user_supplied", "sha256": format(index + 1, "x").rjust(64, "a")}
+                for index, reference in enumerate(references)]
+    created_at = created_at or published_at
+    run = SimpleNamespace(id="run_probe", owner_id=OWNER, meeting_id="meeting_probe", event_sequence=10, created_at=created_at,
+                          input_snapshot=deepcopy(resolved),
+                          configuration={"mode": "live", "resolved_brief": resolved, "evidence_prepared": True, "discussion_issues": []})
+
+    def step(identity, stage, provider):
+        return SimpleNamespace(id=identity, status="succeeded", stage=stage, provider=provider, error_code=None, result_json={"output": {
+            "summary": f"{stage}: choose {chosen}.", "recommendation_option_id": chosen, "constraints": deepcopy(list(verdicts)),
+            "audit_passed": audit_passed if stage == "audit" else None, "critical_defects": [], "dissent": []}})
+
+    steps = [step("proposal_one", "proposal", "openai"), step("proposal_two", "proposal", "google"), step("proposal_three", "proposal", "anthropic"),
+             step("synthesis_one", "synthesis", "openai"), step("audit_one", "audit", "anthropic")]
+    if attest:
+        hashes = {item["id"]: item["sha256"] for item in evidence}
+        receipts = []
+        for (target, option_id, requirement_id), result in attest.items():
+            option = next(item for item in resolved["options"] if item["id"] == option_id)
+            reference = option["cost_components"][0]["source_ref"]
+            receipts.append(ScopedAssessment(
+                id=f"assessment_{len(receipts)}", target_type=target, option_id=option_id, requirement_id=requirement_id,
+                target_hash=assessment_target(run, target, option_id, requirement_id), reference_ids=[reference],
+                evidence_hashes={reference: hashes[reference]}, result=result, actor_id=OWNER, run_id=run.id, recorded_at=created_at,
+                attestation="I checked the exact entered values and our own first-hand facts for this item.").model_dump(mode="json"))
+        run.configuration["evidence_assessments"] = receipts
+    usage = {"simulated": False, "status": "reported", "actual_cost": "0.10", "conservative_exposure_usd": "0.10",
+             "unknown_operation_ids": [], "request_count": 5, "currency": "USD"}
+    return build_report(run, steps, status="completed", stop_reason="protocol_complete", report_id="report_probe", version=1,
+                        usage=usage, evidence=evidence, published_at=published_at)
+
+
+def api_client(factory, tmp_path, owner: str = OWNER):
+    """A TestClient for the real app over this test's database, signed in as the owner.
+
+    Its private artifacts live in tmp_path/private and its durability markers in
+    tmp_path/durability-control, whatever the environment says.
+    """
+    from dataclasses import replace as replace_settings
+
+    from fastapi.testclient import TestClient
+
+    from round_robin.api.auth import require_owner
+    from round_robin.app import create_app
+
+    settings = replace_settings(Settings(), artifact_directory=Path(tmp_path) / "private",
+                                durability_control_directory=Path(tmp_path) / "durability-control")
+    app = create_app(str(factory.kw["bind"].url), settings=settings)
+    app.dependency_overrides[require_owner] = lambda: owner
+    return TestClient(app, raise_server_exceptions=False)

@@ -39,12 +39,18 @@ Open **http://127.0.0.1:3000/live**. The supervisor starts PostgreSQL and Redis,
 
 ## Verify
 
-The [fresh exhaustive audit](docs/evidence/exhaustive-audit/REPORT.md) starts from
-the implementation itself and does not reuse prior audit conclusions. It records
-independent domain reviews and cross-reviews, adversarial regressions, actual
-service/browser/native checks, dependency scans and strict coverage evidence.
-Earlier audits remain historical records. Engineering verification does not
-establish complete phase or release acceptance.
+Every audit and every fix starts from the [findings register](docs/audits/2026-11-29/REGISTER.md):
+one entry per finding, each with a stable ID and a verification status. Critical,
+high and open November-17 findings have executable checks that `uv run pytest -q`
+and the frontend tests run; every other entry gains its check when the work item
+that owns it ports the audit's probe. A finding is never dropped between cycles,
+and it closes only with proof: a passing check of the corrected behaviour, or
+recorded evidence that the defect no longer reproduces or that its code was deleted.
+Earlier audits remain historical records, including the [exhaustive audit](docs/evidence/exhaustive-audit/REPORT.md)
+with its independent domain reviews and cross-reviews, adversarial regressions,
+actual service/browser/native checks, dependency scans and strict coverage
+evidence. Engineering verification does not establish complete phase or release
+acceptance.
 
 The native renderer image was reduced to its required Chromium runtime and
 rescanned. Its remaining upstream OS advisories have no vendor fixes and are
@@ -99,6 +105,7 @@ PYTHONPATH=backend/src uv run python -m round_robin.ops config-check
 
 | Document | Purpose |
 | --- | --- |
+| [Findings register](docs/audits/2026-11-29/REGISTER.md) | Every audit finding, its verification status and, once ported, its executable check |
 | [Product plan](docs/PROJECT_PLAN.md) | Audience, scope and prospective scorecard |
 | [Implementation blueprint](docs/IMPLEMENTATION_BLUEPRINT.md) | Data, authorization, privacy, budget and operational contracts |
 | [Implementation phases](docs/IMPLEMENTATION_PHASES.md) | Phase evidence and release gates |

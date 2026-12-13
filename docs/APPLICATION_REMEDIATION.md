@@ -1,5 +1,7 @@
 # Application audit remediation
 
+> Historical record. The [findings register](audits/2026-11-29/REGISTER.md) is now the only backlog, for this audit and later ones. Its `audit-2026-11-27` history map names, for each of the 24 items below, the register entries that carry it forward.
+
 The sequence below follows the [November 27 audit](APPLICATION_AUDIT_2026-11-27.md). A completed row requires an independent code review and an independently executed functional test on the accepted revision. The evidence column records test results and any limits.
 
 | # | Finding | Status | Review and test evidence |
