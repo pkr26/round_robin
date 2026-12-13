@@ -46,6 +46,11 @@ and the frontend tests run; every other entry gains its check when the work item
 that owns it ports the audit's probe. A finding is never dropped between cycles,
 and it closes only with proof: a passing check of the corrected behaviour, or
 recorded evidence that the defect no longer reproduces or that its code was deleted.
+A finding that the redesign replaces closes on the new path's test, while its old
+check keeps proving the legacy code still has the defect until that code is deleted.
+The register also names the work item that owns each finding, and tracks the
+programme's milestones, the re-enable gates for public web research and hosted
+mode, and the live checks that only real models or real users can settle.
 Meeting outcomes are measured by the [Tier 0 benchmark](backend/tests/tier0/README.md),
 which `pnpm verify`, `pnpm audit:full` and CI run: synthetic meetings with
 realistic fake models (natural-length, provider-shaped answers from advisers that

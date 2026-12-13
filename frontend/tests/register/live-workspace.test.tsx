@@ -7,7 +7,7 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import LiveWorkspace from '../../app/live-workspace';
 import * as api from '../../app/api-client';
 import fixture from '../fixtures/runtime-snapshot.json';
-import { assertCorrected, DefectStillPresent, registeredTest, runRegistered } from './register';
+import { assertCorrected, DefectStillPresent, defineRegistered, registeredRole, registeredTest, runRegistered, type Body, type Entry } from './register';
 
 vi.mock('../../app/api-client', async original => ({
   ...await original<typeof import('../../app/api-client')>(),
@@ -124,10 +124,11 @@ registeredTest(import.meta.url, 'prior-audit-recheck-a-4', 'the live consent scr
 });
 
 // ---------------------------------------------------------------------------
-// The Vitest binding fails closed. These self-tests exercise runRegistered directly, with the
-// rules registeredTest applies. They share this file because `pnpm audit:full` runs Vitest with
-// source coverage (ROUND_ROBIN_SOURCE_COVERAGE=1), and tests/setup.ts then fails any test file
-// that loads no instrumented app source. These cases load none; this file loads the live workspace.
+// The Vitest binding fails closed. These self-tests exercise runRegistered and registeredRole
+// directly, and registeredTest's own path (defineRegistered) against a made-up register. They share
+// this file because `pnpm audit:full` runs Vitest with source coverage (ROUND_ROBIN_SOURCE_COVERAGE=1),
+// and tests/setup.ts then fails any test file that loads no instrumented app source. These cases
+// load none; this file loads the live workspace.
 
 const holds = () => { assertCorrected(true, 'the corrected behaviour holds'); };
 const reproduces = () => { assertCorrected(false, 'the defect still reproduces'); };
@@ -182,4 +183,79 @@ test('assertCorrected outside a registered case still throws', () => {
 test('registeredTest refuses an unknown finding or a case the register does not link', () => {
   expect(() => registeredTest(import.meta.url, 'bogus-finding-9', 'anything', holds)).toThrow(/Unknown audit finding bogus-finding-9/);
   expect(() => registeredTest(import.meta.url, 'SESSION-UI01', 'a different title', holds)).toThrow(/claims SESSION-UI01, but the register links/);
+});
+
+// Legacy checks (schema version 2): the legacy-bound check of a superseded finding runs as a
+// strict expected failure whatever its entry's status, until its legacy code is deleted.
+const superseded: Entry = {
+  id: 'alpha-finding-1', status: 'superseded-by-redesign',
+  test: 'frontend/tests/register/sample.test.tsx::the council path corrects alpha',
+  legacy_check: 'frontend/tests/register/sample.test.tsx::the legacy path still has alpha',
+};
+
+test('a legacy check counts only while it still reproduces, whatever its entry status', async () => {
+  await expect(runRegistered('alpha-finding-1', 'superseded-by-redesign', reproduces, 'legacy')).resolves.toBeUndefined();
+  await expect(runRegistered('alpha-finding-1', 'expected-failure', reproduces, 'legacy')).resolves.toBeUndefined();
+});
+
+test('a legacy check that passes fails the run', async () => {
+  await expect(runRegistered('alpha-finding-1', 'superseded-by-redesign', holds, 'legacy')).rejects.toThrow(/XPASS\(strict\) alpha-finding-1: its legacy check/);
+});
+
+test('a legacy check that fails for another reason, or without assertCorrected, is a real failure', async () => {
+  await expect(runRegistered('alpha-finding-1', 'superseded-by-redesign', () => { throw new TypeError('legacy setup broke'); }, 'legacy')).rejects.toThrow('legacy setup broke');
+  await expect(runRegistered('alpha-finding-1', 'superseded-by-redesign', () => { throw new DefectStillPresent('bypassed'); }, 'legacy'))
+    .rejects.toThrow(/without a failing assertCorrected call/);
+});
+
+test('an entry that is neither superseded nor re-opened keeps no legacy check', async () => {
+  let ran = false;
+  await expect(runRegistered('alpha-finding-1', 'passing', () => { ran = true; }, 'legacy')).rejects.toThrow(/cannot keep a legacy check/);
+  expect(ran).toBe(false);
+});
+
+test('registeredRole resolves a case to its entry test or its legacy check, and refuses anything else', () => {
+  expect(registeredRole([superseded], superseded.test!, superseded.id)).toEqual({ status: 'superseded-by-redesign', role: 'test' });
+  expect(registeredRole([superseded], superseded.legacy_check!, superseded.id)).toEqual({ status: 'superseded-by-redesign', role: 'legacy' });
+  expect(() => registeredRole([superseded], 'frontend/tests/register/sample.test.tsx::another case', superseded.id))
+    .toThrow(/claims alpha-finding-1, but the register links .* as its legacy check/);
+  expect(() => registeredRole([{ ...superseded, legacy_check: null }], superseded.legacy_check!, superseded.id)).toThrow(/claims alpha-finding-1/);
+  expect(() => registeredRole([{ ...superseded, status: 'removed-with-subsystem' }], superseded.legacy_check!, superseded.id)).toThrow(/cannot keep a legacy check/);
+});
+
+// registeredTest's own path (defineRegistered), driven with a made-up register whose superseded
+// entry links two cases of this file: its new-path test and its legacy check. Each case is captured
+// instead of being handed to Vitest, so a case that must fail the run is run here and its rejection
+// checked; registeredTest hands Vitest's test exactly this run, so a real run fails the same way.
+const here = (title: string) => `frontend/tests/register/live-workspace.test.tsx::${title}`;
+const NEW_PATH = 'the council path corrects alpha';
+const LEGACY_PATH = 'the legacy path still has alpha';
+const madeUp: Entry = { id: 'alpha-finding-1', status: 'superseded-by-redesign', test: here(NEW_PATH), legacy_check: here(LEGACY_PATH) };
+
+function definedCase(entries: readonly Entry[], title: string, body: Body): () => Promise<void> {
+  const cases: { title: string; run: () => Promise<void>; timeout?: number }[] = [];
+  defineRegistered(entries, (name, run, timeout) => { cases.push({ title: name, run, timeout }); }, import.meta.url, 'alpha-finding-1', title, body, 4321);
+  expect(cases.map(item => [item.title, item.timeout])).toEqual([[title, 4321]]);
+  return cases[0].run;
+}
+
+test("registeredTest's path (defineRegistered) runs a legacy check as a strict expected failure, so one that passes fails", async () => {
+  await expect(definedCase([madeUp], LEGACY_PATH, reproduces)()).resolves.toBeUndefined();
+  await expect(definedCase([madeUp], LEGACY_PATH, holds)()).rejects.toThrow(/XPASS\(strict\) alpha-finding-1: its legacy check no longer reproduces/);
+  await expect(definedCase([{ ...madeUp, status: 'expected-failure' }], LEGACY_PATH, holds)()).rejects.toThrow(/XPASS\(strict\) alpha-finding-1: its legacy check/);
+  await expect(definedCase([madeUp], LEGACY_PATH, () => { throw new TypeError('legacy setup broke'); })()).rejects.toThrow('legacy setup broke');
+  await expect(definedCase([madeUp], LEGACY_PATH, () => { throw new DefectStillPresent('bypassed'); })()).rejects.toThrow(/without a failing assertCorrected call/);
+});
+
+test("registeredTest's path (defineRegistered) runs the same entry's new-path test as a plain test that must pass", async () => {
+  await expect(definedCase([madeUp], NEW_PATH, holds)()).resolves.toBeUndefined();
+  await expect(definedCase([madeUp], NEW_PATH, reproduces)()).rejects.toBeInstanceOf(DefectStillPresent);
+  await expect(definedCase([madeUp], NEW_PATH, () => {})()).rejects.toThrow(/passed without calling assertCorrected/);
+});
+
+test("registeredTest's path (defineRegistered) refuses a case its register links neither way, before defining it", () => {
+  expect(() => definedCase([madeUp], 'another case', holds)).toThrow(/live-workspace\.test\.tsx::another case claims alpha-finding-1/);
+  expect(() => definedCase([{ ...madeUp, legacy_check: null }], LEGACY_PATH, holds)).toThrow(/claims alpha-finding-1/);
+  expect(() => definedCase([{ ...madeUp, test: null, legacy_check: null, status: 'needs-port' }], NEW_PATH, holds)).toThrow(/the register links no test to it/);
+  expect(() => definedCase([{ ...madeUp, status: 'removed-with-subsystem' }], LEGACY_PATH, holds)).toThrow(/cannot keep a legacy check/);
 });
