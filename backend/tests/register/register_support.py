@@ -12,7 +12,11 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import functools
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 from typing import Callable
 
@@ -20,6 +24,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
+import audit_register
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
 from round_robin.database.models import Base, Event, Meeting, Owner, PreflightRecord, ReportVersion, Run, Step, utcnow
@@ -552,3 +557,113 @@ def api_client(factory, tmp_path, owner: str = OWNER):
     app = create_app(str(factory.kw["bind"].url), settings=settings)
     app.dependency_overrides[require_owner] = lambda: owner
     return TestClient(app, raise_server_exceptions=False)
+
+
+# --- closure receipts (SESSION-TOOL01; REGISTER.md, Closure receipts) --------------------------------------
+
+RECORDER = Path(__file__).resolve().parents[3] / "scripts" / "record_closure.py"
+CLOSURE_ENTRY = "alpha-finding-1"
+CLOSURE_TEST_REFERENCE = "backend/tests/test_sample.py::test_alpha"
+CLOSURE_REGISTER = "docs/audits/2026-11-29/register.json"
+CLOSURE_RECEIPTS = "docs/audits/2026-11-29/receipts"
+CLOSURE_DEFECT = "def fixed():\n    return False\n"
+CLOSURE_FIX = "def fixed():\n    return True\n"
+CLOSURE_TEST = '''from audit_register import assert_corrected, finding
+import sample
+
+
+@finding("alpha-finding-1")
+def test_alpha():
+    assert_corrected(sample.fixed(), "alpha still reproduces")
+'''
+
+
+def closure_entry(status: str = "expected-failure", **changes) -> dict:
+    """The scratch project's one register entry, alpha-finding-1, owned by probe-item."""
+    entry = {name: None for name in audit_register.ENTRY_FIELDS}
+    entry.update(id=CLOSURE_ENTRY, source="probe", title="alpha title", severity="medium", fix_order=None, status=status,
+                 test=CLOSURE_TEST_REFERENCE, probes=[], location="src/sample.py:1", audit_status="confirmed", item_key="probe-item",
+                 closed_by="probe-item" if status in audit_register.CLOSED_STATUSES else None)
+    entry["class"] = "a1"
+    entry.update(changes)
+    return entry
+
+
+class ClosureProject:
+    """A scratch git repository with the real register binding and closure recorder.
+
+    It has one finding, alpha-finding-1, whose strict check fails until src/sample.py is fixed. The first
+    commit holds the defect and the open entry. A test then fixes, flips, records and commits, as a work
+    item does, and runs the real scripts/record_closure.py against it. Git runs without the user's own
+    configuration, and the recorder runs from the repository root, so coverage of it is measured as usual.
+    """
+
+    def __init__(self, base: Path, files: dict[str, bytes | str] | None = None):
+        base = Path(base)
+        self.root = base / "closure-project"
+        self.root.mkdir(parents=True)
+        (base / "closure-gitconfig").write_text("[init]\n\tdefaultBranch = main\n")
+        identity = {"GIT_AUTHOR_NAME": "Register Probe", "GIT_AUTHOR_EMAIL": "probe@example.invalid",
+                    "GIT_COMMITTER_NAME": "Register Probe", "GIT_COMMITTER_EMAIL": "probe@example.invalid"}
+        self.env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(base / "closure-gitconfig"), **identity}
+        tests = Path(__file__).resolve().parents[1]
+        self.write("pytest.ini", "[pytest]\ntestpaths = backend/tests\npythonpath = src\n")
+        self.write("conftest.py", f"import sys\nfrom pathlib import Path\n\nsys.path.insert(0, {str(tests)!r})\nimport audit_register\n\n\n"
+                                  "def pytest_configure(config):\n    root = Path(__file__).parent\n"
+                                  f"    audit_register.install(config, register_path=root / {CLOSURE_REGISTER!r}, root=root)\n")
+        self.write(".gitignore", "__pycache__/\n*.py[cod]\n.pytest_cache/\n.local/\n.hypothesis/\n.coverage*\n")
+        self.write("src/sample.py", CLOSURE_DEFECT)
+        self.write("backend/tests/test_sample.py", CLOSURE_TEST)
+        for relative, content in (files or {}).items():
+            self.write(relative, content)
+        self.set_entry(closure_entry())
+        self.git("init", "-q")
+        self.commit("base: alpha reproduces")
+
+    def write(self, relative: str, content: bytes | str) -> Path:
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content)
+        return path
+
+    def git(self, *arguments: str) -> str:
+        result = subprocess.run(["git", *arguments], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, f"git {' '.join(arguments)}: {result.stdout}{result.stderr}"
+        return result.stdout
+
+    def set_entry(self, entry: dict) -> None:
+        register = {"schema_version": audit_register.SCHEMA_VERSION, "milestones": [], "gates": [], "live_checks": [], "entries": [entry]}
+        self.write(CLOSURE_REGISTER, json.dumps(register, indent=1) + "\n")
+
+    def fix_and_flip(self, status: str = "passing", **changes) -> None:
+        """The work item's change: fix the defect and flip the entry, staged and not yet committed."""
+        self.write("src/sample.py", CLOSURE_FIX)
+        self.set_entry(closure_entry(status, **changes))
+        self.git("add", "-A")
+
+    def commit(self, message: str, *, amend: bool = False) -> None:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", *(["--amend"] if amend else []), "-m", message)
+
+    def recorder(self, *arguments: str, repo: Path | None = None, timeout: int = 300):
+        """Run the real scripts/record_closure.py with --repo (this project unless repo says otherwise)."""
+        return subprocess.run([sys.executable, str(RECORDER), *arguments, "--repo", str(repo or self.root)], cwd=RECORDER.parents[1],
+                              env=self.env, capture_output=True, text=True, timeout=timeout)
+
+    def record(self, *arguments: str, identity: str = CLOSURE_ENTRY):
+        """python scripts/record_closure.py record <identity> ... --repo <project>."""
+        return self.recorder("record", identity, *arguments)
+
+    def check(self, *arguments: str, repo: Path | None = None):
+        """python scripts/record_closure.py check ... --repo <project>: the CI check."""
+        return self.recorder("check", *arguments, repo=repo)
+
+    def receipt_path(self, identity: str = CLOSURE_ENTRY) -> Path:
+        return self.root / CLOSURE_RECEIPTS / f"{identity}.json"
+
+    def status(self) -> list[str]:
+        """git status --porcelain lines, untracked files included."""
+        return [line for line in self.git("status", "--porcelain=v1", "--untracked-files=all").splitlines() if line]

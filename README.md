@@ -48,6 +48,9 @@ and it closes only with proof: a passing check of the corrected behaviour, or
 recorded evidence that the defect no longer reproduces or that its code was deleted.
 A finding that the redesign replaces closes on the new path's test, while its old
 check keeps proving the legacy code still has the defect until that code is deleted.
+Every closure carries a receipt that `scripts/record_closure.py` writes only after
+running the closing check itself, bound to a hash of exactly the inputs it ran on;
+CI compares that hash with the commit that closes the entry.
 The register also names the work item that owns each finding, and tracks the
 programme's milestones, the re-enable gates for public web research and hosted
 mode, and the live checks that only real models or real users can settle.
@@ -112,6 +115,7 @@ Useful checks and tools:
 ```sh
 uv run pytest -q
 uv run python -m backend.tests.tier0 --check --samples 100   # Tier 0 meeting benchmark
+uv run python scripts/record_closure.py check                # every register closure in HEAD is bound to its run
 pnpm contracts:check
 uv run python scripts/scenario_summary.py --check
 uv run python -m experiments.evaluation validate

@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "entry": "SESSION-TOOL01",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_process.py::test_the_repair_record_generator_refuses_stale_logs",
+  "legacy_check": null,
+  "closed_by": "x-session-tool01",
+  "inputs": {
+    "sha256": "2fa5ba8c0fc0c0bf79507cba0d1a97b4a4538e7e2e286f7622363af9e22f45f4",
+    "files": 1187
+  },
+  "recorded_at": "2026-12-13T11:52:04+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_process.py::test_the_repair_record_generator_refuses_stale_logs"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-13T11:51:34+00:00",
+      "seconds": 2.552,
+      "nodes": {
+        "backend/tests/register/test_register_process.py::test_the_repair_record_generator_refuses_stale_logs": "passed"
+      },
+      "files": {},
+      "output_sha256": "07153d0a8405143683a644f54e0bf59c3e2e533fd4b549d4bd183e47ae111032",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (60 expected-failure, 1 requires-live-conformance, 249 needs-port, 55 needs-reproduction, 4 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n1 passed in 2.30s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        "docs/evidence/session-audit-2026-11-17/root/probe_record_binding.py"
+      ],
+      "expect": "non-zero exit",
+      "exit_status": 1,
+      "started_at": "2026-12-13T11:51:36+00:00",
+      "seconds": 0.068,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "1ec84a635d1d11ff77299f5e76f53f451b14ec9ac24adcfbde0f92e934e8d255",
+      "output_tail": "Traceback (most recent call last):\n  File \"<repo>/docs/evidence/session-audit-2026-11-17/root/probe_record_binding.py\", line 65, in <module>\n    result = run()\n             ^^^^^\n  File \"<repo>/docs/evidence/session-audit-2026-11-17/root/probe_record_binding.py\", line 37, in run\n    shutil.copyfile(FIXES / 'finalize.py', copied / 'finalize.py')\n  File \"~/.local/share/uv/python/cpython-3.12.16-macos-aarch64-none/lib/python3.12/shutil.py\", line 260, in copyfile\n    with open(src, 'rb') as fsrc:\n         ^^^^^^^^^^^^^^^\nFileNotFoundError: [Errno 2] No such file or directory: '<repo>/docs/evidence/algorithm-fixes-2026-11-17/finalize.py'"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/register/test_closure_receipts.py",
+        "--deselect",
+        "backend/tests/register/test_closure_receipts.py::test_every_closed_entry_in_the_register_carries_its_receipt"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-13T11:51:36+00:00",
+      "seconds": 27.904,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "41439acd222653a15a65f7c5264d4674947a1499e7e6c6d601eff6f67a1a2d69",
+      "output_tail": "..................................................................       [100%]\naudit register: 369 entries (60 expected-failure, 1 requires-live-conformance, 249 needs-port, 55 needs-reproduction, 4 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n66 passed, 1 deselected in 27.62s"
+    }
+  ]
+}

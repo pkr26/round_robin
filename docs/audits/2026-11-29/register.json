@@ -11863,7 +11863,7 @@
       "severity": "medium",
       "class": "a-process (class assigned by the register; confirm)",
       "fix_order": null,
-      "status": "expected-failure",
+      "status": "passing",
       "test": "backend/tests/register/test_register_process.py::test_the_repair_record_generator_refuses_stale_logs",
       "legacy_check": null,
       "probes": [
@@ -11873,10 +11873,10 @@
       "location": "docs/evidence/algorithm-fixes-2026-11-17/finalize.py:15-24",
       "audit_status": "Re-confirmed open on 7c50d9b by the audit (audit-history-trajectory-4 verifier note: 10 of 12 Nov-17 findings still reproduce) and again by programme item x-audit-history-trajectory-4",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced on the parent commit 0daaff0: the registered check fails there with DefectStillPresent: The record generator rebinds old green logs to changed, invalid source and marks 17 closures verified (python -m pytest --runxfail backend/tests/register/test_register_process.py::test_the_repair_record_generator_refuses_stale_logs), and the November-17 probe docs/evidence/session-audit-2026-11-17/root/probe_record_binding.py still exits 0 with all 17 closures verified and the invalid source bound in a new manifest. Fixed by x-session-tool01: finalize.py is deleted, and its records stay as history (docs/evidence/algorithm-fixes-2026-11-17/RETIRED.md). Closures are now recorded by scripts/record_closure.py (backend/tests/register/receipts.py), which runs the closing check itself, refuses dirty, untracked or changing inputs and any run that exits otherwise than required, and binds each receipt to the sha256 of the staged inputs outside docs/audits/2026-11-29/receipts. CI's receipts job (record_closure.py check, fetch-depth 2) fails when a closure new in HEAD has no receipt bound to HEAD's inputs, and backend/tests/register/test_closure_receipts.py proves the recorder and the check in scratch repositories. The same check, with its arrangement moved from the deleted finalizer to the recorder and its assertions strengthened (the finalizer is gone, the recorder refuses the changed source and keeps the earlier green receipt, and the CI check refuses the commit that carries it), now passes. The probe now fails because its target finalize.py is gone; that re-run is bound in receipts/SESSION-TOOL01.json.",
       "live_check": null,
       "item_key": "x-session-tool01",
-      "closed_by": null,
+      "closed_by": "x-session-tool01",
       "notes": null
     },
     {

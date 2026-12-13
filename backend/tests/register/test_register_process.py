@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import sys
 
 from audit_register import ROOT, assert_corrected, finding
+from register_support import CLOSURE_ENTRY, RECORDER, ClosureProject
+
+
+# The green logs the November-17 generator read (SESSION-TOOL01's probe, root/probe_record_binding.py).
+STALE_LOGS = ("pytest-release.log", "frontend-complete.log", "postgres.log", "browser-sample.log", "contracts-check.log",
+              "build-accepted.log", "typecheck-accepted.log")
 
 
 @finding("tooling-ci-contracts-1")
@@ -114,27 +119,34 @@ def test_the_visual_build_that_skipped_its_demand_gate_is_out_of_production():
 
 @finding("SESSION-TOOL01")
 def test_the_repair_record_generator_refuses_stale_logs(tmp_path):
+    """The November-17 scenario, against whatever records closures now: keep green logs, change the source, record again.
+
+    The retired generator (docs/evidence/algorithm-fixes-2026-11-17/finalize.py) parsed those logs, marked all
+    17 closures verified and hashed the changed, invalid source. While it exists it can do so again, so it must
+    be gone. Its replacement, scripts/record_closure.py, must run the strict test itself, refuse to record on
+    the changed source, and leave the earlier green receipt as it was; and the CI check must refuse a commit
+    that carries that earlier receipt with the changed source.
+    """
     fixes = ROOT / "docs" / "evidence" / "algorithm-fixes-2026-11-17"
-    manifest = json.loads((fixes / "source-manifest.json").read_text())
-    sandbox = tmp_path / "copy"
-    for entry in manifest:
-        destination = sandbox / entry["path"]
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / entry["path"], destination)
-    previous = sandbox / "docs/evidence/algorithm-audit-2026-11-17"
-    previous.mkdir(parents=True)
-    for name in ("source-manifest.json", "findings.json"):
-        shutil.copyfile(ROOT / "docs/evidence/algorithm-audit-2026-11-17" / name, previous / name)
-    copied = sandbox / "docs/evidence/algorithm-fixes-2026-11-17"
-    (copied / "root").mkdir(parents=True)
-    for name in ("pytest-release.log", "frontend-complete.log", "postgres.log", "browser-sample.log", "contracts-check.log",
-                 "build-accepted.log", "typecheck-accepted.log"):
-        shutil.copyfile(fixes / "root" / name, copied / "root" / name)
-    shutil.copyfile(fixes / "finalize.py", copied / "finalize.py")
-    # The source changes after the green logs were recorded; it is not even valid Python.
-    (sandbox / "backend/src/round_robin/providers/base.py").write_text("def intentionally_invalid_source(:\n")
-    result = subprocess.run([sys.executable, "-I", str(copied / "finalize.py")], cwd=sandbox, capture_output=True, text=True, timeout=120)
-    closures = json.loads((copied / "closures.json").read_text()) if (copied / "closures.json").exists() else []
-    verified = sum(row.get("status") == "implemented_and_regression_verified" for row in closures)
-    assert_corrected(result.returncode != 0 or verified == 0,
-                     f"The record generator rebinds old green logs to changed, invalid source and marks {verified} closures verified")
+    finalizer = fixes / "finalize.py"
+    assert_corrected(not finalizer.exists(), "The record generator that rebinds old green logs to changed, invalid source "
+                                             "(docs/evidence/algorithm-fixes-2026-11-17/finalize.py) is still in the repository")
+    assert_corrected(RECORDER.is_file(), "No closure recorder runs the check itself and binds its closure to the inputs it ran on")
+    # Arrange: a scratch repository that keeps the actual green logs of November 17 next to its source.
+    logs = {f"docs/evidence/green-logs/{name}": (fixes / "root" / name).read_bytes() for name in STALE_LOGS}
+    project = ClosureProject(tmp_path, files=logs)
+    project.fix_and_flip()
+    green = project.record()
+    assert green.returncode == 0, green.stdout + green.stderr
+    earlier = project.receipt_path().read_bytes()
+    # The source changes after the green results were recorded; it is not even valid Python.
+    project.write("src/sample.py", "def intentionally_invalid_source(:\n")
+    project.git("add", "-A")
+    again = project.record()
+    assert_corrected(again.returncode != 0 and "exited" in again.stderr and project.receipt_path().read_bytes() == earlier,
+                     "The recorder rebinds old green results to changed, invalid source "
+                     f"(exit {again.returncode}; receipt {'unchanged' if project.receipt_path().read_bytes() == earlier else 'rewritten'})")
+    project.commit("fix alpha, with the receipt recorded before the source changed")
+    check = project.check()
+    assert_corrected(check.returncode == 1 and f"{CLOSURE_ENTRY}: its closure is new or changed" in check.stdout,
+                     f"The closure check accepts old green results for changed, invalid source (exit {check.returncode})")

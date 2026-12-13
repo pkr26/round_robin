@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "entry": "audit-history-trajectory-4",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_integrity.py::test_every_finding_is_registered_with_an_executable_check",
+  "legacy_check": null,
+  "closed_by": "x-audit-history-trajectory-4",
+  "inputs": {
+    "sha256": "2fa5ba8c0fc0c0bf79507cba0d1a97b4a4538e7e2e286f7622363af9e22f45f4",
+    "files": 1187
+  },
+  "recorded_at": "2026-12-13T11:50:58+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_integrity.py::test_every_finding_is_registered_with_an_executable_check"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-13T11:50:57+00:00",
+      "seconds": 0.637,
+      "nodes": {
+        "backend/tests/register/test_register_integrity.py::test_every_finding_is_registered_with_an_executable_check": "passed"
+      },
+      "files": {},
+      "output_sha256": "ff42cf4eba851752606abca807562c9271322d9050ae5e4ca97a0710d4498db5",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (60 expected-failure, 1 requires-live-conformance, 249 needs-port, 55 needs-reproduction, 4 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n1 passed in 0.46s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        "<kit>/probes/audit/verify/audit-history-trajectory-4/v05_tracking_inventory.py",
+        "."
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-13T11:50:57+00:00",
+      "seconds": 0.906,
+      "nodes": {},
+      "files": {
+        "<kit>/probes/audit/verify/audit-history-trajectory-4/v05_tracking_inventory.py": "e8101c1fc38c1ad85f0d39d9a61679c5e3e95e2d165afc393c855213619a5e9f"
+      },
+      "output_sha256": "47499e046d3dc19c97e8df57113f3b01590cfc6ee332ee2fc121a8393f6a937d",
+      "output_tail": "      \"substance_phrase_hits_in_tracking_docs\": {\n        \"docs/FAILURE_HANDLING.md\": [\n          \"rebind\",\n          \"stale.{0,20}log\"\n        ]\n      },\n      \"verifier_rerun\": []\n    },\n    {\n      \"id\": \"SESSION-UI02\",\n      \"priority\": \"P2\",\n      \"status_in_archive\": \"open\",\n      \"title\": \"A transient assessment-read failure silently removes the attestation workflow\",\n      \"id_referenced_outside_archive\": [\n        \"backend/tests/register/test_register_integrity.py\",\n        \"docs/audits/2026-11-29/register.json\",\n        \"frontend/tests/register/live-workspace.test.tsx\"\n      ],\n      \"substance_phrase_hits_in_tracking_docs\": {},\n      \"verifier_rerun\": [\n        \"UNKNOWN\"\n      ]\n    }\n  ]\n}"
+    }
+  ]
+}

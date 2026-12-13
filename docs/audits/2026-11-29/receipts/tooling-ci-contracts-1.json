@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "entry": "tooling-ci-contracts-1",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_process.py::test_ci_measures_answer_quality_and_catches_an_inverted_prompt",
+  "legacy_check": null,
+  "closed_by": "x-tooling-ci-contracts-1",
+  "inputs": {
+    "sha256": "2fa5ba8c0fc0c0bf79507cba0d1a97b4a4538e7e2e286f7622363af9e22f45f4",
+    "files": 1187
+  },
+  "recorded_at": "2026-12-13T11:51:26+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_process.py::test_ci_measures_answer_quality_and_catches_an_inverted_prompt"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-13T11:50:59+00:00",
+      "seconds": 27.807,
+      "nodes": {
+        "backend/tests/register/test_register_process.py::test_ci_measures_answer_quality_and_catches_an_inverted_prompt": "passed"
+      },
+      "files": {},
+      "output_sha256": "86353c385459661cf633f68f12363c9f9b82d2350ef0d2a9ac067d5543b656a3",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (60 expected-failure, 1 requires-live-conformance, 249 needs-port, 55 needs-reproduction, 4 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n1 passed in 27.56s"
+    }
+  ]
+}

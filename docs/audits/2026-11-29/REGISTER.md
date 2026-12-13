@@ -7,7 +7,7 @@
 
 Every entry has a stable ID and a verification status. Entries close one at a time, as the work items that fix them land, so the statuses change over time; the entry for this register itself (`audit-history-trajectory-4`) is already `passing`. Every critical and high finding, and every open November-17 finding, has an executable check that `uv run pytest -q` and the frontend tests run. Every other entry gains its check when the work item that owns it ports the audit's probe (`needs-port`), or first reproduces it (`needs-reproduction`).
 
-Every audit and every fix starts from this register. A finding is never dropped, renamed or reused, and a new finding gets a new entry with its own source.
+Every audit and every fix starts from this register. A finding is never dropped, renamed or reused, and a new finding gets a new entry with its own source. Every closed entry carries a receipt from the run that proved it, in `receipts/` (see [Closure receipts](#closure-receipts)).
 
 The register is at schema version 2. Besides the entries it holds three sections that are never counted as findings: the programme's `milestones`, the re-enable `gates` of the quarantined subsystems, and the `live_checks` that only a live model, a real user or a real vendor can settle (see [Milestones, gates and live checks](#milestones-gates-and-live-checks)).
 
@@ -80,7 +80,7 @@ Closed:
 | `requires-live-conformance` | `expected-failure`, `passing`, `not-reproducible` | The recorded live result, linked in `evidence`. A closed status clears `live_check`, and a part that the live result left unsettled becomes a `live_checks` row. |
 | any closed status | an open status | Only with a written reason in `notes`, when a regression is found that the linked test missed. Strengthen the test in the same change. A re-opened superseded entry keeps its `legacy_check`. |
 
-Each work item flips only the entries it owns (their `item_key`), one entry for each finding it fixes. Every closure names the closing item in `closed_by` and records its proof in `evidence`, as IMPROVEMENT_PLAN §7.1 requires. If an entry's `notes` say its check does not yet cover part of the finding, the item that fixes the finding strengthens the check to cover that part before it flips the entry.
+Each work item flips only the entries it owns (their `item_key`), one entry for each finding it fixes. Every closure names the closing item in `closed_by` and records its proof in `evidence`, as IMPROVEMENT_PLAN §7.1 requires. The same change records the entry's receipt whenever it closes the entry or changes a closed entry's `status`, `test`, `legacy_check` or `closed_by` (see [Closure receipts](#closure-receipts)). If an entry's `notes` say its check does not yet cover part of the finding, the item that fixes the finding strengthens the check to cover that part before it flips the entry.
 
 ### Ownership
 
@@ -126,6 +126,45 @@ Decisions D3 (public web research) and D4 (hosted mode) keep those subsystems of
 ### Narrowing a check, and live halves
 
 An item that closes a critical or high entry may narrow its registered check only to the finding's "Closes by" condition in IMPROVEMENT_PLAN §7.3. The narrowed-out half that only a live model, a real user or a real vendor can settle becomes a `live_checks` row, settled by a named blocked-live item, and the entry's `notes` name the row. Every other change to a check keeps its corrected-behaviour assertions at least as strong. The same applies when an open entry with a `live_check` closes on its offline check: its live half moves to a row.
+
+## Closure receipts
+
+A closure is recorded only by running its checks. The November-17 repair-record generator (SESSION-TOOL01) parsed saved text logs and then hashed the current source, so old green logs could certify changed, even invalid, source that no recorded command had run. It is retired, and every closed entry now carries a receipt: `receipts/<entry-id>.json` in this folder, written by `scripts/record_closure.py` (its logic is in `backend/tests/register/receipts.py`).
+
+**What a receipt holds.** The entry it proves and the closure it was recorded for (`status`, `test`, `legacy_check`, `closed_by`); the inputs hash; the time; the Python version and platform; and every run: its command, the exit status it had to have, the exit status it had, its start time and duration, the test node IDs it ran with their outcomes, the sha256 of any file it ran that the inputs hash does not cover (a kit probe outside the repository), the sha256 of its output and the output's last lines. Paths are shown relative to the repository, the temporary directory or the home directory, never as absolute machine paths.
+
+**The inputs hash** is a sha256 over one `mode object-ID path` record for every staged file outside the receipts directory, sorted by path. It leaves out the receipts directory and nothing else: a change to any other file's content, mode or path, an added file or a removed one, changes it. A receipt recorded on a staged tree therefore matches the commit made from that tree, whatever receipts the commit adds.
+
+**Recording.** Fix the finding, flip the entry to its closed status, stage everything, then run:
+
+```sh
+uv run python scripts/record_closure.py record <entry-id> [--probe CMD] [--probe-fails CMD] [--run CMD]
+```
+
+It runs the entry's linked test itself, together with its legacy check if it has one: pytest for a backend check, which must pass (a legacy check must still be an expected failure), or Vitest for a frontend case. `--probe` runs an audit probe that must exit 0. `--probe-fails` runs one that demonstrated the defect and must now exit non-zero, for example because its target is gone. `--run` binds another check that must exit 0, such as Tier 0 or a chaos scenario. An entry that links no test (`not-reproducible`, `removed-with-subsystem`) names at least one of these. The recorder takes the inputs hash before the first command and checks it again after the last one. It refuses, and writes nothing, when:
+
+- the entry is unknown or open;
+- any file outside the receipts directory is unstaged or untracked (receipt files may be dirty, so one recording never changes the inputs of another);
+- a command exits otherwise than required, or the linked test or legacy check did not run with the required outcome;
+- the inputs changed during the run, in the working tree or in the index.
+
+It never reads a saved log, and nothing lets it record one.
+
+**Who records it.** The fixer records the receipts on the frozen staged tree, before the official run, so the tree that the official run tests is exactly the one that is committed. The tester records them again on the same tree, in a copy, and the inputs hash must come out the same. A receipt that the tester records may replace the fixer's, because the commit's inputs do not change. A copy exported without git metadata cannot be recorded from: make it a git work tree whose index holds the frozen tree first.
+
+**What enforces it.**
+
+- `backend/tests/register/test_closure_receipts.py`, in every suite run: every closed entry has exactly one valid receipt for the closure the register now records, every run in it exited as required, and the receipts directory holds nothing else.
+- CI's `receipts` job, `python scripts/record_closure.py check`, with two commits checked out (`fetch-depth: 2`). It compares HEAD with its first parent (a root commit with an empty tree) and fails when:
+  - an entry that HEAD closes, or whose `status`, `test`, `legacy_check` or `closed_by` HEAD changes, has no receipt whose inputs hash equals HEAD's tree without the receipts directory;
+  - a receipt that HEAD adds or changes was recorded on other inputs;
+  - any closed entry has no valid receipt, or a receipt belongs to no closed entry (delete it with the change that re-opens its entry);
+  - a `legacy_check` is cleared without evidence that says "deleted with code" (the evidence also names the deleting item, which the reviewer checks);
+  - the parent commit is not in the clone.
+  `--base` and `--head` compare any two trees, for example a staged tree (`git write-tree`) with HEAD before committing.
+- The binding runs every closed entry's linked test in every suite run, so a regression after the closure fails there.
+
+A receipt shows that the recorder ran the checks on exactly these inputs. It cannot stop anyone from writing a false receipt by hand; the reviewer and tester record again, and CI runs every closed entry's linked test. CI checks only the commit it is given against its parent, so each work item is one commit.
 
 ## Milestones, gates and live checks
 
@@ -215,5 +254,7 @@ CI runs the suite in one process. Under pytest-xdist each worker applies these r
 - that every linked pytest and Vitest check, and every legacy check, exists, and that every registered frontend file matches Vitest's `include` in `frontend/vitest.config.mts`;
 - the milestones and live checks this version created, every entry's owner, and that section rows are never counted as findings, however many there are (a property test), and that a missing reference never matches a missing link, over every link shape (an exhaustive property test);
 - that the binding fails closed in every case above, and still allows deliberate narrowing (`-k`, a node ID, `--deselect`, `--collect-only`, a whole-file argument, `--lf`). It runs a small separate pytest project for each case, including every rule of schema version 2: superseded entries and their legacy checks, the closure mapping, ownership and the three sections.
+
+`backend/tests/register/test_closure_receipts.py` keeps the receipts honest (see [Closure receipts](#closure-receipts)). It checks that every closed entry in this register carries a valid receipt and that CI runs the receipt check with two commits checked out. In scratch git repositories it drives the real recorder and CI check: a green receipt followed by a source change fails; a receipt with a failed run, and a missing receipt, are refused; a clean run records exactly one receipt; only receipt files may be dirty; inputs that change during a run are refused; one commit with the fix, the flip and its receipt passes, and amending it outside the receipts directory fails; and the inputs hash leaves out the receipts directory and nothing else (a property test).
 
 Frontend checks run under Vitest in `pnpm --filter @round-robin/web test`, which `pnpm audit:full` runs. `registeredTest` reads this register and applies the same semantics: a strict expected failure that passes fails, only a `DefectStillPresent` thrown by a failing `assertCorrected` counts as expected, a passing case must call `assertCorrected` with every call holding, and a case that is an entry's `legacy_check` runs as a strict expected failure whatever the entry's status. The binding's self-tests, at the end of `frontend/tests/register/live-workspace.test.tsx`, prove those rules, including through `registeredTest`'s own path (`defineRegistered`, which takes the register and Vitest's `test` as arguments) with a made-up register in which a legacy check that passes fails its case. Vitest has no expected-failure outcome, so it reports a registered expected failure as a passed case; the register's statuses, not Vitest's counts, say which cases are expected failures. Python cannot watch a Vitest run, so the frontend rules that `test_register_integrity.py` applies (`frontend_test_defined` in `backend/tests/audit_register.py`) are read from the source text: they cannot see a case written inside a block that never runs, and a reviewer checks registered frontend files for that.

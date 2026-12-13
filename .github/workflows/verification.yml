@@ -28,6 +28,24 @@ jobs:
           path: |
             test-results/
             playwright-report/
+  receipts:
+    # REGISTER.md, Closure receipts (SESSION-TOOL01): every register entry closed
+    # in this commit carries a receipt recorded on exactly this commit's inputs,
+    # and every closed entry carries a valid one. The check compares the commit
+    # with its parent, so it needs two commits. A pull request is checked on its
+    # own last commit, not on the merge commit GitHub builds.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run --frozen python scripts/record_closure.py check
   tier0:
     # IMPROVEMENT_PLAN section 5.8: the meeting-outcome yardstick and the chaos
     # suite on every push, n = 100 per outcome scenario, split so each shard fits
