@@ -3,14 +3,17 @@
 IMPROVEMENT_PLAN 5.8 makes a chaos suite part of Tier 0. Later fixes add their
 scenarios to ``CHAOS``, each in the change that makes it pass: fix #3
 (x-complexity-metrics-1, a report ValueError and a poisoned saved dispatch
-state), fix #4 (a worker lost after
-authorization, a pause that lands mid-call), fix #5 (a purge tombstone), fix #6
-(ENOSPC and EMFILE), fix #17 (a rule change while saved reports exist) and
-fix #19 (an oversized backup). A scenario injects its fault into meeting A only
-(``ChaosContext.patch`` replaces a product function for the run and checks
-``ChaosContext.a`` itself) and may state what A must show. Meeting B belongs to
-another owner and waits behind A for the one admission slot; it must end
-exactly as it ends when it runs alone, and that solo run must complete.
+state), fix #4 (x-concurrency-durability-1, chaos 7, a worker killed after
+authorization, and chaos 9, a pause that lands mid-call), fix #5 (a purge
+tombstone), fix #6 (ENOSPC and EMFILE), fix #17 (a rule change while saved
+reports exist) and fix #19 (an oversized backup). A scenario injects its fault
+into meeting A only (``ChaosContext.patch`` replaces a product function for the
+run and checks ``ChaosContext.a`` itself) and may state what A must show. An
+operator's recovery runs before a dispatcher tick (``ChaosContext.operator``),
+and what an injection observes goes into the scenario's problems
+(``ChaosContext.problems``). Meeting B belongs to another owner and waits behind
+A for the one admission slot; it must end exactly as it ends when it runs alone,
+and that solo run must complete.
 
 These meetings run through the production dispatcher and worker task bodies,
 not through the outcome harness's direct calls: every tick runs
@@ -66,13 +69,19 @@ DISPATCHER_SILENT = (SQLAlchemyError,)
 
 @dataclass
 class ChaosContext:
-    """What an injection sees: both meetings' identities, the shared database and clock, and a patch helper."""
+    """What an injection sees: both meetings' identities, the shared database and clock, and a patch helper.
+
+    ``operator`` holds an operator's actions, which the runner calls before every dispatcher tick; ``problems`` collects
+    what an injection observed going wrong, and fails the scenario.
+    """
 
     a: MeetingIds
     b: MeetingIds
     factory: object
     clock: SimulatedClock
     undo: list = field(default_factory=list)
+    operator: list = field(default_factory=list)
+    problems: list = field(default_factory=list)
 
     def patch(self, target, name: str, value):
         """Replace ``target.name`` for this run only; the runner restores it afterwards. Returns the original."""
@@ -159,6 +168,114 @@ def poisoned_work_never_sent(outcome: dict, alone: dict) -> str | None:
     return "; ".join(problems) or None
 
 
+class WorkerKilled(SystemExit):
+    """A worker process killed outright (SIGKILL): execute_step lets SystemExit through, so no receipt is written."""
+
+
+def worker_killed_after_authorization(context: ChaosContext) -> None:
+    """Chaos 7 (fix #4, concurrency-durability-1): the worker running meeting A's first proposal dies after the call was
+    authorized and sent, before its receipt. Celery then delivers the unacknowledged task again (acks_late), and the
+    redelivery must not send it again."""
+    from round_robin.database.models import Step
+    from round_robin.worker import tasks
+    real, killed = tasks.execute_step, []
+
+    class KilledAfterSend:
+        """The adviser answers, but the worker dies before it can save the answer."""
+
+        def __init__(self, adapter):
+            self.adapter = adapter
+
+        def __getattr__(self, name):
+            return getattr(self.adapter, name)
+
+        def generate(self, request):
+            self.adapter.generate(request)
+            raise WorkerKilled(137)
+
+    def execute_step(step_id, **options):
+        with context.factory() as session:
+            step = session.get(Step, step_id)
+            target = bool(step is not None and step.run_id == context.a.run and step.stage == "proposal" and not killed)
+        if not target:
+            return real(step_id, **options)
+        killed.append(step_id)
+        try:
+            real(step_id, **{**options, "adapter_registry": {name: KilledAfterSend(adapter) for name, adapter in options["adapter_registry"].items()}})
+        except WorkerKilled:
+            pass
+        redelivered = real(step_id, **options)
+        if redelivered.get("status") != "already_claimed":
+            context.problems.append(f"the killed worker's redelivered task returned {redelivered.get('status')}, not already_claimed")
+        return redelivered
+
+    context.patch(tasks, "execute_step", execute_step)
+
+
+def lost_call_settled(outcome: dict, alone: dict) -> str | None:
+    """A's killed proposal fails with worker_lost_after_authorization once its lease lapses, its call's outcome stays
+    visibly unknown, it is never sent again, and A ends on its own with its report."""
+    problems = []
+    lost = [step for step in outcome["steps"] if (step[4], step[5]) == ("failed", "worker_lost_after_authorization")]
+    if len(lost) != 1 or lost[0][0] != "proposal":
+        problems.append(f"meeting A's killed proposal was not settled as worker_lost_after_authorization: {lost}")
+    if outcome["status"] not in {"completed", "completed_with_limitations"} or outcome["report_versions"] != 1:
+        problems.append(f"meeting A ended {outcome['status']} ({outcome['stop_reason']}) with {outcome['report_versions']} report(s)")
+    if outcome["open_attempts"] or outcome["unknown_attempts"] != 1:
+        problems.append(f"meeting A left {outcome['open_attempts']} attempt(s) authorized and {outcome['unknown_attempts']} unknown, "
+                        "not the lost call's one unknown outcome")
+    if outcome["repeated_calls"] or outcome["provider_calls"] != alone["provider_calls"]:
+        problems.append(f"meeting A sent {outcome['repeated_calls']} call(s) again and made {outcome['provider_calls']} call(s), "
+                        f"not its solo run's {alone['provider_calls']}")
+    if outcome["worker_errors"]:
+        problems.append(f"meeting A's worker tasks raised: {outcome['worker_errors'][:3]}")
+    return "; ".join(problems) or None
+
+
+def pause_lands_mid_call(context: ChaosContext) -> None:
+    """Chaos 9 (fix #4, concurrency-durability-1): while meeting A's first proposal is in flight, artifact storage fails
+    and the durability marker cannot be written, so only the database pause is recorded (dispatch_locked, with spending
+    locked). Before the next dispatcher tick the operator recovers storage: ops storage-check --clear, then ops spend-lock
+    --unlock. No call may be sent while the deployment is paused."""
+    from round_robin.database.services import lock_policies
+    from round_robin.operations.durability import mark_failure, storage_check
+    from round_robin.providers.http import HTTPProvider
+    info = context.factory.kw["info"]
+    artifacts, control = Path(info["artifact_directory"]), Path(info["durability_control_directory"])
+    blocked = artifacts.parent / "not-a-directory"
+    blocked.write_text("a regular file, so the marker directory beneath it cannot be created")
+    real, state = HTTPProvider.generate, {"paused": False, "cleared": False}
+
+    def generate(self, request):
+        if state["paused"] and not state["cleared"]:
+            context.problems.append(f"a {request.stage} call was sent while the deployment was paused")
+        result = real(self, request)
+        if request.run_id == context.a.run and request.stage == "proposal" and not state["paused"]:
+            state["paused"] = True
+            mark_failure(context.factory, "artifact_storage_failed", artifact_directory=artifacts, control_directory=blocked / "control")
+        return result
+
+    def operator():
+        if state["paused"] and not state["cleared"]:
+            state["cleared"] = True
+            storage_check(context.factory, artifacts, clear=True, control_directory=control)
+            with context.factory.begin() as session:
+                deployment, _ = lock_policies(session, "owner_operator")
+                deployment.spending_locked = False
+
+    context.patch(HTTPProvider, "generate", generate)
+    context.operator.append(operator)
+
+
+def paused_and_resumed(outcome: dict, alone: dict) -> str | None:
+    """A keeps the proposal that was in flight when the pause landed, resumes once the gate is cleared and ends exactly as
+    it ends alone: the same steps, calls and recommendation, and no call sent twice."""
+    problems = [same_as_alone(outcome, alone)]
+    if outcome["repeated_calls"] or outcome["open_attempts"]:
+        problems.append(f"meeting A sent {outcome['repeated_calls']} call(s) again and left {outcome['open_attempts']} attempt(s) authorized")
+    return "; ".join(problem for problem in problems if problem) or None
+
+
 CHAOS = {scenario.name: scenario for scenario in (
     ChaosScenario("chaos_0_no_fault", "No fault: the control that proves the runner. Both meetings share one database, the dispatcher and the "
                   "worker, and each must end exactly as it ends alone.", "x-tooling-ci-contracts-1", inject=None, expect_a=same_as_alone),
@@ -169,6 +286,15 @@ CHAOS = {scenario.name: scenario for scenario in (
                   "mapping, so every read of A's outbox work raises. The dispatcher never stops: A's work waits and is never sent, A ends "
                   "on its own (failed, insufficient_independent_proposals) after only its intake, and B completes.",
                   "x-complexity-metrics-1", inject=poisoned_dispatch_state, expect_a=poisoned_work_never_sent),
+    ChaosScenario("chaos_7_worker_killed_after_authorization", "The worker running meeting A's first proposal is killed after the call "
+                  "was authorized and sent, before its receipt, and Celery delivers the task again. The redelivery sends nothing; once the "
+                  "150-second lease lapses the proposal fails with worker_lost_after_authorization, its outcome stays unknown, A ends on its "
+                  "own with its report, and B completes.", "x-concurrency-durability-1", inject=worker_killed_after_authorization,
+                  expect_a=lost_call_settled),
+    ChaosScenario("chaos_9_pause_lands_mid_call", "While meeting A's first proposal is in flight, storage fails and the durability marker "
+                  "cannot be written, so the deployment is paused. A keeps the paid proposal, nothing is sent while paused, and once the "
+                  "operator clears the gate and unlocks spending A resumes and ends exactly as alone. B completes.",
+                  "x-concurrency-durability-1", inject=pause_lands_mid_call, expect_a=paused_and_resumed),
 )}
 
 
@@ -203,11 +329,15 @@ def outcome(factory, ids: MeetingIds, model, errors) -> dict:
                        for step in session.scalars(select(Step).where(Step.run_id == ids.run)))
         content = report.content if report else {}
         open_attempts = session.scalar(select(func.count()).select_from(Attempt).where(Attempt.run_id == ids.run, Attempt.status == "authorized"))
+        unknown_attempts = session.scalar(select(func.count()).select_from(Attempt).where(Attempt.run_id == ids.run, Attempt.status == "unknown"))
         blocked = session.scalar(select(func.count()).select_from(Event).where(Event.run_id == ids.run, Event.event_type == "run.report_publication_blocked"))
-        return {"status": run.status, "stop_reason": run.stop_reason, "recommendation": (content.get("recommendation") or {}).get("option_id"),
-                "readiness": content.get("readiness"), "report_versions": int(versions or 0), "steps": [list(step) for step in steps],
-                "provider_calls": len(model.log), "worker_errors": list(errors),
-                "open_attempts": int(open_attempts or 0), "publication_blocked_events": int(blocked or 0)}
+    # A call is sent again when the same role of the same stage and round reaches the adviser twice.
+    keys = [(record["provider"], record["stage"], record["role"], record["iteration"]) for record in model.log]
+    return {"status": run.status, "stop_reason": run.stop_reason, "recommendation": (content.get("recommendation") or {}).get("option_id"),
+            "readiness": content.get("readiness"), "report_versions": int(versions or 0), "steps": [list(step) for step in steps],
+            "provider_calls": len(model.log), "worker_errors": list(errors),
+            "open_attempts": int(open_attempts or 0), "unknown_attempts": int(unknown_attempts or 0),
+            "repeated_calls": len(keys) - len(set(keys)), "publication_blocked_events": int(blocked or 0)}
 
 
 def differences(left: dict, right: dict) -> str:
@@ -236,8 +366,10 @@ def _next_event(factory, clock, replies):
     return min(later) if later else now + timedelta(seconds=IDLE_SECONDS)
 
 
-def drive(factory, meetings: dict, clock, router, registry) -> dict:
-    """Run the dispatcher and the worker until every meeting settles; ``meetings`` maps a label to (ids, model)."""
+def drive(factory, meetings: dict, clock, router, registry, operator=()) -> dict:
+    """Run the dispatcher and the worker until every meeting settles; ``meetings`` maps a label to (ids, model).
+
+    ``operator`` holds an operator's actions, called before every dispatcher tick."""
     from round_robin.database.models import Run, Step
     from round_robin.dispatcher import service as dispatcher
     from round_robin.orchestration.admission import TERMINAL
@@ -289,6 +421,8 @@ def drive(factory, meetings: dict, clock, router, registry) -> dict:
                     confirm_brief(factory, meetings[label][0])
         if all(status in TERMINAL or (status == "awaiting_input" and stats["confirmations"][label] >= 2) for label, status in statuses.items()):
             break
+        for action in operator:
+            action()
         for phase, dispatcher_phase in (("reconcile", lambda: dispatcher.reconcile_once(session_factory=factory)),
                                         ("dispatch", lambda: dispatcher.dispatch_once(session_factory=factory, sender=sender))):
             try:
@@ -351,13 +485,13 @@ def run_meetings(labelled: dict, *, directory: Path, inject=None, broken=()) -> 
         if inject is not None:
             context = ChaosContext(meetings["a"][0], meetings["b"][0], factory, clock)
             inject(context)
-        stats = drive(factory, meetings, clock, router, registry)
+        stats = drive(factory, meetings, clock, router, registry, operator=context.operator if context is not None else ())
         outcomes = {label: outcome(factory, ids, model, stats["worker_errors"].get(label, [])) for label, (ids, model) in meetings.items()}
         from round_robin.database.models import Meeting, Run
         with factory() as session:
             stats["database"] = {**database_settings(factory), "meetings": session.scalar(select(func.count()).select_from(Meeting)),
                                  "runs": session.scalar(select(func.count()).select_from(Run))}
-        return {"outcomes": outcomes, "dispatcher": stats}
+        return {"outcomes": outcomes, "dispatcher": stats, "observed": list(context.problems) if context is not None else []}
     finally:
         if context is not None:
             for undo in reversed(context.undo):
@@ -399,6 +533,7 @@ def run_scenario(name: str, *, workdir: Path | None = None, sabotage: str | None
         a_shared, b_shared, stats = shared["outcomes"]["a"], shared["outcomes"]["b"], shared["dispatcher"]
         result.update(meetings={"a": {"brief_index": A_INDEX, "shared": a_shared, "alone": a_alone}, "b": {"brief_index": b_index, "shared": b_shared, "alone": b_alone}},
                       dispatcher=stats)
+        result["problems"].extend(shared["observed"])
         if stats["database"]["runs"] != 2 or stats["database"]["meetings"] != 2:
             result["problems"].append(f"the shared database held {stats['database']['runs']} runs, not meetings A and B")
         if stats["dispatcher_error"]:

@@ -161,6 +161,32 @@ class _StepIdentityChanged(Exception):
     """A post-send step no longer has the authorization-bound identity."""
 
 
+def _receipt_fence(run, meeting, step, attempt, token):
+    """Why a verified post-send result cannot be committed to its step, beyond check_eligible: a reason code, or None.
+
+    These are the receipt's own conditions. remaining_active comes last, so a regressed clock still raises
+    BudgetDenied("clock_regression") only after every other condition has held.
+    """
+    if not meeting or meeting.deleted_at:
+        return "meeting_deleted"
+    if run.status != "running":
+        return "run_terminal"
+    if step.lease_owner != token or not step.lease_expires_at or aware(step.lease_expires_at) <= utcnow():
+        # Another worker holds the step, or this worker's claim lapsed before its receipt.
+        return "lease_expired"
+    if step.stage_iteration != run.configuration.get("stage_iteration", 0):
+        return "stale_iteration"
+    if not step.generation == run.recovery_generation == attempt.recovery_generation:
+        return "stale_generation"
+    if run.deployment_epoch != attempt.authorization_epoch:
+        return "execution_epoch_changed"
+    if run.execution_fence != attempt.configuration["execution_fence"]:
+        return "run_fenced"
+    if remaining_active(run) <= 0:
+        return "active_deadline_exceeded"
+    return None
+
+
 def _heartbeat(step_id, token, session_factory, stop):
     while not stop.wait(10):
         try:
@@ -361,23 +387,25 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         step = read_saved_step(session, select(Step).where(Step.id == saved_step_id, Step.run_id == run_id).with_for_update().execution_options(populate_existing=True))
                         if step is None:
                             raise _StepIdentityChanged()
-                        policy_eligible = True
                         invalid_saved_state = False
                         denial_reason = None
                         try:
-                            check_eligible(session, run)
+                            # A deployment pause stops new authorizations only: it never denies the receipt of a call that
+                            # was already sent, so the verified result is kept (concurrency-durability-1).
+                            check_eligible(session, run, receipt=True)
                         except BudgetDenied as error:
                             denial_reason = str(error)
                             invalid_saved_state = denial_reason in {"invalid_frozen_inputs", "discussion_integrity_failed", "ledger_integrity_failed", "finish_money_reserve"}
-                            policy_eligible = False
                         except AttributeError:
-                            policy_eligible = False
-                        try:
-                            eligible = bool(policy_eligible and run and meeting and not meeting.deleted_at and run.status == "running" and step.lease_owner == token and step.stage_iteration == run.configuration.get("stage_iteration", 0) and step.generation == run.recovery_generation == attempt.recovery_generation and run.deployment_epoch == attempt.authorization_epoch and run.execution_fence == attempt.configuration["execution_fence"] and step.lease_expires_at and aware(step.lease_expires_at) > utcnow() and remaining_active(run) > 0)
-                        except BudgetDenied as error:
-                            if str(error) != "clock_regression":
-                                raise
-                            eligible, denial_reason = False, "clock_regression"
+                            denial_reason = "eligibility_unavailable"
+                        if denial_reason is None:
+                            try:
+                                denial_reason = _receipt_fence(run, meeting, step, attempt, token)
+                            except BudgetDenied as error:
+                                if str(error) != "clock_regression":
+                                    raise
+                                denial_reason = "clock_regression"
+                        eligible = denial_reason is None
                         content_active = None
                         if eligible and result:
                             try:
@@ -402,8 +430,20 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         if not eligible:
                             # Late content is not retained on a deleted or fenced run.
                             attempt.response_json = {"content_discarded": True, "usage": result.usage if result and meeting and not meeting.deleted_at else {}}
-                            if invalid_saved_state and run and run.status in {"running", "cancel_requested"}:
+                            # The receipt settles the step it still holds, in every branch (IMPROVEMENT_PLAN 3.4, T2). Left
+                            # authorized after its attempt completed, the step would block its stage until its lease lapsed, and
+                            # the run could hold the deployment's one admission slot past its deadline (concurrency-durability-1;
+                            # docs/adr/0004). It fails with the denial, and the run moves on: it continues, or its next
+                            # transition finalizes it. A cancelled or finished run's finalization skips it instead.
+                            settled = run.status == "running" and step.status == "authorized" and step.lease_owner == token
+                            if settled:
+                                step.status, step.error_code = "failed", denial_reason
+                                step.lease_owner, step.lease_expires_at = None, None
+                                append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": step.error_code})
+                            if invalid_saved_state and run.status in {"running", "cancel_requested"}:
                                 follow_up = _queue_transition(session, run, "finalize", denial_reason)
+                            elif settled:
+                                follow_up = _queue_transition(session, run, "advance")
                             receipt = {"status": "late_result_fenced"}
                             break
                         if result:

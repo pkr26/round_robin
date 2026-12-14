@@ -5,7 +5,9 @@ identity, reading plain columns only, and then handles each run or outbox item o
 is one isolated transition, and each outbox item is published or republished in its own savepoint. An item whose
 saved state raises is retired once its run has finished, and otherwise waits RETRY_AFTER_ERROR. main() survives every
 exception of each phase. So neither the loop nor the publication of any other meeting's work depends on one run's saved
-state. What still fails closed for every run (capacity and the spending ledger) is listed in docs/adr/0003.
+state. What still fails closed for every run (capacity and the spending ledger) is listed in docs/adr/0003. A running run
+past its active limit is finalized before any of its leases is expired, so it always frees the admission slot
+(docs/adr/0004).
 """
 
 from datetime import timedelta
@@ -166,6 +168,24 @@ def _validate_attempt_ledger(session, run, step, attempt):
         ledger_amount(ledger.settled_usd)
 
 
+def _finished_claim(session, run, step):
+    """The completed attempt of an authorized step's current claim, whose receipt settled that call's usage.
+
+    Such a step has no call in flight: its receipt left it authorized (a fenced result, before concurrency-durability-1
+    was fixed), so the lease expiry settles it. Without that attempt it is unknown whether a call was sent, so this raises
+    attempt_identity_unavailable and the step stays as it is; its run still ends at its deadline, which the reconciler
+    checks first (docs/adr/0004).
+    """
+    finished = None
+    if step.lease_owner is not None:
+        finished = session.scalar(select(Attempt).where(Attempt.step_id == step.id, Attempt.run_id == run.id, Attempt.lease_owner == step.lease_owner,
+                                                        Attempt.completed_at.is_not(None)).order_by(Attempt.id).limit(1))
+    if finished is None:
+        raise BudgetDenied("attempt_identity_unavailable")
+    _validate_attempt_ledger(session, run, step, finished)
+    return finished
+
+
 def _expire_step(session, run, step):
     step = session.scalar(select(Step).where(Step.id == step.id, Step.run_id == run.id).with_for_update().execution_options(populate_existing=True))
     if step is None or step.run_id != run.id:
@@ -179,8 +199,6 @@ def _expire_step(session, run, step):
     # Validate the entire batch before changing any row.
     for attempt in attempts:
         _validate_attempt_ledger(session, run, step, attempt)
-    if not attempts and step.status == "authorized":
-        raise BudgetDenied("attempt_identity_unavailable")
     if attempts:
         # A replacement cannot know whether a prior executor sent. Never blindly
         # send that attempt again. Explicit eligible final-stage retries retain
@@ -191,6 +209,11 @@ def _expire_step(session, run, step):
             reconcile_operation(session, attempt.id, None, "unknown")
         step.status, step.error_code = "failed", "worker_lost_after_authorization"
         append_event(session, run, "attempt.outcome_unknown", {"step_id": step.id, "attempt_ids": [attempt.id for attempt in attempts]})
+    elif step.status == "authorized":
+        # No call of this step is open, and its current claim's call has finished: settle the step (raises otherwise).
+        _finished_claim(session, run, step)
+        step.status, step.error_code = "failed", "lease_expired"
+        append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": step.error_code})
     elif step.infrastructure_claims < 3:
         step.status = "pending"
         enqueue(session, run, "execute", step_id=step.id)
@@ -200,9 +223,13 @@ def _expire_step(session, run, step):
 
 
 def _reconcile_run(session, run):
-    """Reconcile one non-terminal run: cancellation, input expiry, lapsed leases, the active deadline, then its advance.
+    """Reconcile one non-terminal run: cancellation, input expiry, the active deadline, lapsed leases, then its advance.
 
-    Returns the number of changes it made. reconcile_once runs it as one isolated transition of the run.
+    The deadline comes before the leases. A running run past its active limit is finalized whatever its steps hold, so a
+    step whose lease cannot be expired never keeps it running past its deadline, holding the deployment's one admission
+    slot (concurrency-durability-1; docs/adr/0004). A finalized run's open attempts get their unknown outcome from the
+    orphan-attempt loop once their lease ends. Returns the number of changes it made. reconcile_once runs it as one
+    isolated transition of the run.
     """
     now = utcnow()
     if run.status == "cancel_requested":
@@ -213,21 +240,21 @@ def _reconcile_run(session, run):
             finalize_run(session, run, reason="input_expired")
             return 1
         return 0
-    changed = 0
-    for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(["claimed", "authorized"]))):
-        if step.lease_expires_at is None or aware(step.lease_expires_at) <= now:
-            _expire_step(session, run, step)
-            changed += 1
     try:
         expired = bool(run.first_admitted_at and remaining_active(run) <= 0)
     except BudgetDenied as failure:
         if str(failure) != "clock_regression":
             raise
         finalize_run(session, run, reason="clock_regression")
-        return changed + 1
+        return 1
     if expired:
         finalize_run(session, run, reason="active_deadline_exceeded")
-        return changed + 1
+        return 1
+    changed = 0
+    for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(["claimed", "authorized"]))):
+        if step.lease_expires_at is None or aware(step.lease_expires_at) <= now:
+            _expire_step(session, run, step)
+            changed += 1
     from round_robin.research.service import reconcile_public_research
     reconcile_public_research(session, run)
     advance_run(session, run)

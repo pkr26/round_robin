@@ -200,6 +200,16 @@ remove a dispatch lock that existed before the storage failure. Inspect those
 controls separately. A corrupt retained artifact prevents clearing the gate;
 recover it or explicitly apply the relevant deletion/retention policy first.
 
+When the marker itself cannot be written, only the database's dispatch lock
+records the failure. That lock pauses meetings: it stops new authorizations only,
+so a provider call already in flight keeps its result and its meeting waits.
+After `storage-check --clear` and `spend-lock --unlock` the meeting resumes
+without repeating that call. A meeting still waiting at the end of its active
+time ends with `active_deadline_exceeded`, which frees the admission slot for
+the next queued meeting. While a marker is present, a meeting that reaches its
+next step still ends `durability_compromised`
+([ADR 0004](adr/0004-every-receipt-settles-its-step.md)).
+
 ## Backup and synthetic restoration
 
 Use private independently retained backup storage. The initial operating policy is a daily backup with seven-day snapshot retention, fourteen-day noncontent log retention and an active-purge target of twenty-four hours. Configure those schedules/storage lifecycles in the operator environment; the CLI does not install a scheduler or prune arbitrary backup directories. The proposed twenty-four-hour recovery point and four-hour recovery time remain targets until a timed staging exercise proves them.

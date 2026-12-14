@@ -2004,7 +2004,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 4,
-      "status": "expected-failure",
+      "status": "passing",
       "test": "backend/tests/register/test_register_runtime.py::test_a_fenced_post_send_result_cannot_wedge_the_admission_slot",
       "legacy_check": null,
       "probes": [
@@ -2014,10 +2014,10 @@
       "location": "backend/src/round_robin/worker/tasks.py:342",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 50cad62. The registered check, extended for this item to three fences and to stronger assertions, fails there in every case with DefectStillPresent: The run stays running past its active limit with 1 step(s) left 'authorized', holding the only admission slot (python -m pytest --runxfail backend/tests/register/test_register_runtime.py::test_a_fenced_post_send_result_cannot_wedge_the_admission_slot). The fences are the audit's S1 arrangement (the durability marker cannot be written while a simulated intake is in flight, and the operator clears the gate before the 150 s lease ends); the same pause while a paid live proposal is in flight, with storage still broken past the run's deadline; and a transient OSError in the marker scan that only the worker's receipt sees (S3). The added assertions are that no reconciliation raises, the receipt itself settles the fenced step, a pause keeps the paid result, run A ends at its deadline, the step is sent once, and another owner's queued meeting is admitted and completes. At 50cad62 the kit probe v1_real_pause_paths.py reproduces its recorded output: in S1 and S3 _expire_step raised attempt_identity_unavailable on every pass, run A stayed running at 700 s of 600 and run B ended admission_expired, while S2 (marker written) did not wedge. Tier 0's chaos_9_pause_lands_mid_call fails there too: A stayed running with no report, the meetings never settled within 6 simulated hours and B failed with admission_expired. Fixed by x-concurrency-durability-1 (docs/adr/0004-every-receipt-settles-its-step.md). A deployment pause stops new authorizations only, so check_eligible(receipt=True) never denies a receipt for it and the identity-verified paid result is committed. Every other denial the receipt meets fails the step it still holds with the denial's code, clears its lease, records step.failed and queues the run's advance, or its finalization when its saved state is invalid. _expire_step settles an authorized step whose current claim's attempt has finished as failed (lease_expired) instead of raising, and leaves an ambiguous one as it is. _reconcile_run checks a running run's deadline and clock before its leases, so a run past its active limit is always finalized and frees the admission slot. The same check passes in all three cases. The kit probe now prints NO WEDGE in this scenario for S1, S2 and S3 (run through .rr-probes/run_kit_probe.py --require, which exits 1 at 50cad62 for S1 and S3). chaos_9_pause_lands_mid_call passes, with meeting A ending exactly as it ends alone, and chaos_7_worker_killed_after_authorization (a worker killed after authorization, which already passed) guards the lost-worker path that the fix reorders. backend/tests/test_run_liveness.py adds acceptance (3), in which clearing the gate resumes the run with no second call for its paid step, and two property tests: no denial code in the product's source leaves a receipt's step authorized, and a run past its deadline ends whatever its lapsed steps hold. backend/tests/integration/test_audit_runtime_postgres.py runs the pause case on PostgreSQL, where it fails the same way at 50cad62.",
       "live_check": null,
       "item_key": "x-concurrency-durability-1",
-      "closed_by": null,
+      "closed_by": "x-concurrency-durability-1",
       "notes": null
     },
     {

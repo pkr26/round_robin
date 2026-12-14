@@ -10,6 +10,8 @@ from datetime import timedelta
 from decimal import Decimal
 import errno
 import json
+import os
+from pathlib import Path
 import threading
 import time
 from uuid import uuid4
@@ -20,7 +22,7 @@ from sqlalchemy import func, select, text, update
 from audit_register import assert_corrected, finding
 from register_support import (OWNER, PROVIDERS, InlineWorker, ScriptedAdviser, allow_live_configuration, api_client,  # noqa: F401
                               bind_dispatcher_main, dispatcher_pass, drain, drive_until, elapse_retry_wait, factory, fund,
-                              live_configuration, make_factory, meeting_brief, ref_for, run_live, run_simulated,
+                              lapse, live_configuration, make_factory, meeting_brief, ref_for, run_live, run_simulated,
                               seed, verdict)
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
@@ -255,46 +257,121 @@ def test_evidence_integrity_fallback_publishes_limited_report(factory, monkeypat
                      f"The run ended {run.status} ({run.stop_reason}) instead of an honest failed evidence-integrity partial")
 
 
-class InFlightDurabilityFailure(SimulatedProvider):
-    """While the first call is in flight, storage fails and the durability marker cannot be written."""
+#: How a verified post-send result is fenced while its call is in flight (the audit's probe v1_real_pause_paths, S1 and S3):
+#: - cleared_before_the_lease: storage fails and the durability marker cannot be written, so only the database pause
+#:   (dispatch_locked) is recorded; the operator recovers storage and clears the gate well before the 150 s lease ends
+#:   (S1, the original arrangement: a simulated meeting's intake);
+#: - paused_past_the_deadline: the same pause lands while a paid live proposal is in flight, and storage stays broken
+#:   until the run's lease and active limit have lapsed;
+#: - transient_marker_scan_error: a transient OSError in the fail-closed marker scan that only the worker's receipt sees,
+#:   with no operator action (S3), while a paid live proposal is in flight.
+FENCES = ("cleared_before_the_lease", "paused_past_the_deadline", "transient_marker_scan_error")
 
-    def __init__(self, provider, trigger):
+
+class InFlightFence(SimulatedProvider):
+    """The simulator's answer, with ``land(provider, request, n)`` run while the call is in flight."""
+
+    def __init__(self, provider, land):
         super().__init__(provider)
-        self.trigger = trigger
+        self.land, self.requests = land, []
 
     def generate(self, request):
         result = super().generate(request)
-        if self.trigger:
-            trigger, self.trigger = self.trigger, None
-            trigger()
+        self.requests.append(request)
+        self.land(self.provider, request, len(self.requests))
         return result
 
 
+class MarkerScanGlitch:
+    """os.scandir that raises one transient OSError for the durability control ``directory`` once armed."""
+
+    def __init__(self, directory):
+        self.directory, self.armed, self.real = Path(directory), False, os.scandir
+
+    def __call__(self, path=".", *args, **kwargs):
+        if self.armed and Path(path) == self.directory:
+            self.armed = False
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return self.real(path, *args, **kwargs)
+
+
 @finding("concurrency-durability-1")
-def test_a_fenced_post_send_result_cannot_wedge_the_admission_slot(factory, tmp_path):
-    artifacts = tmp_path / "artifacts"
+@pytest.mark.parametrize("fence", FENCES)
+def test_a_fenced_post_send_result_cannot_wedge_the_admission_slot(factory, monkeypatch, tmp_path, fence):
+    from round_robin.dispatcher import service
+    artifacts, control = tmp_path / "artifacts", factory.kw["info"]["durability_control_directory"]
     artifacts.mkdir()
     blocked = tmp_path / "not-a-directory"
     blocked.write_text("a regular file, so the marker directory beneath it cannot be created")
-    trigger = lambda: mark_failure(factory, "artifact_storage_failed", artifact_directory=artifacts, control_directory=blocked / "control")
-    registry = {provider: InFlightDurabilityFailure(provider, trigger if provider == "openai" else None) for provider in ("openai", "anthropic", "google")}
-    stuck = seed(factory, suffix="a")
+    glitch = MarkerScanGlitch(control)
+    monkeypatch.setattr(os, "scandir", glitch)
+    live = fence != "cleared_before_the_lease"
+    stage, fenced = ("proposal" if live else "intake"), {}
+
+    def land(provider, request, n):
+        """The fence lands while run A's first paid call of ``stage`` is in flight; a live answer cites a passage."""
+        if request.run_id == stuck and request.stage == stage and not fenced:
+            fenced["step"] = request.step_id
+            if fence == "transient_marker_scan_error":
+                glitch.armed = True
+            else:
+                mark_failure(factory, "artifact_storage_failed", artifact_directory=artifacts, control_directory=blocked / "control")
+        return cite_a_passage(provider, request, n) if live else None
+
+    if live:
+        allow_live_configuration(monkeypatch)
+    stuck = seed(factory, suffix="a", config=live_configuration() if live else None)
+    queued = seed(factory, suffix="b", owner="owner_other", config=live_configuration() if live else None)
+    for owner in (OWNER, "owner_other"):
+        fund(factory, owner)
+    registry = {provider: ScriptedAdviser(provider, land, cost=Decimal("0.07")) if live else InFlightFence(provider, land) for provider in PROVIDERS}
+    raised, reconcile_run = [], service._reconcile_run
+
+    def traced(session, run):
+        try:
+            return reconcile_run(session, run)
+        except Exception as error:
+            raised.append(f"{run.id}: {type(error).__name__}({error})")
+            raise
+
+    monkeypatch.setattr(service, "_reconcile_run", traced)
     dispatcher_pass(factory, registry, passes=3)
+    assert fenced, f"the fence must land while run A's first paid {stage} call is in flight"
     with factory() as session:
-        assert session.scalar(select(Attempt).where(Attempt.run_id == stuck)) is not None
-    assert registry["openai"].trigger is None, "the storage failure must land while the first paid call is in flight"
-    # The operator recovers storage and clears the gate well before the 150 s lease ends.
-    storage_check(factory, artifacts, clear=True, control_directory=tmp_path / "control")
+        after_receipt = session.get(Step, fenced["step"])
+    if fence == "cleared_before_the_lease":
+        # The operator recovers storage and clears the gate well before the 150 s lease ends.
+        storage_check(factory, artifacts, clear=True, control_directory=control)
     dispatcher_pass(factory, registry, passes=3)
-    with factory.begin() as session:
-        for step in session.scalars(select(Step).where(Step.run_id == stuck, Step.status == "authorized")):
-            step.lease_expires_at = utcnow() - timedelta(seconds=1)
-        session.get(Run, stuck).active_started_at = utcnow() - timedelta(seconds=700)
+    # Time passes: run A's 150 s leases and its 600 s active limit lapse.
+    lapse(factory, stuck)
     dispatcher_pass(factory, registry, passes=5)
     with factory() as session:
         run = session.get(Run, stuck)
-        status, authorized = run.status, session.scalar(select(func.count()).select_from(Step).where(Step.run_id == stuck, Step.status == "authorized"))
+        status, stop_reason = run.status, run.stop_reason
+        authorized = session.scalar(select(func.count()).select_from(Step).where(Step.run_id == stuck, Step.status == "authorized"))
+        step = session.get(Step, fenced["step"])
+        attempt = session.scalar(select(Attempt).where(Attempt.step_id == step.id))
+        ledger = session.get(BudgetOperation, attempt.id)
+        kept = step.result_json is not None and attempt.response_json == step.result_json and ledger.status == "settled"
+    if fence == "paused_past_the_deadline":
+        # Only now does the operator recover storage, clear the gate and unlock spending.
+        storage_check(factory, artifacts, clear=True, control_directory=control)
+        fund(factory)
+    dispatcher_pass(factory, registry, passes=12)
+    sent = sum(request.step_id == step.id for adviser in registry.values() for request in adviser.requests)
+    other = run_state(factory, queued)
     assert_corrected(status != "running", f"The run stays running past its active limit with {authorized} step(s) left 'authorized', holding the only admission slot")
+    assert_corrected(not raised, f"The reconciler raised on every pass instead of reaching run A's deadline: {raised[:2]}")
+    assert_corrected(after_receipt.status != "authorized" and after_receipt.lease_owner is None and after_receipt.lease_expires_at is None
+                     and step.status == after_receipt.status, f"The receipt left the fenced step {after_receipt.status} with its lease")
+    if fence != "transient_marker_scan_error":
+        assert_corrected(step.status == "succeeded" and kept, "The pause discarded the identity-verified paid result instead of keeping it")
+    if fence == "paused_past_the_deadline":
+        assert_corrected(stop_reason == "active_deadline_exceeded", f"Run A ended {status} ({stop_reason}) instead of at its deadline")
+    assert_corrected(sent == 1, f"The fenced step was sent {sent} times")
+    assert_corrected(other == ("completed", "protocol_complete"),
+                     f"Another owner's queued meeting ended {other[0]} ({other[1]}) instead of being admitted and completing")
 
 
 class PaidFake(SimulatedProvider):

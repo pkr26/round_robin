@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "entry": "concurrency-durability-1",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_a_fenced_post_send_result_cannot_wedge_the_admission_slot",
+  "legacy_check": null,
+  "closed_by": "x-concurrency-durability-1",
+  "inputs": {
+    "sha256": "658ab2c57e36df9e79323668010ce864b542d39cc646b47db196c27b630d2b6d",
+    "files": 1195
+  },
+  "recorded_at": "2026-12-14T21:11:58+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_a_fenced_post_send_result_cannot_wedge_the_admission_slot"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T21:11:31+00:00",
+      "seconds": 5.735,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_a_fenced_post_send_result_cannot_wedge_the_admission_slot[cleared_before_the_lease]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_a_fenced_post_send_result_cannot_wedge_the_admission_slot[paused_past_the_deadline]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_a_fenced_post_send_result_cannot_wedge_the_admission_slot[transient_marker_scan_error]": "passed"
+      },
+      "files": {},
+      "output_sha256": "1c42a4d625802038d6949e7997f75fcee7a6bae0e788245c2731814a94bb4700",
+      "output_tail": "...                                                                      [100%]\naudit register: 369 entries (57 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 8 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n3 passed in 5.45s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "NO WEDGE in this scenario",
+        "<kit>/probes/audit/verify/concurrency-durability-1/v1_real_pause_paths.py",
+        "S1"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T21:11:37+00:00",
+      "seconds": 1.088,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "93561cac7b32a1ab4e4c7b563d535afa8b05feb7283d41a3879ff5707f1f3f35",
+        "<kit>/probes/audit/verify/concurrency-durability-1/v1_real_pause_paths.py": "c06824d82f8514f963d98c5c4a0fb979c41bde3b7432e43a97b5f75c3ef80463"
+      },
+      "output_sha256": "9a66ae1d9579b0e536d7f4686d948e153d7d94ced11cce386ee2052a0d9a358c",
+      "output_tail": " []}, 'usage': {'input_tokens': 0, 'output_tokens': 0}, 'simulated': True, 'actual_provider': 'openai', 'actual_model': 'simulated-openai-v1', 'attempt_id': 'attempt_56518c6abc164dc5a580edf8fc88b4e4'}\n[S1] deployment flags: {'dispatch_locked': True, 'durability_compromised': True} | marker_pending: False | check_eligible now: denied:dispatch_paused\n[S1] operator storage_check(clear=True): {'status': 'storage_checked', 'durability_gate_cleared': True, 'spending_unlocked': False}\n[S1] deployment flags after clear: {'dispatch_locked': False, 'durability_compromised': False} | check_eligible now: eligible\n[S1] after 5 loop passes before lease expiry: {'status': 'completed', 'stop_reason': 'protocol_complete', 'stage': 'finished', 'steps': [('intake', 'openai', 'succeeded', None), ('proposal', 'openai', 'succeeded', None), ('proposal', 'anthropic', 'succeeded', None), ('proposal', 'google', 'succeeded', None), ('synthesis', 'openai', 'succeeded', None), ('audit', 'anthropic', 'succeeded', None)]} | expire raises so far: 0\n[S1] after 5 loop passes past lease+deadline: {'status': 'completed', 'stop_reason': 'protocol_complete', 'stage': 'finished', 'steps': [('intake', 'openai', 'succeeded', None), ('proposal', 'openai', 'succeeded', None), ('proposal', 'anthropic', 'succeeded', None), ('proposal', 'google', 'succeeded', None), ('synthesis', 'openai', 'succeeded', None), ('audit', 'anthropic', 'succeeded', None)]} active_elapsed=700s of 600\n[S1] _expire_step raises for A: 0 codes: []\n[S1] A events: ['run.admitted', 'stage.started', 'attempt.authorized', 'content.committed', 'stage.settled', 'evidence.committed', 'stage.started', 'attempt.authorized', 'content.committed', 'attempt.authorized', 'content.committed', 'attempt.authorized', 'content.committed', 'stage.settled', 'stage.started', 'attempt.authorized', 'content.committed', 'stage.settled', 'stage.started', 'attempt.authorized', 'content.committed', 'stage.settled', 'report.published']\n[S1] NO WEDGE in this scenario"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "NO WEDGE in this scenario",
+        "<kit>/probes/audit/verify/concurrency-durability-1/v1_real_pause_paths.py",
+        "S2"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T21:11:38+00:00",
+      "seconds": 0.95,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "93561cac7b32a1ab4e4c7b563d535afa8b05feb7283d41a3879ff5707f1f3f35",
+        "<kit>/probes/audit/verify/concurrency-durability-1/v1_real_pause_paths.py": "c06824d82f8514f963d98c5c4a0fb979c41bde3b7432e43a97b5f75c3ef80463"
+      },
+      "output_sha256": "a09ae359da8b23d23bac0116af56c638605a85b088a4b155984c63efd9110aaa",
+      "output_tail": "Durability compromised; writes and dispatch locked pending operator storage check\n[S2] tasks executed: [('advance', 'advanceed'), ('execute', 'late_result_fenced')]\n[S2] mark_failure returned: True | marker file saved: True\n[S2] after post-send: step failed lease_owner set: False | attempt succeeded completed: True | ledger settled | response {'content_discarded': True, 'usage': {'input_tokens': 0, 'output_tokens': 0}}\n[S2] deployment flags: {'dispatch_locked': True, 'durability_compromised': True} | marker_pending: True | check_eligible now: denied:durability_compromised\n[S2] after 5 loop passes before lease expiry: {'status': 'failed', 'stop_reason': 'durability_compromised', 'stage': 'finished', 'steps': [('intake', 'openai', 'failed', 'durability_compromised')]} | expire raises so far: 0\n[S2] after 5 loop passes past lease+deadline: {'status': 'failed', 'stop_reason': 'durability_compromised', 'stage': 'finished', 'steps': [('intake', 'openai', 'failed', 'durability_compromised')]} active_elapsed=700s of 600\n[S2] _expire_step raises for A: 0 codes: []\n[S2] A events: ['run.admitted', 'stage.started', 'attempt.authorized', 'step.failed', 'evidence.committed', 'report.published']\n[S2] NO WEDGE in this scenario"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "NO WEDGE in this scenario",
+        "<kit>/probes/audit/verify/concurrency-durability-1/v1_real_pause_paths.py",
+        "S3"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T21:11:39+00:00",
+      "seconds": 0.96,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "93561cac7b32a1ab4e4c7b563d535afa8b05feb7283d41a3879ff5707f1f3f35",
+        "<kit>/probes/audit/verify/concurrency-durability-1/v1_real_pause_paths.py": "c06824d82f8514f963d98c5c4a0fb979c41bde3b7432e43a97b5f75c3ef80463"
+      },
+      "output_sha256": "c1b5ad3b18547291870674e10639320b765a6b86079dc1ae2b58471c4e943e91",
+      "output_tail": "[S3] tasks executed: [('advance', 'advanceed'), ('execute', 'late_result_fenced')]\n[S3] mark_failure returned: None | marker file saved: n/a\n[S3] after post-send: step failed lease_owner set: False | attempt succeeded completed: True | ledger settled | response {'content_discarded': True, 'usage': {'input_tokens': 0, 'output_tokens': 0}}\n[S3] deployment flags: {'dispatch_locked': None, 'durability_compromised': None} | marker_pending: False | check_eligible now: denied:run_terminal\n[S3] after 5 loop passes before lease expiry: {'status': 'failed', 'stop_reason': 'durability_compromised', 'stage': 'finished', 'steps': [('intake', 'openai', 'failed', 'durability_compromised')]} | expire raises so far: 0\n[S3] after 5 loop passes past lease+deadline: {'status': 'failed', 'stop_reason': 'durability_compromised', 'stage': 'finished', 'steps': [('intake', 'openai', 'failed', 'durability_compromised')]} active_elapsed=700s of 600\n[S3] _expire_step raises for A: 0 codes: []\n[S3] A events: ['run.admitted', 'stage.started', 'attempt.authorized', 'step.failed', 'evidence.committed', 'report.published']\n[S3] NO WEDGE in this scenario"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_run_liveness.py",
+        "backend/tests/test_attempt_reconcile_scope_regressions.py",
+        "backend/tests/test_expired_step_mutation_regressions.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T21:11:40+00:00",
+      "seconds": 11.342,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "bcf5047e28b49e8148e01e198c9dcf9fde06d736c228a7fa2206e0bdc501ff23",
+      "output_tail": "........................................................................ [ 44%]\n........................................................................ [ 88%]\n..................                                                       [100%]\naudit register: 369 entries (57 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 8 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n162 passed in 10.75s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "env",
+        "ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/integration/test_audit_runtime_postgres.py::test_a_pause_that_lands_mid_call_keeps_the_paid_result_and_frees_the_admission_slot_on_postgres"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T21:11:51+00:00",
+      "seconds": 3.536,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "9b9cfc2a517be9ae5a4b50682ee71684639b60f14b76efbd7957e005c20cb1bd",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (57 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 8 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 3.21s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--scenarios",
+        "chaos_0_no_fault,chaos_7_worker_killed_after_authorization,chaos_9_pause_lands_mid_call"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T21:11:55+00:00",
+      "seconds": 2.979,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "2b86f45035381d4edb0a5715028898b9898ad12a26d8c2a305e0f3a5a0c0e684",
+      "output_tail": "Independent durability marker unavailable; external operator quarantine is required if database recording also fails\nDurability compromised; writes and dispatch locked pending operator storage check\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\nTIER 0 GATE PASSED: wire prompts 65ea172b023e unchanged, 3 chaos scenario(s) passed.\nTier 0: 0 scenarios x 100 meetings and 3 chaos scenario(s) in 2.7s on 3 worker processes."
+    }
+  ]
+}

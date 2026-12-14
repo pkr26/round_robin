@@ -135,9 +135,11 @@ jumps to the next due work, republication, lease, deadline or owner reply.
 `chaos_0_no_fault` is the control that proves the runner: no fault, and both
 meetings must match their solo runs. `--sabotage break-meeting-b` proves the
 runner notices when B cannot complete. Later fixes add their scenarios to `CHAOS`
-in the change that makes them pass (fix #4 a worker lost after authorization and
-a pause mid-call, fix #5, #6, #17 and #19), with an `inject(context)` that
-patches product code for meeting A only (`context.patch`, `context.a.run`).
+in the change that makes them pass (fix #5, #6, #17 and #19), with an
+`inject(context)` that patches product code for meeting A only (`context.patch`,
+`context.a.run`). An operator's recovery goes in `context.operator`, which the
+runner calls before every dispatcher tick, and a problem the injection observes
+goes in `context.problems`, which fails the scenario.
 
 `chaos_1_report_value_error` (fix #3, x-complexity-metrics-1) makes
 `controller.build_report` raise a `ValueError` for meeting A every time. Before
@@ -160,6 +162,29 @@ is never sent, and A ends on its own, `failed` with
 `insufficient_independent_proposals` and its report, after only its intake call
 and with every proposal skipped at its finish cutoff. B must still match its
 solo run.
+
+`chaos_7_worker_killed_after_authorization` (fix #4, x-concurrency-durability-1)
+kills the worker running meeting A's first proposal after the call was authorized
+and sent, before its receipt (the adviser answers, then the worker raises a
+`SystemExit`, which `execute_step` lets through), and then delivers the task again,
+as Celery does after a lost worker. The redelivery must send nothing
+(`already_claimed`). Once the 150-second lease lapses, the proposal fails with
+`worker_lost_after_authorization` and its outcome stays `unknown`, with its
+reservation held. A ends on its own with its report, after exactly its solo run's
+number of calls and with no call sent twice. B must still match its solo run. This
+scenario already passed before the fix; it guards the lost-worker path that the
+fix reorders.
+
+`chaos_9_pause_lands_mid_call` (fix #4) fails artifact storage while meeting A's
+first proposal is in flight, with a durability marker that cannot be written, so
+only the database pause (`dispatch_locked`, with spending locked) is recorded.
+Before the next dispatcher tick the operator recovers storage (`storage-check
+--clear`, then `spend-lock --unlock`). No call may be sent while paused, and A must
+end exactly as it ends alone, having kept the paid proposal and sent no call twice.
+Before the fix this failed exactly as the audit describes: the paid proposal was
+discarded and its step left `authorized`, and after the lease the reconciler raised
+before A's deadline on every pass. A stayed `running` with no report, the meetings
+never settled within 6 simulated hours, and B failed with `admission_expired`.
 
 ## Running it
 

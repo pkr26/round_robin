@@ -254,3 +254,69 @@ def test_the_evidence_fallback_report_reads_back_on_postgres(postgres_app, monke
     assert report.status_code == 200 and report.json()["id"] == row.id
     assert snapshot.status_code == 200 and snapshot.json()["report"]["id"] == row.id and snapshot.json()["evidence"] is None
     assert sentinel not in report.text + snapshot.text
+
+
+def test_a_pause_that_lands_mid_call_keeps_the_paid_result_and_frees_the_admission_slot_on_postgres(postgres_app, monkeypatch, tmp_path):
+    """concurrency-durability-1 on PostgreSQL. While run A's paid proposal is in flight, storage fails and the durability
+    marker cannot be written, so only the database pause is recorded. The receipt keeps the paid result and settles its
+    step. While storage stays broken, A ends at its deadline; once the operator clears the gate and unlocks spending,
+    another owner's queued meeting is admitted and completes. Before the fix the step stayed authorized with its result
+    discarded, and after its lease the reconciler raised on every pass, so A stayed running and held the slot."""
+    from pathlib import Path
+
+    from backend.tests.register import register_support as live
+    from round_robin.database.models import Attempt
+    from round_robin.dispatcher import service
+    from round_robin.operations.durability import control_path, mark_failure, storage_check
+
+    factory = postgres_app.state.session_factory
+    artifacts = Path(factory.kw["info"]["artifact_directory"])
+    artifacts.mkdir(parents=True, exist_ok=True)
+    control = control_path(artifacts, factory.kw["info"]["durability_control_directory"])
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_text("a regular file, so the marker directory beneath it cannot be created")
+    fenced = {}
+
+    def script(provider, request, n):
+        if request.run_id == run_a and request.stage == "proposal" and not fenced:
+            fenced["step"] = request.step_id
+            mark_failure(factory, "artifact_storage_failed", artifact_directory=artifacts, control_directory=blocked / "control")
+        return {"reference_ids": [request.evidence[0]["id"]]} if request.stage in {"proposal", "synthesis"} else None
+
+    raised, reconcile_run = [], service._reconcile_run
+
+    def traced(session, run):
+        try:
+            return reconcile_run(session, run)
+        except Exception as error:
+            raised.append(f"{run.id}: {type(error).__name__}({error})")
+            raise
+
+    monkeypatch.setattr(service, "_reconcile_run", traced)
+    live.allow_live_configuration(monkeypatch)
+    run_a = live.seed(factory, suffix="a", config=live.live_configuration())
+    run_b = live.seed(factory, suffix="b", owner="owner_other", config=live.live_configuration())
+    for owner in (live.OWNER, "owner_other"):
+        live.fund(factory, owner)
+    registry = {provider: live.ScriptedAdviser(provider, script, cost=Decimal("0.07")) for provider in live.PROVIDERS}
+    live.dispatcher_pass(factory, registry, passes=3)
+    assert fenced, "the pause must land while one of run A's paid proposals is in flight"
+    with factory() as session:
+        step = session.get(Step, fenced["step"])
+        attempt = session.scalar(select(Attempt).where(Attempt.step_id == step.id))
+        assert (step.status, step.lease_owner, step.lease_expires_at) == ("succeeded", None, None)
+        assert attempt.response_json == step.result_json and session.get(BudgetOperation, attempt.id).status == "settled"
+    live.lapse(factory, run_a)
+    live.dispatcher_pass(factory, registry, passes=3)
+    with factory() as session:
+        run = session.get(Run, run_a)
+        assert run.status in {"completed_with_limitations", "failed"} and run.stop_reason == "active_deadline_exceeded"
+        assert session.get(Run, run_b).status == "queued"
+    storage_check(factory, artifacts, clear=True, control_directory=control)
+    live.fund(factory)
+    live.dispatcher_pass(factory, registry, passes=12)
+    sent = sum(request.step_id == fenced["step"] for adviser in registry.values() for request in adviser.requests)
+    with factory() as session:
+        other = session.get(Run, run_b)
+        assert (other.status, other.stop_reason) == ("completed", "protocol_complete")
+    assert not raised and sent == 1

@@ -31,7 +31,14 @@ def lock_work_run(session, run_id):
     return locked_run(session, run_id)
 
 
-def check_eligible(session, run):
+def check_eligible(session, run, *, receipt=False):
+    """Raise BudgetDenied with the reason ``run`` may not go on; return when it may.
+
+    ``receipt`` is the check of a call that was already sent, before its result is committed. A deployment pause
+    (dispatch_locked or restore_quarantine, both ``dispatch_paused``) stops new authorizations only, so it never denies a
+    receipt: the identity-verified result is kept and its step settles (concurrency-durability-1; docs/adr/0004). Every
+    other check still applies.
+    """
     checked_finish_hold(session, run, lock=True)
     validate_run_ledger(list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id))), simulated=run.configuration.get("mode", "simulated") == "simulated")
     from .protocol import verify_policy
@@ -48,7 +55,7 @@ def check_eligible(session, run):
     if not meeting or meeting.deleted_at:
         raise BudgetDenied("meeting_deleted")
     deployment, _ = lock_policies(session, run.owner_id)
-    if deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine"):
+    if not receipt and (deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine")):
         raise BudgetDenied("dispatch_paused")
     if deployment.metadata_json.get("deployment_epoch", run.deployment_epoch) != run.deployment_epoch:
         raise BudgetDenied("execution_epoch_changed")

@@ -334,6 +334,8 @@ A deterministic error while one run advances or publishes its report (for JOB-11
 
 Stored evidence or claims that cannot be read when a run finalizes are not a quarantine. The run ends `failed` (`cancelled` if its owner pressed Stop) with stop reason `evidence_integrity_failed`, keeps its contributions and receipts, and publishes the limited report, which cites no evidence and interprets no saved issue. Its owner can open that report, and the snapshot withholds the evidence. Once an operator restores the evidence, a retried stage's finalization reads it again and publishes the full report ([ADR 0003](adr/0003-one-runs-failure-stops-only-that-run.md)).
 
+Every receipt settles the step it holds. A deployment pause (`dispatch_paused`: a dispatch lock or a restore quarantine) stops new authorizations only, so a call that was already sent keeps its identity-verified result, and its meeting waits until the pause clears. Any other denial the receipt meets fails the step with that denial, and the run moves on: it continues, or its next transition finalizes it. A step that an older receipt left authorized is settled as `lease_expired` when its lease lapses, because its call has finished. The reconciler checks a running run's active deadline before its leases, so a run past its limit always ends, whatever its steps hold, and frees the deployment's admission slot for the next queued meeting ([ADR 0004](adr/0004-every-receipt-settles-its-step.md)).
+
 ### Limits and competing controls
 
 | ID | Trigger and planned handler | Required response and user recovery | Test assertion |
