@@ -78,8 +78,18 @@ def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
     return comparisons, calculations
 
 
-def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, version, usage, evidence, parent_report=None, parent_report_id=None, parent_report_unavailable=False, parent_brief_unavailable=False, invalid_brief=True, invalid_discussion=False, published_at=None):
-    """Publish a partial record without interpreting corrupt saved inputs or obligations."""
+def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, version, usage, evidence, parent_report=None, parent_report_id=None, parent_report_unavailable=False, parent_brief_unavailable=False, invalid_brief=True, invalid_discussion=False, invalid_evidence=False, published_at=None):
+    """Publish a partial record without interpreting corrupt saved inputs, obligations, evidence or claims.
+
+    invalid_evidence alone (a readable brief and ledger, but stored evidence or claims that cannot be read) uses the
+    brief's own timezone and says that the evidence, not the inputs, is what could not be validated.
+
+    The record presents no substantive result, and the product's reader accepts a report that leaves out the saved
+    obligation journal only from a failed or cancelled run (reports/read_adapters.py, verify_report_journal). Any other
+    status is refused here rather than published as a report its owner cannot open.
+    """
+    if status not in {"failed", "cancelled"}:
+        raise ValueError("A limited report is published only for a failed or cancelled run")
     simulated = usage["simulated"]
     # Use UTC for a partial report whose underlying brief cannot be interpreted.
     zone = "UTC" if invalid_brief else DraftBrief.model_validate(run.configuration.get("resolved_brief", run.input_snapshot)).timezone
@@ -96,8 +106,13 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         reason = "The saved decision inputs and discussion ledger cannot be validated, so no comparison or readiness assessment is available."
     elif invalid_discussion:
         reason = "The saved discussion ledger cannot be validated, so no comparison or readiness assessment is available. Unreviewed obligations are treated as unresolved."
+    elif invalid_evidence and not invalid_brief:
+        reason = "Stored evidence or claims cannot be validated, so no comparison, discussion or readiness assessment is available."
     else:
         reason = "The saved decision inputs cannot be validated, so no comparison or readiness assessment is available."
+    evidence_only = invalid_evidence and not invalid_brief and not invalid_discussion
+    tradeoff = "The stored evidence could not be read reliably." if evidence_only else "The saved inputs could not be interpreted reliably."
+    next_action = "Review the selected evidence and start a new run." if evidence_only else "Review the saved inputs and start a new valid run."
     main_reasons = [reason, "Saved contribution and issue details were not assessed for this partial report."]
     if run.configuration.get("comparison_unavailable_reason") == "evidence_integrity_failed":
         main_reasons.append("Stored evidence could not be validated and is unavailable in this report.")
@@ -108,9 +123,9 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         "execution_status": status, "recommendation": None, "readiness": None,
         "readiness_reasons": [reason], "readiness_unavailable_reason": reason,
         "main_reasons": main_reasons,
-        "tradeoff": "The saved inputs could not be interpreted reliably.",
-        "largest_uncertainty": reason, "what_would_change_answer": "Review the saved inputs and start a new valid run.",
-        "next_action": "Review the saved inputs and start a new valid run.",
+        "tradeoff": tradeoff,
+        "largest_uncertainty": reason, "what_would_change_answer": next_action,
+        "next_action": next_action,
         "comparison": [], "calculations": [], "hard_requirement_ids": [],
         "evidence_ids": sorted(item["id"] for item in evidence), "contribution_ids": [step.id for step in succeeded],
         "claim_ids": [], "essential_dependencies": [], "dissent": [], "next_evidence": [],
@@ -126,11 +141,18 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
 
 
 def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, version: int, usage: dict, evidence=None, claims=None, parent_report=None, parent_report_id=None, parent_brief=None, parent_report_unavailable=False, parent_brief_unavailable=False, published_at=None):
+    """Build the full report from evidence and claims its caller has just read in full.
+
+    Its callers are finalize_run's full path and the attestation route, which reads every passage first
+    (api/assessments.py). Unreadable evidence never reaches it: finalize_run publishes build_invalid_brief_report
+    instead. So a comparison_unavailable_reason left by an earlier finalization's fallback strips nothing here
+    (docs/adr/0003).
+    """
     saved_brief = run.configuration.get("resolved_brief", run.input_snapshot)
     brief = DraftBrief.model_validate(saved_brief)
     published_at = published_at or utcnow()
     as_of = published_at.astimezone(ZoneInfo(brief.timezone)).date()
-    comparisons, calculations = comparison_data(brief, as_of=as_of) if run.configuration.get("evidence_prepared") and not run.configuration.get("comparison_unavailable_reason") else ([], [])
+    comparisons, calculations = comparison_data(brief, as_of=as_of) if run.configuration.get("evidence_prepared") else ([], [])
     succeeded = [step for step in steps if step.status == "succeeded" and step.result_json]
     syntheses = [step for step in succeeded if step.stage == "synthesis"]
     audits = [step for step in succeeded if step.stage == "audit"]
@@ -267,8 +289,6 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
         main_reasons.append("Tied for the lowest comparable total: " + ", ".join(labels) + ".")
     if note := comparison_blocker_note(insights, comparisons):
         main_reasons.append(note)
-    if run.configuration.get("comparison_unavailable_reason") == "evidence_integrity_failed":
-        main_reasons.append("Stored evidence could not be validated and is unavailable in this report.")
     body = {
         "schema_version": "1.0", "id": report_id, "run_id": run.id, "version": version,
         "valuation_date": as_of, "valuation_timezone": brief.timezone, "evidence_valid_through": min(evidence_expiries, default=None),

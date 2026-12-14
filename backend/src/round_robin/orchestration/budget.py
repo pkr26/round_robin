@@ -14,10 +14,11 @@ from sqlalchemy.orm import Session
 
 from round_robin.database.models import BudgetOperation, Meeting, Run, Step, utcnow
 from round_robin.database.services import lock_policies, locked_run
+from round_robin.errors import RoundRobinError
 
 
-class BudgetDenied(RuntimeError):
-    pass
+class BudgetDenied(RoundRobinError, RuntimeError):
+    """A domain denial whose message is its stop-reason code. It stays a RuntimeError for existing handlers."""
 
 
 def _exact_money(function):

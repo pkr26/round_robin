@@ -3,9 +3,9 @@
 from dataclasses import replace
 
 import pytest
-from round_robin.database.models import Event, ReportVersion, Step
+from round_robin.database.models import Event, ReportVersion, Run, Step
 from round_robin.orchestration.admission import lock_work_run
-from round_robin.orchestration.controller import advance_run
+from round_robin.orchestration.controller import advance_run, isolate_transition
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.reports.read_adapters import read_runtime_report
 from round_robin.research.claims import ClaimRejected
@@ -94,7 +94,12 @@ def test_open_material_objection_triggers_correction_even_when_audit_passes(fact
         assert run.configuration["stage_iteration"] == 1
 
 
-def test_invalid_saved_input_error_does_not_expose_validation_details(factory, monkeypatch):
+def test_unexpected_advance_error_is_not_blamed_on_inputs_and_exposes_no_details(factory, monkeypatch, caplog):
+    """A ValueError while advancing is not relabelled invalid_frozen_inputs (complexity-metrics-1).
+
+    Corrupt frozen inputs reach advance_run as BudgetDenied("invalid_frozen_inputs") from check_eligible.
+    Any other error propagates, and the transition runner stops only this run, without the error's text.
+    """
     run_id = seed(factory)
 
     def reject_invalid_input(session, run):
@@ -103,13 +108,21 @@ def test_invalid_saved_input_error_does_not_expose_validation_details(factory, m
     monkeypatch.setattr("round_robin.orchestration.controller._ensure_steps", reject_invalid_input)
     with factory.begin() as session:
         run = lock_work_run(session, run_id)
-        advance_run(session, run)
+        with pytest.raises(ValueError, match="PRIVATE_INPUT_DIAGNOSTIC_SENTINEL"):
+            with session.begin_nested():
+                advance_run(session, run)
+    with factory.begin() as session:
+        run = lock_work_run(session, run_id)
+        assert isolate_transition(session, run, advance_run, where="test") == "quarantined"
         assert run.status == "failed"
-        assert run.stop_reason == "invalid_frozen_inputs"
-        report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+        assert run.stop_reason == "report_publication_blocked"
+    with factory() as session:
+        assert session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id)) is None
         events = list(session.scalars(select(Event).where(Event.run_id == run_id)))
-        assert "PRIVATE_INPUT_DIAGNOSTIC_SENTINEL" not in str(report.content)
+        assert [event.payload["error_type"] for event in events if event.event_type == "run.report_publication_blocked"] == ["ValueError"]
         assert all("PRIVATE_INPUT_DIAGNOSTIC_SENTINEL" not in str(event.payload) for event in events)
+        assert "PRIVATE_INPUT_DIAGNOSTIC_SENTINEL" not in str(session.get(Run, run_id).configuration)
+    assert "PRIVATE_INPUT_DIAGNOSTIC_SENTINEL" not in caplog.text and run_id in caplog.text
 
 
 def test_dictionary_issue_ledger_is_retained_when_audit_finalizes(factory, monkeypatch):

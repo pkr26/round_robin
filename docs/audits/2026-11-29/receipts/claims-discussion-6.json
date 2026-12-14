@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "entry": "claims-discussion-6",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_evidence_integrity_fallback_publishes_limited_report",
+  "legacy_check": null,
+  "closed_by": "x-complexity-metrics-1",
+  "inputs": {
+    "sha256": "08330e31ef06ad02ad5901d8a8890ee3ab31b12a3711de1ae82d73464eb5e15e",
+    "files": 1193
+  },
+  "recorded_at": "2026-12-14T19:26:58+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_evidence_integrity_fallback_publishes_limited_report"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:44+00:00",
+      "seconds": 2.384,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_evidence_integrity_fallback_publishes_limited_report[cited_material]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_evidence_integrity_fallback_publishes_limited_report[cited_minor]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_evidence_integrity_fallback_publishes_limited_report[option_scoped_minor]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_evidence_integrity_fallback_publishes_limited_report[unreadable_claim]": "passed"
+      },
+      "files": {},
+      "output_sha256": "b3732a859a5547097056df381f0c26af712f35f14a5aa4a1d5d107b76edcaa3a",
+      "output_tail": "....                                                                     [100%]\n=============================== warnings summary ===============================\nbackend/tests/register/test_register_runtime.py::test_evidence_integrity_fallback_publishes_limited_report[cited_minor]\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/register/test_register_runtime.py::test_evidence_integrity_fallback_publishes_limited_report[cited_minor]\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (58 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 7 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n4 passed, 2 warnings in 2.08s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "<kit>/probes/audit/side/units/claims-discussion/probes/p11_integrity_fallback_crash.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:46+00:00",
+      "seconds": 1.036,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "d234d309335c761d7a47d53d132948374f534ebf505933279ebcbb3fbd5f125b",
+        "<kit>/probes/audit/side/units/claims-discussion/probes/p11_integrity_fallback_crash.py": "afa15351d49c30fefa67ac632c133b06b6a0cd6bd212df429c3f38ed39304ee2"
+      },
+      "output_sha256": "daf48b761e5facef647d0985cfb7b1f4c7a25130cb364f59ab6cf0e88031e10e",
+      "output_tail": "execute_step: {'status': 'persisted', 'attempt_id': 'attempt_2fdaa05ea5e744ed944a5afe28ceae37'}\nexecute_step: {'status': 'persisted', 'attempt_id': 'attempt_659dfa214d9e43f0b7a052bc68646c3d'}\nexecute_step: {'status': 'persisted', 'attempt_id': 'attempt_9e802fb167b7412a98fdf0be4c16bee8'}\nexecute_step: {'status': 'persisted', 'attempt_id': 'attempt_9242a1373af8429bb0c01de38c5ceeb9'}\nexecute_step: {'status': 'persisted', 'attempt_id': 'attempt_fc4e691a0e2b4680bf167d34db106afc'}\nexecute_step: {'status': 'persisted', 'attempt_id': 'attempt_f80d797d73db42a890cb8c611dd1fe02'}\nfinal: failed evidence_integrity_failed | reports: 1"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "<kit>/probes/audit/verify/claims-discussion-6/probe_verify.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:47+00:00",
+      "seconds": 1.618,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "d234d309335c761d7a47d53d132948374f534ebf505933279ebcbb3fbd5f125b",
+        "<kit>/probes/audit/verify/claims-discussion-6/probe_verify.py": "678e2799dd268092d3dc85a4d9eb5dc812d6884f921461cd80f2dc042113d637"
+      },
+      "output_sha256": "ab47966a4fd2b61a8462e54e2895f8d54e81d52d84db1498521d5c2765e04169",
+      "output_tail": "ts=1\n  [S1] report: execution_status=failed evidence_ids=0 issues=0 main_reasons_tail='Stored evidence could not be validated and is unavailable in this report.'\nS2 bug: ledger objection cites evidence[0] + a different (unreferenced) row corrupted\n  [S2] objection cites evidence_240b0ec861638..; corrupted row evidence_acd70fb7b7114.. (same row: False)\n  [S2] run.status=failed stage=finished stop_reason=evidence_integrity_failed ledger_issues=1 reports=1\n  [S2] report: execution_status=failed evidence_ids=0 issues=0 main_reasons_tail='Stored evidence could not be validated and is unavailable in this report.'\nS2m bug variant: same as S2 but the objection is MATERIAL (forces the correction round)\n  [S2m] objection cites evidence_240b0ec861638..; corrupted row evidence_acd70fb7b7114.. (same row: False)\n  [S2m] run.status=failed stage=finished stop_reason=evidence_integrity_failed ledger_issues=1 reports=1\n  [S2m] report: execution_status=failed evidence_ids=0 issues=0 main_reasons_tail='Stored evidence could not be validated and is unavailable in this report.'\nS3 control: ledger objection cites evidence[0] + that referenced row corrupted\n  [S3] objection cites evidence_240b0ec861638..; corrupted row evidence_240b0ec861638.. (same row: True)\n  [S3] run.status=failed stage=finished stop_reason=evidence_integrity_failed ledger_issues=1 reports=1\n  [S3] report: execution_status=failed evidence_ids=0 issues=0 main_reasons_tail='Stored evidence could not be validated and is unavailable in this report.'\nS4 live/paid: S2 with reported audit cost 0.07, then reconciler, dispatcher main(), healthy meeting, cancel, delete\n  [S4] objection cites evidence_240b0ec861638..; corrupted row evidence_acd70fb7b7114.. (same row: False)\n  [S4] run.status=failed stage=finished stop_reason=evidence_integrity_failed ledger_issues=1 reports=1\n  [S4] report: execution_status=failed evidence_ids=0 issues=0 main_reasons_tail='Stored evidence could not be validated and is unavailable in this report.'"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "<kit>/probes/audit/verify/complexity-metrics-1/probe_2_integrity_degradation_trigger.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:49+00:00",
+      "seconds": 1.483,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "d234d309335c761d7a47d53d132948374f534ebf505933279ebcbb3fbd5f125b",
+        "<kit>/probes/audit/verify/complexity-metrics-1/probe_2_integrity_degradation_trigger.py": "9faa25135998031c7775af367f0b8706a48a5c2dc154d183fb39f4909a060037"
+      },
+      "output_sha256": "dbe7ae1b1937053f2a2c93e11b2738164a03fb6c11d552bdec8ae897b73a89b1",
+      "output_tail": "after worker: run failed finished evidence_integrity_failed | reports: 1 | synthesis step: failed\ndispatcher.main(): loop survived\npublished this iteration: ['advance', 'advance', 'execute']\nrun_one: failed finished evidence_integrity_failed | reports: 1\nrun_two: running intake | outbox: [('advance', 'published'), ('execute', 'published')]\n\n######## WITH option-scoped objection (cites: none) ########\nbefore corruption: run running synthesis | saved issues with option_id: [('structured', 'material', True, 0)]\nevidence records: 3 | cited by objection: [] | corrupting: evidence_240b0ec86163894650cf8b9ef73dd59918989052\nexecute_step(synthesis) returned: {'status': 'policy_blocked', 'code': 'evidence_integrity_failed'}\nafter worker: run failed finished evidence_integrity_failed | reports: 1 | synthesis step: failed\ndispatcher.main(): loop survived\npublished this iteration: ['advance', 'advance', 'execute']\nrun_one: failed finished evidence_integrity_failed | reports: 1\nrun_two: running intake | outbox: [('advance', 'published'), ('execute', 'published')]\n\n######## WITH option-scoped objection (cites: other_passage) ########\nbefore corruption: run running synthesis | saved issues with option_id: [('structured', 'material', True, 1)]\nevidence records: 3 | cited by objection: ['evidence_240b0ec86163894650cf8b9ef73dd59918989052'] | corrupting: evidence_582e68a3a9047829c8fa73031db7dde75365bd13\nexecute_step(synthesis) returned: {'status': 'policy_blocked', 'code': 'evidence_integrity_failed'}\nafter worker: run failed finished evidence_integrity_failed | reports: 1 | synthesis step: failed\ndispatcher.main(): loop survived\npublished this iteration: ['advance', 'advance', 'execute']\nrun_one: failed finished evidence_integrity_failed | reports: 1\nrun_two: running intake | outbox: [('advance', 'published'), ('execute', 'published')]"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_evidence_fallback_reads_back.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:50+00:00",
+      "seconds": 4.948,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "fa6de9daaed4d67ba67aee01585feb89aaa31e104d4d5b506f8b0139bf492389",
+      "output_tail": "..................                                                       [100%]\n=============================== warnings summary ===============================\nbackend/tests/test_evidence_fallback_reads_back.py::test_every_evidence_fallback_report_reads_back_for_its_owner[none-undecodable]\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/test_evidence_fallback_reads_back.py::test_every_evidence_fallback_report_reads_back_for_its_owner[none-undecodable]\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (58 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 7 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n18 passed, 2 warnings in 4.54s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "env",
+        "ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/integration/test_audit_runtime_postgres.py::test_the_evidence_fallback_report_reads_back_on_postgres"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:55+00:00",
+      "seconds": 2.875,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "071001489c86b521949428b937bc5d07be4dcd778c56cc65cbfc6a55db0e35a0",
+      "output_tail": "...                                                                      [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (58 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 7 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n3 passed, 2 warnings in 2.53s"
+    }
+  ]
+}

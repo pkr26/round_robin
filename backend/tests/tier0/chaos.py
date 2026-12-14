@@ -2,7 +2,8 @@
 
 IMPROVEMENT_PLAN 5.8 makes a chaos suite part of Tier 0. Later fixes add their
 scenarios to ``CHAOS``, each in the change that makes it pass: fix #3
-(x-complexity-metrics-1, a report ValueError), fix #4 (a worker lost after
+(x-complexity-metrics-1, a report ValueError and a poisoned saved dispatch
+state), fix #4 (a worker lost after
 authorization, a pause that lands mid-call), fix #5 (a purge tombstone), fix #6
 (ENOSPC and EMFILE), fix #17 (a rule change while saved reports exist) and
 fix #19 (an oversized backup). A scenario injects its fault into meeting A only
@@ -15,12 +16,13 @@ These meetings run through the production dispatcher and worker task bodies,
 not through the outcome harness's direct calls: every tick runs
 ``dispatcher.service.reconcile_once`` and ``dispatch_once`` on the shared
 database, and the worker executes only what ``dispatch_once`` published
-(``execute_step``, and the ``advance`` and ``finalize`` task bodies). An
-exception that escapes a dispatcher phase is the dispatcher process exiting
-(``dispatcher.main`` survives only SQLAlchemyError, mirrored by
-``DISPATCHER_SURVIVES``), so the run stops there and B never completes. An
-exception that escapes a worker task is recorded and the worker goes on, as
-Celery does.
+(``execute_step``, and the ``advance`` and ``finalize`` task bodies). Since
+fix #3, ``dispatcher.main`` outlives every exception that escapes one of its
+phases: a database error passes silently (``DISPATCHER_SILENT``) and any other
+is logged, and the next phase and the next iteration go on. The runner mirrors
+that, and a logged phase error fails the scenario, because one meeting's fault
+must stay inside its own run. An exception that escapes a worker task is
+recorded and the worker goes on, as Celery does.
 
 Provider calls take no simulated time, so neither meeting's timing depends on
 the other's calls: simulated time passes only while both wait (retry delays,
@@ -56,9 +58,10 @@ MAX_TICKS = 4000
 STALL_SECONDS = 6 * 3600
 IDLE_SECONDS = 60
 KIND_ORDER = {"advance": 0, "finalize": 1, "execute": 2, "research": 3}
-#: What dispatcher.main() survives: it swallows these and tries again on its next iteration, and any other exception
-#: ends the process. A fix that changes main()'s policy changes this mirror with it.
-DISPATCHER_SURVIVES = (SQLAlchemyError,)
+#: What dispatcher.main() does with an exception that escapes a phase (dispatcher.service._run_phase): these pass
+#: silently and any other is logged, and either way the next phase and iteration go on, so the process never exits.
+#: A fix that changes _run_phase's policy changes this mirror with it.
+DISPATCHER_SILENT = (SQLAlchemyError,)
 
 
 @dataclass
@@ -95,9 +98,77 @@ def same_as_alone(outcome: dict, alone: dict) -> str | None:
     return f"meeting A ended differently from its run alone ({changed})" if changed else None
 
 
+def report_value_error(context: ChaosContext) -> None:
+    """Chaos 1 (fix #3, complexity-metrics-1): meeting A's report fails its publication check every time it is built."""
+    from round_robin.orchestration import controller
+    real = controller.build_report
+
+    def failing(run, steps, **options):
+        if run.id == context.a.run:
+            raise ValueError("Tier 0 chaos: meeting A's report fails its publication check")
+        return real(run, steps, **options)
+
+    context.patch(controller, "build_report", failing)
+
+
+def quarantined_with_receipts_kept(outcome: dict, alone: dict) -> str | None:
+    """A stops failed with report_publication_blocked and no report, after exactly its solo run's calls and contributions."""
+    problems = []
+    if (outcome["status"], outcome["stop_reason"], outcome["report_versions"]) != ("failed", "report_publication_blocked", 0):
+        problems.append(f"meeting A ended {outcome['status']} ({outcome['stop_reason']}) with {outcome['report_versions']} report(s), "
+                        "not failed (report_publication_blocked) without one")
+    if outcome["steps"] != alone["steps"] or outcome["provider_calls"] != alone["provider_calls"]:
+        problems.append("meeting A's steps or provider calls differ from its run alone, so a paid contribution was lost or repeated")
+    if outcome["open_attempts"]:
+        problems.append(f"meeting A left {outcome['open_attempts']} attempt(s) authorized with money reserved")
+    if outcome["worker_errors"]:
+        problems.append(f"meeting A's worker tasks raised: {outcome['worker_errors'][:3]}")
+    if outcome["publication_blocked_events"] != 1:
+        problems.append(f"meeting A has {outcome['publication_blocked_events']} run.report_publication_blocked diagnostic events, not one")
+    return "; ".join(problems) or None
+
+
+def poisoned_dispatch_state(context: ChaosContext) -> None:
+    """Chaos 1b (fix #3, complexity-metrics-1 with its merged persistence-schema-1): once meeting A's proposals are
+    queued, A's saved dispatch controls are no longer a mapping, so every read of A's outbox work raises."""
+    from round_robin.orchestration import controller
+    real = controller._ensure_steps
+
+    def poisoned(session, run):
+        steps = real(session, run)
+        if run.id == context.a.run and run.stage == "proposals":
+            run.configuration = {**run.configuration, "step_dispatch": []}
+        return steps
+
+    context.patch(controller, "_ensure_steps", poisoned)
+
+
+def poisoned_work_never_sent(outcome: dict, alone: dict) -> str | None:
+    """A's unreadable work is never sent: A makes no call after its intake and ends on its own, honestly and with its
+    report, once its proposal time runs out; it leaves no attempt authorized and no worker error."""
+    problems = []
+    if (outcome["status"], outcome["stop_reason"], outcome["report_versions"]) != ("failed", "insufficient_independent_proposals", 1):
+        problems.append(f"meeting A ended {outcome['status']} ({outcome['stop_reason']}) with {outcome['report_versions']} report(s), "
+                        "not failed (insufficient_independent_proposals) with its report")
+    if outcome["provider_calls"] != 1 or alone["provider_calls"] <= 1:
+        problems.append(f"meeting A made {outcome['provider_calls']} call(s), not only its intake, so work whose saved state cannot be read was sent")
+    if any(step[0] == "proposal" and (step[4], step[5]) != ("skipped", "mandatory_finish_cutoff") for step in outcome["steps"]):
+        problems.append("one of meeting A's proposals was not skipped at its finish cutoff")
+    if outcome["open_attempts"] or outcome["worker_errors"]:
+        problems.append(f"meeting A left {outcome['open_attempts']} attempt(s) authorized, worker errors {outcome['worker_errors'][:3]}")
+    return "; ".join(problems) or None
+
+
 CHAOS = {scenario.name: scenario for scenario in (
     ChaosScenario("chaos_0_no_fault", "No fault: the control that proves the runner. Both meetings share one database, the dispatcher and the "
                   "worker, and each must end exactly as it ends alone.", "x-tooling-ci-contracts-1", inject=None, expect_a=same_as_alone),
+    ChaosScenario("chaos_1_report_value_error", "Meeting A's report fails its publication check with a ValueError every time it is built. Only A "
+                  "stops, failed (report_publication_blocked) with its paid contributions and receipts kept, and B completes.",
+                  "x-complexity-metrics-1", inject=report_value_error, expect_a=quarantined_with_receipts_kept),
+    ChaosScenario("chaos_1b_poisoned_dispatch_state", "Once meeting A's proposals are queued, its saved dispatch controls are no longer a "
+                  "mapping, so every read of A's outbox work raises. The dispatcher never stops: A's work waits and is never sent, A ends "
+                  "on its own (failed, insufficient_independent_proposals) after only its intake, and B completes.",
+                  "x-complexity-metrics-1", inject=poisoned_dispatch_state, expect_a=poisoned_work_never_sent),
 )}
 
 
@@ -122,8 +193,8 @@ class Router:
 
 
 def outcome(factory, ids: MeetingIds, model, errors) -> dict:
-    """What one meeting ended with: the comparison key of the chaos suite."""
-    from round_robin.database.models import ReportVersion, Run, Step
+    """What one meeting ended with: the comparison key of the chaos suite (``differences``), plus what a scenario may check."""
+    from round_robin.database.models import Attempt, Event, ReportVersion, Run, Step
     with factory() as session:
         run = session.get(Run, ids.run)
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == ids.run).order_by(ReportVersion.version.desc()).limit(1))
@@ -131,9 +202,12 @@ def outcome(factory, ids: MeetingIds, model, errors) -> dict:
         steps = sorted((step.stage, step.stage_iteration, step.role_slot_id, step.provider, step.status, step.error_code or "")
                        for step in session.scalars(select(Step).where(Step.run_id == ids.run)))
         content = report.content if report else {}
+        open_attempts = session.scalar(select(func.count()).select_from(Attempt).where(Attempt.run_id == ids.run, Attempt.status == "authorized"))
+        blocked = session.scalar(select(func.count()).select_from(Event).where(Event.run_id == ids.run, Event.event_type == "run.report_publication_blocked"))
         return {"status": run.status, "stop_reason": run.stop_reason, "recommendation": (content.get("recommendation") or {}).get("option_id"),
                 "readiness": content.get("readiness"), "report_versions": int(versions or 0), "steps": [list(step) for step in steps],
-                "provider_calls": len(model.log), "worker_errors": list(errors)}
+                "provider_calls": len(model.log), "worker_errors": list(errors),
+                "open_attempts": int(open_attempts or 0), "publication_blocked_events": int(blocked or 0)}
 
 
 def differences(left: dict, right: dict) -> str:
@@ -172,7 +246,7 @@ def drive(factory, meetings: dict, clock, router, registry) -> dict:
     labels = {ids.run: label for label, (ids, _) in meetings.items()}
     published, replies, started = [], {}, clock.now
     stats = {"ticks": 0, "published": Counter(), "worker_errors": {label: [] for label in meetings}, "dispatcher_error": None, "stalled": False,
-             "confirmations": Counter(), "dispatcher_database_errors": 0}
+             "confirmations": Counter(), "dispatcher_database_errors": 0, "dispatcher_phase_errors": 0}
 
     def sender(kind, argument):
         published.append((kind, argument))
@@ -215,14 +289,15 @@ def drive(factory, meetings: dict, clock, router, registry) -> dict:
                     confirm_brief(factory, meetings[label][0])
         if all(status in TERMINAL or (status == "awaiting_input" and stats["confirmations"][label] >= 2) for label, status in statuses.items()):
             break
-        try:
-            dispatcher.reconcile_once(session_factory=factory)
-            dispatcher.dispatch_once(session_factory=factory, sender=sender)
-        except DISPATCHER_SURVIVES:
-            stats["dispatcher_database_errors"] += 1
-        except Exception as error:  # noqa: BLE001 - as in dispatcher.main(), any other exception ends the dispatcher process
-            stats["dispatcher_error"] = f"{type(error).__name__}: {str(error)[:300]}"
-            break
+        for phase, dispatcher_phase in (("reconcile", lambda: dispatcher.reconcile_once(session_factory=factory)),
+                                        ("dispatch", lambda: dispatcher.dispatch_once(session_factory=factory, sender=sender))):
+            try:
+                dispatcher_phase()
+            except DISPATCHER_SILENT:
+                stats["dispatcher_database_errors"] += 1
+            except Exception as error:  # noqa: BLE001 - as in dispatcher.main(): logged, and the next phase and iteration go on
+                stats["dispatcher_phase_errors"] += 1
+                stats["dispatcher_error"] = stats["dispatcher_error"] or f"{phase}: {type(error).__name__}: {str(error)[:300]}"
         stats["ticks"] += 1
         batch = sorted(((describe(kind, argument), kind, argument) for kind, argument in published), key=lambda item: item[0])
         published.clear()
@@ -327,7 +402,8 @@ def run_scenario(name: str, *, workdir: Path | None = None, sabotage: str | None
         if stats["database"]["runs"] != 2 or stats["database"]["meetings"] != 2:
             result["problems"].append(f"the shared database held {stats['database']['runs']} runs, not meetings A and B")
         if stats["dispatcher_error"]:
-            result["problems"].append(f"the dispatcher raised {stats['dispatcher_error']} and stopped dispatching every meeting")
+            result["problems"].append(f"a dispatcher phase raised {stats['dispatcher_phase_errors']} time(s), first {stats['dispatcher_error']}; "
+                                      "one meeting's fault must stay inside its own run")
         if stats["stalled"]:
             result["problems"].append(f"the meetings never settled ({stats['simulated_seconds']} simulated seconds, {stats['ticks']} dispatcher ticks)")
         if b_shared["status"] != "completed":

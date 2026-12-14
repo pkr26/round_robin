@@ -123,23 +123,43 @@ injected into meeting A, and meeting B, queued behind A for the single admission
 slot, must end exactly as it ends when it runs alone, and that solo run must
 complete. These meetings run through the production dispatcher
 (`dispatcher.service.reconcile_once` and `dispatch_once` on every tick) and the
-worker's task bodies, which execute only what the dispatcher published. An
-exception escaping a dispatcher phase is the dispatcher process exiting, so the
-run stops there; an exception escaping a worker task is recorded and the worker
-goes on, as Celery does. Provider calls take no simulated time, so neither
-meeting's timing depends on the other's; the clock jumps to the next due work,
-republication, lease, deadline or owner reply.
+worker's task bodies, which execute only what the dispatcher published. Since
+fix #3 the real `dispatcher.main()` outlives any exception that escapes one of
+its phases, logging it and going on; the runner mirrors that and fails the
+scenario on any such phase error other than a database error, because one
+meeting's fault must stay inside its own run. An exception escaping a worker
+task is recorded and the worker goes on, as Celery does. Provider calls take no
+simulated time, so neither meeting's timing depends on the other's; the clock
+jumps to the next due work, republication, lease, deadline or owner reply.
 
 `chaos_0_no_fault` is the control that proves the runner: no fault, and both
 meetings must match their solo runs. `--sabotage break-meeting-b` proves the
 runner notices when B cannot complete. Later fixes add their scenarios to `CHAOS`
-in the change that makes them pass (fix #3 a report ValueError, fix #4 a worker
-lost after authorization and a pause mid-call, fix #5, #6, #17 and #19), with an
-`inject(context)` that patches product code for meeting A only (`context.patch`,
-`context.a.run`). Injecting a `ValueError` into `controller.build_report` for
-meeting A fails today's code exactly as the audit describes: the worker task
-raises, the step stays authorized, after the 150-second lease `reconcile_once`
-raises the same error and the dispatcher stops, and B never leaves the queue.
+in the change that makes them pass (fix #4 a worker lost after authorization and
+a pause mid-call, fix #5, #6, #17 and #19), with an `inject(context)` that
+patches product code for meeting A only (`context.patch`, `context.a.run`).
+
+`chaos_1_report_value_error` (fix #3, x-complexity-metrics-1) makes
+`controller.build_report` raise a `ValueError` for meeting A every time. Before
+the fix this failed exactly as the audit describes: the worker task raised, the
+paid step stayed authorized, after the 150-second lease `reconcile_once` raised
+the same error and the dispatcher stopped, and B never left the queue. Now A
+must end `failed` with `report_publication_blocked` and no report, after exactly
+its solo run's steps and provider calls, with no attempt left authorized, no
+worker error and one `run.report_publication_blocked` event; B must still match
+its solo run.
+
+`chaos_1b_poisoned_dispatch_state` (fix #3, x-complexity-metrics-1, for its
+merged persistence-schema-1) replaces meeting A's saved dispatch controls with a
+list once A's proposals are queued, so every read of A's outbox work raises.
+Before the fix, `dispatch_once` and the reconciler's republication raised on
+every tick (7 phase errors, the first in `reconcile_once`), so nothing more was
+published for anyone. B made no call and ended `failed` with
+`active_deadline_exceeded`. Now no dispatcher phase raises: A's work waits and
+is never sent, and A ends on its own, `failed` with
+`insufficient_independent_proposals` and its report, after only its intake call
+and with every proposal skipped at its finish cutoff. B must still match its
+solo run.
 
 ## Running it
 

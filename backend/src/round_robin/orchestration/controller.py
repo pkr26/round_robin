@@ -5,11 +5,14 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
 import json
+import logging
 
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError, StatementError
 
 from round_robin.database.models import Attempt, BudgetOperation, EvidenceRecord, Meeting, ReportVersion, Run, Step, Upload, utcnow
 from round_robin.database.services import append_event, enqueue, new_id
+from round_robin.errors import ENVIRONMENT_ERRORS
 from round_robin.providers.base import PROVIDERS
 from round_robin.reports.read_adapters import read_stored_evidence
 from round_robin.schemas.briefs import DraftBrief, deadline_requirement_description
@@ -17,6 +20,26 @@ from .admission import TERMINAL, admit_run, capacity_delay_seconds, check_eligib
 from .budget import BudgetDenied, _exact_money, _policy_checks, amount, aware, checked_finish_hold, freeze_active, validate_run_ledger, operations_exposure, release_unused_finish, remaining_active
 from .reporting import build_invalid_brief_report, build_report
 from .protocol import correction_required, next_stage, optional_cutoff_reached
+from .saved_state import SavedStateUnreadable
+
+logger = logging.getLogger(__name__)
+
+#: The stop reason of a run whose advance or report publication raised (IMPROVEMENT_PLAN 3.4, T3; docs/adr/0003).
+PUBLICATION_BLOCKED = "report_publication_blocked"
+#: Where a fence or a quarantine keeps a run's saved configuration that is valid JSON but not a mapping (docs/adr/0003).
+UNEXPECTED_CONFIGURATION = "unexpected_configuration"
+
+
+def _flag(run, **flags):
+    """Record stop flags in the run's saved configuration, whatever shape it was saved with (docs/adr/0003).
+
+    A fence or a quarantine must never raise on the saved state that may have caused the error it handles. A
+    configuration that is valid JSON but not a mapping (a list, a string, a number or null, which PostgreSQL stores as
+    readily as SQLite) is kept unchanged under UNEXPECTED_CONFIGURATION, so nothing is lost for its repair, and every
+    later reader of the stopped run finds a mapping.
+    """
+    saved = run.configuration
+    run.configuration = {**(saved if isinstance(saved, dict) else {UNEXPECTED_CONFIGURATION: saved}), **flags}
 
 
 def _evidence_id(run_id, alias):
@@ -331,7 +354,8 @@ def finalize_run(session, run, *, reason=None, status=None):
     if not meeting or meeting.deleted_at:
         # A deletion reconciler owns purging. No late report materialization.
         return
-    if run.status in TERMINAL and (run.report_version or run.configuration.get("ledger_integrity_failed") or run.configuration.get("saved_state_unavailable")) and status is None:
+    if run.status in TERMINAL and (run.report_version or run.configuration.get("ledger_integrity_failed") or run.configuration.get("saved_state_unavailable")
+                                   or run.configuration.get(PUBLICATION_BLOCKED)) and status is None:
         return
     operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id)))
     try:
@@ -423,6 +447,7 @@ def finalize_run(session, run, *, reason=None, status=None):
     version = run.report_version + 1
     usage = {"simulated": run.configuration.get("mode", "simulated") == "simulated", "status": "unknown" if unknown else "reported", "actual_cost": None if unknown else format(sum((Decimal(operation.settled_usd or "0") for operation in operations if operation.kind != "finish_hold"), Decimal("0")), "f"), "conservative_exposure_usd": format(operations_exposure(operations), "f"), "unknown_operation_ids": unknown, "request_count": sum(operation.metadata_json.get("model_call") is True for operation in operations), "currency": "USD"}
     parent_report_id, parent_report, parent_brief, parent_report_unavailable, parent_brief_unavailable = _parent_context(session, run)
+    invalid_evidence = False
     try:
         evidence = validated_evidence(session, run)
         if invalid_saved:
@@ -433,14 +458,27 @@ def finalize_run(session, run, *, reason=None, status=None):
     except (BudgetDenied, ValueError):
         evidence = []
         claims = []
+        invalid_evidence = True
         run.configuration = {**run.configuration, "comparison_unavailable_reason": "evidence_integrity_failed"}
         if status != "cancelled":
+            # The limited report below presents no substantive result, so the run has failed, whatever it completed
+            # before: the product reads a report that leaves out the saved obligation journal back only as failed or
+            # cancelled (reports/read_adapters.py, verify_report_journal; docs/adr/0003).
             run.stop_reason = "evidence_integrity_failed"
-            status = "completed_with_limitations" if substantive and not invalid_saved else "failed"
+            status = "failed"
             run.status = status
+    else:
+        if run.configuration.get("comparison_unavailable_reason") == "evidence_integrity_failed":
+            # The flag describes only the report an earlier finalization built when this run's evidence could not be
+            # read. The evidence reads back now (an operator repaired the row, say), so this report is built from it and
+            # does not call it unavailable (docs/adr/0003).
+            run.configuration = {key: value for key, value in run.configuration.items() if key != "comparison_unavailable_reason"}
     published_at = utcnow()
-    if invalid_saved:
-        report = build_invalid_brief_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, parent_report=parent_report, parent_report_id=parent_report_id, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, invalid_brief=invalid_brief, invalid_discussion=invalid_discussion, published_at=published_at)
+    if invalid_saved or invalid_evidence:
+        # Without readable evidence and claims the saved discussion ledger cannot be checked against its references,
+        # so the report interprets none of it: the limited report, never a full one stripped of its sources
+        # (claims-discussion-6).
+        report = build_invalid_brief_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, parent_report=parent_report, parent_report_id=parent_report_id, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, invalid_brief=invalid_brief, invalid_discussion=invalid_discussion, invalid_evidence=invalid_evidence, published_at=published_at)
     else:
         report = build_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, claims=claims, parent_report=parent_report, parent_report_id=parent_report_id, parent_brief=parent_brief, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, published_at=published_at)
     session.add(ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=report, created_at=published_at))
@@ -459,24 +497,109 @@ def fence_unreadable_saved_state(session, run):
         freeze_active(run)
     except BudgetDenied:
         run.active_started_at = None
-        run.configuration = {**run.configuration, "active_clock_invalid": True}
+        _flag(run, active_clock_invalid=True)
     run.status = "cancelled" if cancelled else "failed"
     run.stop_reason = (run.stop_reason or "user_cancellation") if cancelled else "saved_state_integrity_failed"
     run.stage = "finished"
     run.version += 1
     run.execution_fence += 1
-    run.configuration = {**run.configuration, "saved_state_unavailable": True}
+    _flag(run, saved_state_unavailable=True)
     append_event(session, run, "run.saved_state_unavailable", {"message": "The current report is unavailable because saved state could not be verified."})
 
 
 def finalize_cancelled_safely(session, run):
     """Finish an already committed cancellation without rewriting corrupt steps."""
-    from .saved_state import SavedStateUnreadable
     try:
         with session.begin_nested():
             finalize_run(session, run)
     except SavedStateUnreadable:
         fence_unreadable_saved_state(session, run)
+
+
+def quarantine_run(session, run, error, *, where):
+    """Stop one run whose advance or report publication raised, and only that run (IMPROVEMENT_PLAN 3.4, T3).
+
+    The caller has already rolled the failed transition back to its savepoint. Every committed contribution, attempt
+    and ledger settlement stays exactly as it was, and no report is published. The run ends failed (cancelled if its
+    owner had asked to stop) with stop reason report_publication_blocked; its unstarted steps are skipped, its unused
+    finish money is released and it is never finalized again. The diagnostic event and the log line name the run, its
+    stage, the caller and the error's type, never the error's message, which can quote private saved text.
+
+    It never raises on the saved state that may have caused the error: a regressed clock, a configuration that is not a
+    mapping (kept for repair, see _flag), steps or a finish hold whose saved JSON cannot be decoded. Such steps stay as
+    they are, and such a hold stays held, its money still counted as reserved.
+    """
+    cancelled = run.status in {"cancel_requested", "cancelled"}
+    stage = run.stage
+    try:
+        freeze_active(run)
+    except BudgetDenied:
+        run.active_started_at = None
+        _flag(run, active_clock_invalid=True)
+    run.status = "cancelled" if cancelled else "failed"
+    run.stop_reason = PUBLICATION_BLOCKED
+    run.stage = "finished"
+    run.version += 1
+    run.execution_fence += 1
+    _flag(run, **{PUBLICATION_BLOCKED: True})
+    from .saved_state import read_saved_steps
+    try:
+        steps = read_saved_steps(session, select(Step).where(Step.run_id == run.id))
+    except SavedStateUnreadable:
+        steps = []
+    for step in steps:
+        if step.status in {"pending", "claimed", "authorized"}:
+            step.status, step.error_code = "skipped", PUBLICATION_BLOCKED
+            step.lease_owner, step.lease_expires_at = None, None
+    try:
+        release_unused_finish(session, run)
+    except (json.JSONDecodeError, RecursionError):
+        # Raw corruption (SQLite only): the reconciler's finish release names the run on each pass until it is repaired.
+        pass
+    append_event(session, run, "run.report_publication_blocked", {
+        "message": "The meeting stopped because its next step or its report could not be completed. Its contributions and usage are kept.",
+        "stage": stage, "error_type": type(error).__name__, "where": where})
+    logger.error("Run %s stopped with %s: the %s raised %s at stage %s; its contributions and receipts are kept.",
+                 run.id, PUBLICATION_BLOCKED, where, type(error).__name__, stage)
+
+
+def _cause(error):
+    """The error a transition really raised.
+
+    SQLAlchemy wraps a Python error that is raised while it builds a statement (a value a JSON column cannot store,
+    say) in a StatementError that is not a DBAPIError; PostgreSQL's driver raises the same error unwrapped. Such an error
+    is the run's own data or code, not the database, so it is judged, and named, by the error it wraps.
+    """
+    if isinstance(error, StatementError) and not isinstance(error, DBAPIError) and isinstance(error.orig, Exception):
+        return error.orig
+    return error
+
+
+def isolate_transition(session, run, transition, *, where, retried=()):
+    """Run one T3 transition of ``run`` (an advance or a finalization) so that its failure stops only this run.
+
+    ``transition(session, run)`` runs in a savepoint of the caller's transaction (IMPROVEMENT_PLAN 3.4). Unreadable
+    saved state fences the run, as it always has. Some errors can pass when the same work is tried again, so they
+    propagate unchanged and the caller retries the run later: a database error (the outcome is unknown), a budget
+    denial (a domain decision its caller already handles), an environment error (errors.ENVIRONMENT_ERRORS) and any
+    type in ``retried``, such as a worker's soft time limit. Every other exception, a ValidationError from the report's
+    publication gate or any other ValueError among them, rolls the transition back and quarantines only this run. So
+    does a Python error that SQLAlchemy wraps while it builds a statement (see _cause), because it fails the same way
+    every time. Returns "fenced", "quarantined", or None when the transition completed (docs/adr/0003).
+    """
+    try:
+        with session.begin_nested():
+            transition(session, run)
+    except SavedStateUnreadable:
+        fence_unreadable_saved_state(session, run)
+        return "fenced"
+    except Exception as error:  # noqa: BLE001 - one run's error must stop only that run
+        cause = _cause(error)
+        if isinstance(cause, (SQLAlchemyError, BudgetDenied, *ENVIRONMENT_ERRORS, *retried)):
+            raise
+        quarantine_run(session, run, cause, where=where)
+        return "quarantined"
+    return None
 
 
 def advance_run(session, run):
@@ -568,8 +691,12 @@ def advance_run(session, run):
             raise BudgetDenied("unsupported_stage")
         run.version += 1
         _ensure_steps(session, run)
-    except (BudgetDenied, ValueError) as exc:
-        code = str(exc) if isinstance(exc, BudgetDenied) else "invalid_frozen_inputs"
+    except BudgetDenied as exc:
+        # Only a domain denial names its own stop reason. Corrupt frozen inputs arrive here as
+        # BudgetDenied("invalid_frozen_inputs") from check_eligible; a ValidationError or any other ValueError (a
+        # report that fails its publication gate, say) is not relabelled as the owner's inputs and propagates to the
+        # caller's isolate_transition, which stops only this run (complexity-metrics-1).
+        code = str(exc)
         if code == "clock_regression":
             run.active_started_at = None
             run.configuration = {**run.configuration, "active_clock_invalid": True}

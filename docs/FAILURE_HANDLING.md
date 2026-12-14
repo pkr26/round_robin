@@ -31,7 +31,7 @@ For example, all three advisers may complete proposals and then Claude becomes u
 2. Persist a paid attempt's authorization, request count, conservative cost reservation, and execution fence before sending it. If this transaction cannot be confirmed, resolve its identity before sending anything.
 3. External execution and billing are not exactly once. A lost response, crash, or ambiguous commit does not prove a request was free or never executed.
 4. Permit one committed valid result per logical step. Its immutable key uses a role slot, not whichever provider services an attempt. Duplicate deliveries, expired workers, and role fallback cannot reset its call ceiling or replace its valid output.
-5. Commit attempt outcome, retry-versus-settlement decision, validated output, usage reconciliation, stage state, events, and next work intentions atomically. A stage barrier closes once per recovery generation after all its scheduled work is committed or terminally settled. Retryable pending work cannot close a barrier as terminal failure.
+5. Commit attempt outcome, retry-versus-settlement decision, validated output, usage reconciliation, events, and next work intentions (an advance in the outbox) atomically: this is the receipt. The stage transition that intention asks for runs afterwards in its own transaction, so it can never roll a paid receipt back. Any unexpected error in that transition stops only its own run: the run fails with `report_publication_blocked`, keeps its contributions and receipts, and records a diagnostic event without private text ([ADR 0003](adr/0003-one-runs-failure-stops-only-that-run.md); IMPROVEMENT_PLAN 3.4). A stage barrier closes once per recovery generation after all its scheduled work is committed or terminally settled. Retryable pending work cannot close a barrier as terminal failure.
 6. Each retry, repair, fallback, and tool-related model follow-up consumes a real request slot and a separate reservation. The shared 24-call ceiling includes image/vision review and generation/edit submissions in visual mode; image work has additional submission and version limits. SDK retries are disabled. Queue redelivery itself is not permission to repeat a paid call.
 7. Unknown usage remains visibly unknown and holds conservative exposure, even if an operator records a conservative accounting charge. It is never labeled provider-reported usage without evidence. Only evidence resolves the uncertainty; booking, lease expiry, period rollover and a new run do not refund or erase unresolved exposure.
 8. Cancellation and deletion fence new authorization and result publication. A previously authorized external call may still start or incur charges; abort it best effort.
@@ -234,15 +234,22 @@ execute_step(step_id):
                 enqueue_same_step_retry_intention()  # next task, not an inline call
             else:
                 commit_valid_output_or_terminal_step_failure()
-                if all_stage_work_is_settled:
-                    close_current_generation_barrier_once()
-                    enqueue_successor_or_report_finalization_intention()
+                enqueue_advance_intention()          # never advance inside the receipt
             append_ordered_events()
 
     if persistence_outcome_is_unknown:
         resolve_by_stable_operation_id()        # do not assume rollback
     if response_was_lost_before_commit:
         reconcile_unknown_attempt()            # reservation remains held
+
+advance(run):                                   # the worker after its receipt, the advance task or the reconciler
+    transaction, in a savepoint:
+        if all_stage_work_is_settled:
+            close_current_generation_barrier_once()
+            spawn_successor_steps_or_publish_the_report()
+    on unreadable saved state: fence the run
+    on a database error, a budget denial or an environment error: retry later
+    on any other error: quarantine only this run (failed, report_publication_blocked, receipts kept)
 ```
 
 Only the same surviving executor that knows it has not sent a request may send after confirming an ambiguous authorization commit. A replacement executor treats an existing authorized attempt as potentially sent. No catch-all handler should blindly retry `execute_step`. An unexpected error first records or reconciles the attempt, then settles work under the explicit policy. If database access is unavailable, stop dispatch authorization and let the reconciler recover saved intentions later.
@@ -318,10 +325,14 @@ Each identifier is a stable implementation/test requirement. The planned functio
 | JOB-10 | Expired worker returns after takeover; `commit_step` | Fence old content/state; reconcile identifiable usage without replacing current output. | Suspend A, let B take over, resume A; only B/current owner's eligible result can commit. |
 | JOB-11 | OOM, deterministic exception or poison task; `execute_step` | At most three claims, separate from two paid calls. Terminally settle and expose a partial/failure rather than redelivery forever. | Repeatedly kill the same step; claim and call counts stop at their ceilings. |
 | JOB-12 | Lost heartbeat or task hard limit; `execute_step` | No work after lost authority. Lease recovery retains ambiguous exposure and checks run deadline. | Stop heartbeat/force timeout; old worker cannot authorize downstream work or release unknown reservations. |
-| JOB-13 | Two completions race stage closure, or one participant never settles; `close_stage` | One barrier winner per recovery generation; pending retries keep it open, and settled work schedules the successor atomically. | Concurrent completion/failure/retry generates one successor, no premature close and no indefinite barrier. |
+| JOB-13 | Two completions race stage closure, or one participant never settles; `close_stage` | One barrier winner per recovery generation; pending retries keep it open. Settled work records its advance intention atomically with its receipt, and that advance spawns the successor in its own transaction. | Concurrent completion/failure/retry generates one successor, no premature close and no indefinite barrier. |
 | JOB-14 | Dispatcher/reconciler down or stale startup backlog; `dispatch_due_work` | Alert on overdue intentions; on recovery check epoch, fences, limits and actual due state before dispatch. | Restore services with old queue entries; cancelled/expired/deleted work cannot restart. |
 
 Classify PostgreSQL conflicts by SQLSTATE rather than parsing localized messages. In particular, deadlock/serialization retries are different from ambiguous commit or connection-loss recovery. [PostgreSQL error codes](https://www.postgresql.org/docs/current/errcodes-appendix.html).
+
+A deterministic error while one run advances or publishes its report (for JOB-11, a report that fails its publication gate, say) is a poison for that run alone. The receipt committed before the transition began, so it stays committed. The transition rolls back to its savepoint and the run is quarantined: it fails with `report_publication_blocked`, keeps its contributions, attempts and settlements, and records a `run.report_publication_blocked` event and a log line that name the run and the error's type, never its text. One run's saved value that cannot be read, or has an unexpected shape, is a poison for that run's own work too. Neither the quarantine nor the fence ever raises on such a value: a configuration that is valid JSON but not a mapping, on any database, is kept for repair under `unexpected_configuration` while the run stops. The dispatcher claims its work by identity and publishes, or republishes, each outbox item in its own savepoint. An item that raises waits 30 seconds, and once its run has finished it is retired unsent. Every loop of the reconciler also handles each run and item on its own: a run whose transition raises is fenced or quarantined as above, and any other run or item that raises is left for the next pass. Every phase of the dispatcher's loop survives any error. Admission order and provider capacity read other runs through plain columns only. So every other run is still dispatched, and the process never exits ([ADR 0003](adr/0003-one-runs-failure-stops-only-that-run.md)).
+
+Stored evidence or claims that cannot be read when a run finalizes are not a quarantine. The run ends `failed` (`cancelled` if its owner pressed Stop) with stop reason `evidence_integrity_failed`, keeps its contributions and receipts, and publishes the limited report, which cites no evidence and interprets no saved issue. Its owner can open that report, and the snapshot withholds the evidence. Once an operator restores the evidence, a retried stage's finalization reads it again and publishes the full report ([ADR 0003](adr/0003-one-runs-failure-stops-only-that-run.md)).
 
 ### Limits and competing controls
 

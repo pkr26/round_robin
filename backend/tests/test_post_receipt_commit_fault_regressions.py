@@ -253,6 +253,11 @@ def test_failure_before_post_receipt_savepoint_release_never_resends(factory):
 def test_generic_programming_error_is_not_converted_to_saved_state_fence(
     factory, monkeypatch
 ):
+    """A programming error in the advance after a receipt quarantines the run; it neither fences it nor loses the receipt.
+
+    Until complexity-metrics-1 the advance ran inside the receipt transaction, so this error rolled the
+    paid receipt back and left the attempt authorized with its money reserved.
+    """
     from round_robin.database.models import Run
     from round_robin.worker import tasks
 
@@ -269,14 +274,32 @@ def test_generic_programming_error_is_not_converted_to_saved_state_fence(
         raise ValueError("synthetic programming error")
 
     monkeypatch.setattr(tasks, "advance_run", defect)
-    with pytest.raises(ValueError, match="synthetic programming error"):
-        execute_step(
-            sid, session_factory=factory, adapter_registry={"openai": provider}
-        )
-    assert provider.calls == 1
+    outcome = execute_step(
+        sid, session_factory=factory, adapter_registry={"openai": provider}
+    )
+    assert outcome["status"] == "persisted" and provider.calls == 1
     with factory() as session:
         attempt = session.scalar(select(Attempt).where(Attempt.step_id == sid))
         ledger = session.get(BudgetOperation, attempt.id)
         run = session.get(Run, rid)
-        assert attempt.completed_at is None and ledger.status == "reserved"
+        assert attempt.completed_at is not None and attempt.status == "succeeded"
+        assert ledger.status == "settled" and Decimal(ledger.settled_usd) == 0
+        assert session.get(Step, sid).status == "succeeded"
         assert not run.configuration.get("saved_state_unavailable")
+        assert (run.status, run.stop_reason) == ("failed", "report_publication_blocked")
+        assert run.configuration["report_publication_blocked"] is True
+        events = [
+            event.payload
+            for event in session.scalars(
+                select(Event).where(
+                    Event.run_id == rid,
+                    Event.event_type == "run.report_publication_blocked",
+                )
+            )
+        ]
+        assert [(event["error_type"], event["where"]) for event in events] == [
+            ("ValueError", "worker after the receipt")
+        ]
+        assert "synthetic programming error" not in str(events)
+    execute_step(sid, session_factory=factory, adapter_registry={"openai": provider})
+    assert provider.calls == 1

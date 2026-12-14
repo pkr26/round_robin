@@ -1,4 +1,9 @@
-"""One upstream call per task, with immutable authorization committed first."""
+"""One upstream call per task, with immutable authorization committed first.
+
+The receipt of a call (attempt, usage and ledger settlement, the step's result and an advance intention in the outbox)
+commits in its own transaction before the run moves on. The advance that follows (T3) runs in a transaction of its
+own, so its failure can never roll a paid receipt back and stops only its own run (IMPROVEMENT_PLAN 3.4; docs/adr/0003).
+"""
 
 from copy import deepcopy
 from datetime import date, datetime, timedelta
@@ -7,6 +12,7 @@ import json
 import threading
 import time
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -14,15 +20,19 @@ from round_robin.configuration import run_uses_real_model_v0
 from round_robin.database.models import Attempt, BudgetOperation, DeletionRecord, EvidenceRecord, Meeting, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue, new_id
 from round_robin.database.session import SessionLocal
+from round_robin.errors import ENVIRONMENT_ERRORS
 from round_robin.orchestration.saved_state import SavedStateUnreadable, read_saved_step, read_saved_steps
 from round_robin.orchestration.admission import capacity_delay_seconds, check_eligible, lock_work_run, provider_capacity_available
 from round_robin.orchestration.budget import BudgetDenied, active_elapsed, amount, authorize_operation, aware, reconcile_operation, remaining_active
-from round_robin.orchestration.controller import advance_run, finalize_run, intake_evidence_view, validated_evidence
+from round_robin.orchestration.controller import advance_run, finalize_cancelled_safely, finalize_run, intake_evidence_view, isolate_transition, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
 from round_robin.orchestration.policies import plan_recovery
 from round_robin.providers.base import OUTPUT_TOKENS, ProviderFailure, ProviderRequest, contribution_footprint
 from round_robin.providers.http import configured_provider
 from .app import celery_app
+
+#: A worker's soft time limit says nothing about the run: its transition is retried later, never quarantined.
+WORKER_RETRIED = (SoftTimeLimitExceeded,)
 
 
 def _saved_packet_digest(value):
@@ -73,7 +83,48 @@ def build_request(session, run, step):
         real_model_v0=run_uses_real_model_v0(run.configuration))
 
 
+def _queue_transition(session, run, kind, reason=None):
+    """Record in the outbox that this run must move on, and return the transition for the caller to run once committed.
+
+    The transition reads the run's saved steps, so they are read here first: a receipt commits a contribution only into
+    a run whose saved steps can still be read. Otherwise SavedStateUnreadable keeps only the authenticated receipt and
+    fences the run, exactly as when the transition ran inside the receipt.
+    """
+    read_saved_steps(session, select(Step).where(Step.run_id == run.id))
+    enqueue(session, run)
+    return kind, reason
+
+
+def _transition(kind, reason=None):
+    """The T3 transition a settled step asks for: ("advance", None), or ("finalize", stop reason)."""
+    if kind == "finalize":
+        return lambda session, run: finalize_run(session, run, reason=None if run.status == "cancel_requested" else reason)
+    return advance_run
+
+
+def _after_commit(session_factory, run_id, follow_up, *, where):
+    """Run the transition a committed receipt or settlement queued, in its own transaction (IMPROVEMENT_PLAN 3.4, T3).
+
+    The receipt and its advance intention in the outbox are already committed, so nothing here can roll them back. A
+    database error, a budget denial, an environment error or the soft time limit leaves the transition to the advance
+    task and the reconciler; any other error quarantines only this run. Returns isolate_transition's outcome.
+    """
+    try:
+        with session_factory() as session, session.begin():
+            run = lock_work_run(session, run_id)
+            if run is None:
+                return None
+            return isolate_transition(session, run, _transition(*follow_up), where=where, retried=WORKER_RETRIED)
+    except (SQLAlchemyError, BudgetDenied, *ENVIRONMENT_ERRORS, *WORKER_RETRIED):
+        return "deferred"
+
+
 def _settle_failure(session, run, step, failure):
+    """Settle one failed call: schedule its retry, or fail the step and return the transition its run needs.
+
+    It never runs that transition itself. It returns None after scheduling a retry, otherwise the
+    (kind, reason) pair that _transition turns into the advance or finalization, with its outbox intention queued.
+    """
     step.error_code = failure.code
     synthesizer = session.scalar(select(Step.provider).where(Step.run_id == run.id, Step.stage == "synthesis", Step.status == "succeeded").order_by(Step.stage_iteration.desc()).limit(1))
     logical_steps = read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.stage == step.stage, Step.round == step.round, Step.role_slot_id == step.role_slot_id))
@@ -94,17 +145,16 @@ def _settle_failure(session, run, step, failure):
             append_event(session, run, "role.reassigned", {"step_id": step.id, "original_provider": original, "provider": step.provider, "reason": failure.code})
         enqueue(session, run, "execute", step_id=step.id, due_at=due)
         append_event(session, run, "step.retry_scheduled", {"step_id": step.id, "error_code": failure.code, "calls_used": step.calls, "retry_after_seconds": recovery.delay_seconds})
-    else:
-        step.status = "failed"
-        append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": failure.code})
-        if recovery.clock_regressed:
-            # The current interval cannot be measured honestly even if wall
-            # time catches up before finalization. Retain only counted time.
-            run.active_started_at = None
-            run.configuration = {**run.configuration, "active_clock_invalid": True}
-            finalize_run(session, run, reason="clock_regression")
-        else:
-            advance_run(session, run)
+        return None
+    step.status = "failed"
+    append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": failure.code})
+    if recovery.clock_regressed:
+        # The current interval cannot be measured honestly even if wall
+        # time catches up before finalization. Retain only counted time.
+        run.active_started_at = None
+        run.configuration = {**run.configuration, "active_clock_invalid": True}
+        return _queue_transition(session, run, "finalize", "clock_regression")
+    return _queue_transition(session, run, "advance")
 
 
 class _StepIdentityChanged(Exception):
@@ -201,13 +251,16 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 session.add(Attempt(id=attempt_id, run_id=run.id, step_id=step.id, provider=step.provider, status="authorized", authorization_epoch=run.deployment_epoch, recovery_generation=run.recovery_generation, lease_owner=token, reserved_usd=str(bound), usage_certainty="reserved", request_json=authorized_request, configuration=authorized_configuration))
                 authorization_identity = (run.id, run.owner_id, step.id, step.provider, str(bound), run.execution_fence, run.deployment_epoch, run.recovery_generation, token)
                 append_event(session, run, "attempt.authorized", {"attempt_id": attempt_id, "step_id": step.id, "provider": step.provider, "reserved_usd": str(bound), "calls_used": step.calls})
+            # Nothing has been sent yet, so the step's settlement and the transition it asks for still commit together;
+            # the transition runs isolated, so its failure stops only this run instead of escaping the task.
             except ProviderFailure as failure:
-                _settle_failure(session, run, step, failure)
+                follow_up = _settle_failure(session, run, step, failure)
+                if follow_up is not None:
+                    isolate_transition(session, run, _transition(*follow_up), where="worker authorization", retried=WORKER_RETRIED)
                 return {"status": "provider_blocked", "code": failure.code}
             except BudgetDenied as exc:
                 if run.status == "cancel_requested":
-                    from round_robin.orchestration.controller import finalize_cancelled_safely
-                    finalize_cancelled_safely(session, run)
+                    isolate_transition(session, run, finalize_cancelled_safely, where="worker authorization", retried=WORKER_RETRIED)
                     return {"status": "cancelled"}
                 if str(exc) == "dispatch_paused":
                     return {"status": "dispatch_paused"}
@@ -215,11 +268,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                     step.status, step.error_code = "skipped", str(exc)
                     step.lease_owner, step.lease_expires_at = None, None
                     append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": str(exc)})
-                    advance_run(session, run)
+                    isolate_transition(session, run, _transition("advance"), where="worker authorization", retried=WORKER_RETRIED)
                     return {"status": "policy_skipped", "code": str(exc)}
                 step.status, step.error_code = "failed", str(exc)
                 step.lease_owner, step.lease_expires_at = None, None
-                finalize_run(session, run, reason=str(exc))
+                isolate_transition(session, run, _transition("finalize", str(exc)), where="worker authorization", retried=WORKER_RETRIED)
                 return {"status": "policy_blocked", "code": str(exc)}
         # COMMIT has acknowledged immutable authorization before this boundary.
     except SavedStateUnreadable:
@@ -249,7 +302,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
         if heartbeat_started:
             heartbeat.join(timeout=1)
     started = time.monotonic()
+    receipt = follow_up = None
     for persistence_try in range(3):
+        # The receipt transaction (T2). It never advances or finalizes the run: it queues that transition in the
+        # outbox and leaves the loop with `break` once committed, so the transition below cannot roll it back.
+        follow_up = None
         try:
             with session_factory() as session, session.begin():
                 snapshot = session.get(Attempt, attempt_id)
@@ -339,14 +396,16 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                             step.lease_owner, step.lease_expires_at = None, None
                             attempt.response_json = {"error_code": failure.code} if failure else {"content_discarded": True, "usage": result.usage}
                             append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": step.error_code})
-                            finalize_run(session, run, reason=None if run.status == "cancel_requested" else "clock_regression")
-                            return {"status": "persisted", "attempt_id": attempt_id}
+                            follow_up = _queue_transition(session, run, "finalize", "clock_regression")
+                            receipt = {"status": "persisted", "attempt_id": attempt_id}
+                            break
                         if not eligible:
                             # Late content is not retained on a deleted or fenced run.
                             attempt.response_json = {"content_discarded": True, "usage": result.usage if result and meeting and not meeting.deleted_at else {}}
                             if invalid_saved_state and run and run.status in {"running", "cancel_requested"}:
-                                finalize_run(session, run, reason=None if run.status == "cancel_requested" else denial_reason)
-                            return {"status": "late_result_fenced"}
+                                follow_up = _queue_transition(session, run, "finalize", denial_reason)
+                            receipt = {"status": "late_result_fenced"}
+                            break
                         if result:
                             from round_robin.research.reuse import persist_claims
                             from round_robin.research.claims import ClaimRejected
@@ -373,11 +432,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                             step.lease_owner, step.lease_expires_at = None, None
                             qualifying = bool(not result.simulated and step.stage in {"proposal", "synthesis"} and any(constraint.basis_refs and constraint.reason for constraint in result.output.constraints))
                             append_event(session, run, "content.committed", {"step_id": step.id, "stage": step.stage, "provider": result.actual_provider, "simulated": result.simulated, "active_seconds": content_active, "qualifying_content": qualifying})
-                            advance_run(session, run)
+                            follow_up = _queue_transition(session, run, "advance")
                         else:
                             record_outcome(session, run, step.provider, failure)
                             attempt.response_json = {"error_code": failure.code}
-                            _settle_failure(session, run, step, failure)
+                            follow_up = _settle_failure(session, run, step, failure)
                 except SavedStateUnreadable:
                     from round_robin.orchestration.controller import fence_unreadable_saved_state
                     fence_unreadable_saved_state(session, run)
@@ -385,14 +444,21 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                     provider_code = failure.code if failure and failure.code in safe_codes else "provider_failure" if failure else None
                     attempt.response_json = {"content_discarded": True, "error_code": "saved_state_integrity_failed", "provider_error_code": provider_code}
                     return {"status": "receipt_persisted_state_unavailable", "attempt_id": attempt_id}
-            return {"status": "persisted", "attempt_id": attempt_id}
+            receipt = {"status": "persisted", "attempt_id": attempt_id}
+            break
         except _StepIdentityChanged:
             return {"status": "persistence_unconfirmed", "attempt_id": attempt_id}
         except SQLAlchemyError:
             if persistence_try == 2 or time.monotonic() - started >= 18:
                 return {"status": "persistence_unconfirmed", "attempt_id": attempt_id}
             time.sleep(min(0.25 * (persistence_try + 1), max(0, 18 - (time.monotonic() - started))))
-    return {"status": "persistence_unconfirmed"}
+    else:
+        return {"status": "persistence_unconfirmed"}
+    # The receipt is committed with its advance intention (T2). Only now does the run move on (T3), in a transaction of
+    # its own: a failure there leaves the paid receipt as it is and stops only this run (complexity-metrics-1).
+    if follow_up is not None and _after_commit(session_factory, authorization_identity[0], follow_up, where="worker after the receipt") == "fenced":
+        return {"status": "receipt_persisted_state_unavailable", "attempt_id": attempt_id}
+    return receipt
 
 
 @celery_app.task(name="round_robin.execute", acks_late=True)
@@ -408,12 +474,8 @@ def advance_task(run_id):
         with SessionLocal() as session, session.begin():
             run = lock_work_run(session, run_id)
             if run:
-                try:
-                    with session.begin_nested():
-                        advance_run(session, run)
-                except SavedStateUnreadable:
-                    from round_robin.orchestration.controller import fence_unreadable_saved_state
-                    fence_unreadable_saved_state(session, run)
+                # T3: unreadable saved state fences the run and any other error stops only this run.
+                isolate_transition(session, run, advance_run, where="advance task", retried=WORKER_RETRIED)
         return {"status": "advanced"}
     except SQLAlchemyError:
         # Celery must not log SQL parameter bodies containing private briefs.
@@ -426,16 +488,8 @@ def finalize_task(run_id):
         with SessionLocal() as session, session.begin():
             run = lock_work_run(session, run_id)
             if run:
-                if run.status == "cancel_requested":
-                    from round_robin.orchestration.controller import finalize_cancelled_safely
-                    finalize_cancelled_safely(session, run)
-                else:
-                    try:
-                        with session.begin_nested():
-                            finalize_run(session, run)
-                    except SavedStateUnreadable:
-                        from round_robin.orchestration.controller import fence_unreadable_saved_state
-                        fence_unreadable_saved_state(session, run)
+                transition = finalize_cancelled_safely if run.status == "cancel_requested" else finalize_run
+                isolate_transition(session, run, transition, where="finalize task", retried=WORKER_RETRIED)
         return {"status": "finalized"}
     except SQLAlchemyError:
         return {"status": "database_outcome_unconfirmed"}

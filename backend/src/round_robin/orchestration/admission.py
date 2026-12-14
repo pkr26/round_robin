@@ -10,6 +10,17 @@ from .budget import BudgetDenied, active_elapsed, aware, checked_finish_hold, va
 
 TERMINAL = {"completed", "completed_with_limitations", "failed", "cancelled"}
 _UNKNOWN_VISUAL_EXPIRY = object()
+#: Admission and capacity read other runs' queue tickets and calls through these plain columns only. Their saved
+#: briefs, configuration, requests and responses are never decoded here, so an unreadable or unexpected saved value of
+#: another run cannot fail this run's admission, transition or call (complexity-metrics-1; docs/adr/0003). The step an
+#: attempt names is still read in full: capacity that cannot be inspected fails closed as capacity_state_invalid.
+_CAPACITY_ATTEMPT = (Attempt.id, Attempt.run_id, Attempt.step_id, Attempt.provider, Attempt.lease_owner, Attempt.authorized_at)
+_QUEUE_TICKET = (Run.id, Run.meeting_id, Run.created_at, Run.first_admitted_at, Run.resumption_expires_at, Run.initial_admission_expires_at)
+
+
+def _authorized_attempts(session):
+    """Every call that may still occupy a provider slot, as plain columns."""
+    return session.execute(select(*_CAPACITY_ATTEMPT).where(Attempt.status == "authorized", Attempt.completed_at.is_(None))).all()
 
 
 def lock_work_run(session, run_id):
@@ -94,7 +105,7 @@ def capacity_delay_seconds(session):
     """Conservative occupied-capacity bound, not an availability prediction."""
     now = utcnow()
     delays = [0.0]
-    for attempt in session.scalars(select(Attempt).where(Attempt.status == "authorized", Attempt.completed_at.is_(None))):
+    for attempt in _authorized_attempts(session):
         try:
             expiry = _attempt_capacity_expiry(session, attempt)
         except BudgetDenied:
@@ -140,7 +151,8 @@ def admit_run(session, run) -> bool:
         return issued, candidate.id
 
     current_ticket = ticket_key(run)
-    for queued in session.scalars(select(Run).where(Run.status == "queued", Run.id != run.id)):
+    # Another queued run is compared by its plain columns only, so its saved data is never decoded here.
+    for queued in session.execute(select(*_QUEUE_TICKET).where(Run.status == "queued", Run.id != run.id)).all():
         expiry = queued.resumption_expires_at if queued.first_admitted_at else queued.initial_admission_expires_at
         meeting = session.get(Meeting, queued.meeting_id)
         if expiry and aware(expiry) > now and meeting and not meeting.deleted_at and ticket_key(queued) < current_ticket:
@@ -196,7 +208,7 @@ def provider_capacity_available(session, provider, *, mandatory=False):
         # Existing calls retain their leases; new optional work cannot take the
         # slot a ready mandatory final stage is waiting to acquire.
         return False
-    pending = [attempt for attempt in session.scalars(select(Attempt).where(Attempt.status == "authorized", Attempt.completed_at.is_(None))) if attempt_occupies_capacity(session, attempt)]
+    pending = [attempt for attempt in _authorized_attempts(session) if attempt_occupies_capacity(session, attempt)]
     if any(attempt_capacity_provider(session, attempt) is None for attempt in pending):
         return False
     images = []

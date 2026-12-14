@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "entry": "complexity-metrics-1",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_one_report_error_does_not_stop_dispatch_for_every_run",
+  "legacy_check": null,
+  "closed_by": "x-complexity-metrics-1",
+  "inputs": {
+    "sha256": "08330e31ef06ad02ad5901d8a8890ee3ab31b12a3711de1ae82d73464eb5e15e",
+    "files": 1193
+  },
+  "recorded_at": "2026-12-14T19:26:43+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_one_report_error_does_not_stop_dispatch_for_every_run"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:09+00:00",
+      "seconds": 6.475,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_one_report_error_does_not_stop_dispatch_for_every_run[gate_error_after_lost_worker]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_one_report_error_does_not_stop_dispatch_for_every_run[gate_validation_error]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_one_report_error_does_not_stop_dispatch_for_every_run[plain_value_error]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_one_report_error_does_not_stop_dispatch_for_every_run[saved_status]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_one_report_error_does_not_stop_dispatch_for_every_run[status_dependent_gate_error]": "passed"
+      },
+      "files": {},
+      "output_sha256": "5e36f576bfa8f138e7c97ab71ef895a576f02b34b73ed5b5bb7f533a20537c91",
+      "output_tail": ".....                                                                    [100%]\naudit register: 369 entries (58 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 7 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n5 passed in 6.13s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "<kit>/probes/audit/side/tests/slice-2/probe_dispatcher_loop_exceptions.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:16+00:00",
+      "seconds": 1.071,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "d234d309335c761d7a47d53d132948374f534ebf505933279ebcbb3fbd5f125b",
+        "<kit>/probes/audit/side/tests/slice-2/probe_dispatcher_loop_exceptions.py": "87a3226957e59a100205c0524f0090d07dc027a96534e349a91edf594b580ea8"
+      },
+      "output_sha256": "57095820b63a1ac6a3308ec53c092d28df9084c0fc30758b66dbea2c7bccaf73",
+      "output_tail": "Dispatcher reconcile phase failed with ValidationError; the next iteration retries it.\nDispatcher reconcile phase failed with BudgetDenied; the next iteration retries it.\nDispatcher reconcile phase failed with ValueError; the next iteration retries it.\nSQLAlchemyError (the only type the slice test uses): loop survived; later iterations ran: ['reconcile', 'dispatch', 'reconcile', 'dispatch', 'reconcile', 'dispatch']\npydantic ValidationError (saved report fails its contract): loop survived; later iterations ran: ['reconcile', 'dispatch', 'reconcile', 'dispatch', 'reconcile', 'dispatch']\nBudgetDenied (controller invariant): loop survived; later iterations ran: ['reconcile', 'dispatch', 'reconcile', 'dispatch', 'reconcile', 'dispatch']\nValueError: loop survived; later iterations ran: ['reconcile', 'dispatch', 'reconcile', 'dispatch', 'reconcile', 'dispatch']"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "<kit>/probes/audit/units/persistence-schema/probe_poison_run.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:17+00:00",
+      "seconds": 4.15,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "d234d309335c761d7a47d53d132948374f534ebf505933279ebcbb3fbd5f125b",
+        "<kit>/probes/audit/units/persistence-schema/probe_poison_run.py": "e397cfc16962db7c68233aa27c2fd1815299f3e56077a6a3e7e17834b6081f77"
+      },
+      "output_sha256": "f25d5c3cd5657c849f5dcf58ddea6e73f6870b2be3600c59d7773096859be9f9",
+      "output_tail": "Run run_poisoned stopped with report_publication_blocked: the dispatcher reconciler raised ValidationError at stage intake; its contributions and receipts are kept.\nhealthy run: queued | pending outbox items: ['advance']\nloop kept running (loop still alive after 3 s)\nwork published for ANY run before the loop died: [('advance', 'run_healthy'), ('execute', {'step_id': 'step_476b30d6ea604af498fbd06022a0951d', 'dispatch_generation': 0})]\nhealthy run still: running | its outbox: ['done', 'published']"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "<kit>/probes/audit/verify/complexity-metrics-1/probe_1_gate_rejection_propagation.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:21+00:00",
+      "seconds": 1.284,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "d234d309335c761d7a47d53d132948374f534ebf505933279ebcbb3fbd5f125b",
+        "<kit>/probes/audit/verify/complexity-metrics-1/probe_1_gate_rejection_propagation.py": "ec7ddc97441295fa302e4100546d8c2dc69ace961e4fce9ab6fa547b9943f3d9"
+      },
+      "output_sha256": "1b8047159a1647e8782cc638ae79e2659b054dc954e96261a81159dd34c88361",
+      "output_tail": "messages published to the broker this iteration: [('advance', 'run_one'), ('advance', 'run_two'), ('execute', {'step_id': 'step_dbe8573270a44f6bb7b0fa37b9ea369b', 'dispatch_generation': 0})]\nbuild_report calls during reconcile: []\n[after dispatcher iteration 1] run_one: status=failed stage=finished stop_reason=report_publication_blocked reports=0\n[after dispatcher iteration 1]   audit step status=succeeded lease_expires_at_set=True\n[after dispatcher iteration 1]   audit attempts=[('succeeded', 'reported', True)] ledger=['settled']\n[after dispatcher iteration 1]   audit content.committed events=1\nrun_two: running intake outbox: [('advance', 'published'), ('execute', 'published')]\n\n== Phase C: restart the dispatcher (supervisor restart) ==\ndispatcher.main() restart 2: main() returned normally (loop survived) | published: []\ndispatcher.main() restart 3: main() returned normally (loop survived) | published: []\n[after restarts] run_one: status=failed stage=finished stop_reason=report_publication_blocked reports=0\n[after restarts]   audit step status=succeeded lease_expires_at_set=True\n[after restarts]   audit attempts=[('succeeded', 'reported', True)] ledger=['settled']\n[after restarts]   audit content.committed events=1\nrun_two: running intake outbox: [('advance', 'done'), ('execute', 'published')]\n\n== Control: same deployment state, report gate NOT failing (build_report unpatched) ==\ndispatcher.main() iteration: main() returned normally (loop survived)\npublished: []\n[control] run_one: status=failed stage=finished stop_reason=report_publication_blocked reports=0\n[control]   audit step status=succeeded lease_expires_at_set=True\n[control]   audit attempts=[('succeeded', 'reported', True)] ledger=['settled']\n[control]   audit content.committed events=1\nrun_two: running intake"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "<kit>/probes/audit/verify/complexity-metrics-1/probe_3_relabel_invalid_frozen_inputs.py"
+      ],
+      "expect": "non-zero exit",
+      "exit_status": 1,
+      "started_at": "2026-12-14T19:26:22+00:00",
+      "seconds": 1.03,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "d234d309335c761d7a47d53d132948374f534ebf505933279ebcbb3fbd5f125b",
+        "<kit>/probes/audit/verify/complexity-metrics-1/probe_3_relabel_invalid_frozen_inputs.py": "c3489a8c61b2ee2d765e10bcc15c2f5f898142fae509818495c8e3e1ad499cc8"
+      },
+      "output_sha256": "b90d15604e2cf1e1ff2a7624fd2928e05a45bfc09007b75bd5120637d19ee2b5",
+      "output_tail": "Run run_one stopped with report_publication_blocked: the worker after the receipt raised ValueError at stage audit; its contributions and receipts are kept.\nTraceback (most recent call last):\n  File \"<repo>/.rr-probes/run_kit_probe.py\", line 46, in <module>\n    runpy.run_path(str(probe), run_name=\"__main__\")\n  File \"<frozen runpy>\", line 287, in run_path\n  File \"<frozen runpy>\", line 98, in _run_module_code\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"<kit>/probes/audit/verify/complexity-metrics-1/probe_3_relabel_invalid_frozen_inputs.py\", line 39, in <module>\n    report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id)).content\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'content'"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_run_isolation.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:23+00:00",
+      "seconds": 11.631,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "2aed1260cc2a37c8b6eb225aafec3cd7680af198697072068785bd2c1130f91c",
+      "output_tail": "........................................................................ [ 64%]\n.......................................                                  [100%]\naudit register: 369 entries (58 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 7 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n111 passed in 11.19s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "env",
+        "ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/integration/test_audit_runtime_postgres.py::test_one_runs_saved_dispatch_state_never_stops_dispatch_or_republication",
+        "backend/tests/integration/test_audit_runtime_postgres.py::test_a_running_run_whose_configuration_is_not_a_mapping_stops_and_another_owners_meeting_completes"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:35+00:00",
+      "seconds": 5.429,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "d8f1aeb674e44b903e0a8478719076845e71f80379dad1d9c0c19d3533c66d99",
+      "output_tail": "...                                                                      [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (58 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 7 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n3 passed, 2 warnings in 5.05s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--scenarios",
+        "chaos_0_no_fault,chaos_1_report_value_error,chaos_1b_poisoned_dispatch_state"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T19:26:40+00:00",
+      "seconds": 3.126,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "dfa386f4321ecec037fe7e8a203a35b6184705745b6448d0496c3fe78ab4dbf4",
+      "output_tail": " 30 s.\nDispatcher dispatch of outbox item work_ff5d8fbb516249719c57c2d890de57eb for run run_tier0_a raised AttributeError; the item is retried in 30 s.\nDispatcher dispatch of outbox item work_7a278f838d454f72b4b509d6140fc3db for run run_tier0_a raised AttributeError; the item is retried in 30 s.\nDispatcher dispatch of outbox item work_a31e203a2b3e4e4694df5d8adc68a296 for run run_tier0_a raised AttributeError; the item is retried in 30 s.\nDispatcher dispatch of outbox item work_d3aa436589e14e3bbf3b3be98b7b4130 for run run_tier0_a raised AttributeError; the item is retried in 30 s.\nDispatcher dispatch of outbox item work_ff5d8fbb516249719c57c2d890de57eb for run run_tier0_a raised AttributeError; the item is retried in 30 s.\nDispatcher dispatch of outbox item work_7a278f838d454f72b4b509d6140fc3db for run run_tier0_a raised AttributeError; the item is retried in 30 s.\nDispatcher dispatch of outbox item work_a31e203a2b3e4e4694df5d8adc68a296 for run run_tier0_a raised AttributeError; the item is retried in 30 s.\nDispatcher dispatch of outbox item work_d3aa436589e14e3bbf3b3be98b7b4130 for run run_tier0_a raised AttributeError; the item is retried in 30 s.\nDispatcher dispatch of outbox item work_ff5d8fbb516249719c57c2d890de57eb for run run_tier0_a raised AttributeError; the item is retried in 30 s.\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\nTIER 0 GATE PASSED: wire prompts 65ea172b023e unchanged, 3 chaos scenario(s) passed.\nTier 0: 0 scenarios x 100 meetings and 3 chaos scenario(s) in 2.8s on 3 worker processes."
+    }
+  ]
+}

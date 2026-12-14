@@ -1,22 +1,76 @@
-"""Publish identifiers with at-least-once delivery; recover from database state."""
+"""Publish identifiers with at-least-once delivery; recover from database state.
+
+One run's failure stops only that run (IMPROVEMENT_PLAN 3.4; docs/adr/0003). Every loop here claims its work by
+identity, reading plain columns only, and then handles each run or outbox item on its own: each run's reconciliation
+is one isolated transition, and each outbox item is published or republished in its own savepoint. An item whose
+saved state raises is retired once its run has finished, and otherwise waits RETRY_AFTER_ERROR. main() survives every
+exception of each phase. So neither the loop nor the publication of any other meeting's work depends on one run's saved
+state. What still fails closed for every run (capacity and the spending ledger) is listed in docs/adr/0003.
+"""
 
 from datetime import timedelta
+from itertools import batched
+import logging
 import os
 import signal
 import threading
 import time
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from round_robin.database.models import Attempt, BudgetOperation, Meeting, Outbox, PolicyBucket, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue
 from round_robin.database.session import SessionLocal
-from round_robin.orchestration.saved_state import SavedStateUnreadable, read_saved_steps
+from round_robin.orchestration.saved_state import read_saved_step, read_saved_steps
 from round_robin.orchestration.admission import TERMINAL, attempt_occupies_capacity, lock_work_run
 from round_robin.orchestration.budget import BudgetDenied, aware, ledger_amount, reconcile_operation, release_unused_finish, remaining_active
-from round_robin.orchestration.controller import advance_run, fence_unreadable_saved_state, finalize_cancelled_safely, finalize_run
+from round_robin.orchestration.controller import advance_run, finalize_cancelled_safely, finalize_run, isolate_transition
 from round_robin.worker.app import celery_app
+
+logger = logging.getLogger(__name__)
+
+#: The outbox kinds this publisher owns. Export and storage services own their independent job families.
+RUN_WORK = ("advance", "execute", "finalize", "research")
+#: How long an outbox item whose saved state raised waits before it is tried again (docs/adr/0003).
+RETRY_AFTER_ERROR = timedelta(seconds=30)
+
+
+def _skipped(work, identity, error):
+    """Log, without the error's message (it can quote private saved text), that one item waits for the next pass."""
+    logger.warning("Dispatcher %s %s was left for the next pass after %s.", work, identity, type(error).__name__)
+
+
+def _left_for_later(session, item_id, run_id, error, *, work):
+    """One outbox item raised while its saved state was read: retire it if its run is gone or has finished, otherwise
+    return it to pending, due after RETRY_AFTER_ERROR.
+
+    The item's savepoint has already rolled back. Only plain columns are read and written here, so the saved data that
+    raised is never decoded again. The log line names the item, its run and the error's type, never the error's message,
+    which can quote private saved text.
+    """
+    status = session.scalar(select(Run.status).where(Run.id == run_id))
+    if status is None or status in TERMINAL:
+        values, outcome = {"status": "done"}, "retired because its run has finished"
+    else:
+        values, outcome = {"status": "pending", "due_at": utcnow() + RETRY_AFTER_ERROR}, f"retried in {RETRY_AFTER_ERROR.seconds} s"
+    session.execute(update(Outbox).where(Outbox.id == item_id).values(**values).execution_options(synchronize_session=False))
+    logger.warning("Dispatcher %s of outbox item %s for run %s raised %s; the item is %s.", work, item_id, run_id, type(error).__name__, outcome)
+
+
+def _begin_now(session):
+    """Open the pass's write transaction before its first item's savepoint, so each savepoint nests inside it.
+
+    Legacy sqlite3 transaction mode opens a transaction only before a write. A savepoint issued first would open one
+    itself and commit it when released, so on SQLite the pass would no longer be one transaction. BEGIN IMMEDIATE takes
+    the write lock at once and waits for another writer, as the first write of the pass did before. A deferred BEGIN
+    would not: the item reads would take a read lock, which SQLite refuses at once, without waiting, to upgrade while
+    another connection writes. Callers call it only when the pass has items, so an idle pass takes no write lock, as
+    before. PostgreSQL has begun already (database/services.py owner_lock takes SQLite's write lock the same way).
+    """
+    connection = session.connection()
+    if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
 def _send(kind, payload):
@@ -30,6 +84,43 @@ def _execute_scope_valid(session, run, step):
     return bool(meeting and meeting.owner_id == run.owner_id and meeting.deleted_at is None)
 
 
+def _saved_step(session, step_id):
+    """The step an outbox item names, read afresh; undecodable saved JSON raises SavedStateUnreadable."""
+    return read_saved_step(session, select(Step).where(Step.id == step_id).execution_options(populate_existing=True))
+
+
+def _publish(session, item, sender):
+    """Publish one pending item, inside its own savepoint. Returns 1 when it was sent, otherwise 0."""
+    if item is None:
+        return 0
+    if item.kind == "execute":
+        run = session.get(Run, item.run_id, populate_existing=True)
+        if run is not None and run.status in TERMINAL:
+            # A finished run's step is never sent again, so its saved state is not even read.
+            item.status = "done"
+            return 0
+        step = _saved_step(session, item.step_id) if item.step_id else None
+        if not _execute_scope_valid(session, run, step):
+            item.status = "cancelled"
+            return 0
+        current_generation = run.configuration.get("step_dispatch", {}).get(item.step_id, {}).get("generation", 0)
+        if current_generation != item.payload.get("dispatch_generation", 0):
+            item.status = "done"
+            return 0
+    item.publication_attempts = (item.publication_attempts or 0) + 1
+    try:
+        argument = item.run_id
+        if item.kind == "execute":
+            argument = {"step_id": item.step_id, "dispatch_generation": item.payload.get("dispatch_generation", 0)}
+        sender(item.kind, argument)
+    except Exception:
+        # Redis failure leaves the original committed intention pending.
+        item.due_at = utcnow() + timedelta(seconds=5)
+        return 0
+    item.status, item.published_at = "published", utcnow()
+    return 1
+
+
 def dispatch_once(*, session_factory=SessionLocal, sender=None, limit=50):
     sender = sender or _send
     published = 0
@@ -40,33 +131,22 @@ def dispatch_once(*, session_factory=SessionLocal, sender=None, limit=50):
         deployment = session.scalar(select(PolicyBucket).where(PolicyBucket.key == "deployment"))
         if deployment and (deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine")):
             return 0
-        work = list(session.scalars(select(Outbox).where(Outbox.status == "pending", Outbox.kind.in_(["advance", "execute", "finalize", "research"]), Outbox.due_at <= utcnow()).order_by(Outbox.due_at, Outbox.id).limit(limit).with_for_update(skip_locked=True)))
-        for item in work:
-            if item.kind not in {"advance", "execute", "finalize", "research"}:
-                # Export/storage services own their independent job families.
-                continue
-            if item.kind == "execute":
-                run = session.get(Run, item.run_id, populate_existing=True)
-                step = session.get(Step, item.step_id, populate_existing=True) if item.step_id else None
-                if not _execute_scope_valid(session, run, step):
-                    item.status = "cancelled"
-                    continue
-                current_generation = run.configuration.get("step_dispatch", {}).get(item.step_id, {}).get("generation", 0)
-                if current_generation != item.payload.get("dispatch_generation", 0):
-                    item.status = "done"
-                    continue
-            item.publication_attempts = (item.publication_attempts or 0) + 1
+        # Claim the batch by identity only: each item's saved state is read inside its own savepoint below, so one
+        # run's unreadable or unexpected saved value never stops the batch or rolls back what was already sent.
+        work = session.execute(select(Outbox.id, Outbox.run_id).where(Outbox.status == "pending", Outbox.kind.in_(RUN_WORK), Outbox.due_at <= utcnow())
+                               .order_by(Outbox.due_at, Outbox.id).limit(limit).with_for_update(skip_locked=True)).all()
+        if work:
+            _begin_now(session)
+        for item_id, run_id in work:
             try:
-                argument = item.run_id
-                if item.kind == "execute":
-                    argument = {"step_id": item.step_id, "dispatch_generation": item.payload.get("dispatch_generation", 0)}
-                sender(item.kind, argument)
-            except Exception:
-                # Redis failure leaves the original committed intention pending.
-                item.due_at = utcnow() + timedelta(seconds=5)
-                continue
-            item.status, item.published_at = "published", utcnow()
-            published += 1
+                with session.begin_nested():
+                    published += _publish(session, session.get(Outbox, item_id), sender)
+            except SQLAlchemyError:
+                # The database is unavailable or the outcome unknown: the whole pass rolls back, as it always has, and
+                # what it sent is sent again (delivery is at least once).
+                raise
+            except Exception as error:  # noqa: BLE001 - one item's saved state never stops dispatch for the others
+                _left_for_later(session, item_id, run_id, error, work="dispatch")
     return published
 
 
@@ -119,6 +199,41 @@ def _expire_step(session, run, step):
     step.lease_owner, step.lease_expires_at = None, None
 
 
+def _reconcile_run(session, run):
+    """Reconcile one non-terminal run: cancellation, input expiry, lapsed leases, the active deadline, then its advance.
+
+    Returns the number of changes it made. reconcile_once runs it as one isolated transition of the run.
+    """
+    now = utcnow()
+    if run.status == "cancel_requested":
+        finalize_cancelled_safely(session, run)
+        return 1
+    if run.status == "awaiting_input":
+        if run.input_expires_at and aware(run.input_expires_at) <= now:
+            finalize_run(session, run, reason="input_expired")
+            return 1
+        return 0
+    changed = 0
+    for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(["claimed", "authorized"]))):
+        if step.lease_expires_at is None or aware(step.lease_expires_at) <= now:
+            _expire_step(session, run, step)
+            changed += 1
+    try:
+        expired = bool(run.first_admitted_at and remaining_active(run) <= 0)
+    except BudgetDenied as failure:
+        if str(failure) != "clock_regression":
+            raise
+        finalize_run(session, run, reason="clock_regression")
+        return changed + 1
+    if expired:
+        finalize_run(session, run, reason="active_deadline_exceeded")
+        return changed + 1
+    from round_robin.research.service import reconcile_public_research
+    reconcile_public_research(session, run)
+    advance_run(session, run)
+    return changed
+
+
 def reconcile_once(*, session_factory=SessionLocal):
     changed = 0
     with session_factory() as session:
@@ -142,6 +257,9 @@ def reconcile_once(*, session_factory=SessionLocal):
                         changed += 1
         except (SQLAlchemyError, BudgetDenied):
             continue
+        except Exception as error:  # noqa: BLE001 - one terminal run's saved state never blocks the others
+            _skipped("finish release for run", run_id, error)
+            continue
     # A run may be cancelled or finalized while its worker is lost. Those runs
     # no longer enter the ordinary step reconciler, but their authorizations
     # still need an honest unknown outcome after the bounded executor lease.
@@ -164,88 +282,109 @@ def reconcile_once(*, session_factory=SessionLocal):
                 changed += 1
         except (SQLAlchemyError, BudgetDenied):
             continue
+        except Exception as error:  # noqa: BLE001 - one orphan's saved state never blocks the others
+            _skipped("orphan attempt", attempt_id, error)
+            continue
     for run_id in run_ids:
         try:
             with session_factory() as session, session.begin():
                 run = lock_work_run(session, run_id)
                 if not run or run.status in TERMINAL:
                     continue
-                previous_changed = changed
-                try:
-                    with session.begin_nested():
-                        now = utcnow()
-                        if run.status == "cancel_requested":
-                            finalize_cancelled_safely(session, run)
-                            changed += 1
-                            continue
-                        if run.status == "awaiting_input":
-                            if run.input_expires_at and aware(run.input_expires_at) <= now:
-                                finalize_run(session, run, reason="input_expired")
-                                changed += 1
-                            continue
-                        for step in read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(["claimed", "authorized"]))):
-                            if step.lease_expires_at is None or aware(step.lease_expires_at) <= now:
-                                _expire_step(session, run, step)
-                                changed += 1
-                        try:
-                            expired = bool(run.first_admitted_at and remaining_active(run) <= 0)
-                        except BudgetDenied as failure:
-                            if str(failure) != "clock_regression":
-                                raise
-                            finalize_run(session, run, reason="clock_regression")
-                            changed += 1
-                            continue
-                        if expired:
-                            finalize_run(session, run, reason="active_deadline_exceeded")
-                            changed += 1
-                        else:
-                            from round_robin.research.service import reconcile_public_research
-                            reconcile_public_research(session, run)
-                            advance_run(session, run)
-                except SavedStateUnreadable:
-                    changed = previous_changed
-                    fence_unreadable_saved_state(session, run)
-                    changed += 1
+                counted = []
+                # One isolated transition per run: unreadable saved state fences it and any other error (a report
+                # that fails its publication gate, say) quarantines only it, so every other run is still reconciled.
+                outcome = isolate_transition(session, run, lambda session, run: counted.append(_reconcile_run(session, run)),
+                                             where="dispatcher reconciler")
+                changed += 1 if outcome else sum(counted)
         except (SQLAlchemyError, BudgetDenied):
             # An unrelated run must not be blocked by unconfirmed work.
             continue
+        except Exception as error:  # noqa: BLE001 - an environment error, or a run row that cannot be loaded: it waits
+            _skipped("run", run_id, error)
+            continue
     with session_factory() as session, session.begin():
-        seen_advances = set()
-        for item in session.scalars(select(Outbox).where(Outbox.kind == "advance", Outbox.status.in_(["pending", "published"]))
-                .order_by(Outbox.id).with_for_update(skip_locked=True)):
-            # Repair previously accumulated duplicate timers while retaining
-            # one recoverable intention. Advances always inspect current state.
-            if item.run_id in seen_advances:
-                item.status = "done"
+        # Repair previously accumulated duplicate timers while retaining one recoverable intention. Advances always
+        # inspect current state. Only identities are read, so no item's saved payload is decoded here.
+        seen_advances, duplicates = set(), []
+        for item_id, run_id in session.execute(select(Outbox.id, Outbox.run_id).where(Outbox.kind == "advance", Outbox.status.in_(["pending", "published"]))
+                                               .order_by(Outbox.id).with_for_update(skip_locked=True)).all():
+            if run_id in seen_advances:
+                duplicates.append(item_id)
             else:
-                seen_advances.add(item.run_id)
-        for item in session.scalars(select(Outbox).where(Outbox.status == "published", Outbox.kind.in_(["advance", "execute", "finalize", "research"])).with_for_update(skip_locked=True)):
-            run = session.get(Run, item.run_id)
-            if not run or run.status in TERMINAL:
-                item.status = "done"
-                continue
-            if item.kind == "execute" and not item.step_id:
-                item.status = "cancelled"
-                continue
-            if item.step_id:
-                step = session.get(Step, item.step_id, populate_existing=True)
-                if step is None:
-                    item.status = "done"
-                    continue
-                if item.kind == "execute" and not _execute_scope_valid(session, run, step):
-                    item.status = "cancelled"
-                    continue
-                current_generation = run.configuration.get("step_dispatch", {}).get(item.step_id, {}).get("generation", 0)
-                if not step or step.status in {"authorized", "succeeded", "failed", "skipped"} or item.payload.get("dispatch_generation", 0) != current_generation:
-                    item.status = "done"
-                    continue
-            elif run.status != "queued":
-                item.status = "done"
-                continue
-            if item.published_at and aware(item.published_at) + timedelta(seconds=15) <= utcnow():
-                item.status, item.due_at = "pending", utcnow()
-                changed += 1
+                seen_advances.add(run_id)
+        for chunk in batched(duplicates, 500):
+            session.execute(update(Outbox).where(Outbox.id.in_(chunk)).values(status="done").execution_options(synchronize_session=False))
+        # Republish work whose delivery may have been lost, each item in its own savepoint, as dispatch_once does.
+        republishable = session.execute(select(Outbox.id, Outbox.run_id).where(Outbox.status == "published", Outbox.kind.in_(RUN_WORK))
+                                        .order_by(Outbox.id).with_for_update(skip_locked=True)).all()
+        if republishable:
+            _begin_now(session)
+        for item_id, run_id in republishable:
+            try:
+                with session.begin_nested():
+                    changed += _republish(session, session.get(Outbox, item_id))
+            except SQLAlchemyError:
+                raise
+            except Exception as error:  # noqa: BLE001 - one item's saved state never stops republication for the others
+                _left_for_later(session, item_id, run_id, error, work="republication")
     return changed
+
+
+def _republish(session, item):
+    """Return one published item whose delivery may be lost to pending, inside its own savepoint. Returns 1 if it was."""
+    if item is None:
+        return 0
+    run = session.get(Run, item.run_id)
+    if not run or run.status in TERMINAL:
+        item.status = "done"
+        return 0
+    if item.kind == "execute" and not item.step_id:
+        item.status = "cancelled"
+        return 0
+    if item.step_id:
+        step = _saved_step(session, item.step_id)
+        if step is None:
+            item.status = "done"
+            return 0
+        if item.kind == "execute" and not _execute_scope_valid(session, run, step):
+            item.status = "cancelled"
+            return 0
+        current_generation = run.configuration.get("step_dispatch", {}).get(item.step_id, {}).get("generation", 0)
+        if step.status in {"authorized", "succeeded", "failed", "skipped"} or item.payload.get("dispatch_generation", 0) != current_generation:
+            item.status = "done"
+            return 0
+    elif run.status != "queued":
+        item.status = "done"
+        return 0
+    if item.published_at and aware(item.published_at) + timedelta(seconds=15) <= utcnow():
+        item.status, item.due_at = "pending", utcnow()
+        return 1
+    return 0
+
+
+def _image_reconcile():
+    from round_robin.worker.image_tasks import reconcile_image_operations
+    reconcile_image_operations()
+
+
+def _image_dispatch():
+    from round_robin.worker.image_tasks import dispatch_pending_image_operations
+    dispatch_pending_image_operations()
+
+
+def _run_phase(name, work):
+    """One phase of a dispatcher iteration. Its failure never ends the loop or skips the phases after it.
+
+    A database error is expected while PostgreSQL is unavailable and passes silently, as it always has; any other
+    error is logged by type only (its message can quote private saved text) and the next iteration tries again.
+    """
+    try:
+        work()
+    except SQLAlchemyError:
+        pass
+    except Exception as error:  # noqa: BLE001 - the dispatcher must outlive any one phase's failure
+        logger.warning("Dispatcher %s phase failed with %s; the next iteration retries it.", name, type(error).__name__)
 
 
 def main():
@@ -254,22 +393,19 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stopped.set())
     last_maintenance = 0.0
     while not stopped.is_set():
-        try:
-            reconcile_once()
-            dispatch_once()
-            from round_robin.worker.image_tasks import dispatch_pending_image_operations, reconcile_image_operations
-            reconcile_image_operations()
-            dispatch_pending_image_operations()
-        except SQLAlchemyError:
-            pass
+        # Each phase is isolated: one run's error stays inside reconcile_once, and anything that still escapes a
+        # phase is logged while the other phases and the next iteration go on (complexity-metrics-1).
+        _run_phase("reconcile", reconcile_once)
+        _run_phase("dispatch", dispatch_once)
+        _run_phase("image reconcile", _image_reconcile)
+        _run_phase("image dispatch", _image_dispatch)
         if time.monotonic() - last_maintenance >= 60:
             try:
                 from round_robin.operations.maintenance import maintenance
                 from round_robin.configuration import Settings
                 maintenance(SessionLocal, Settings().artifact_directory)
             except Exception:
-                import logging
-                logging.getLogger(__name__).warning('Artifact cleanup unavailable; inspect the protected operator purge state.')
+                logger.warning('Artifact cleanup unavailable; inspect the protected operator purge state.')
             last_maintenance = time.monotonic()
         stopped.wait(float(os.getenv("ROUND_ROBIN_DISPATCH_INTERVAL_SECONDS", "1")))
 

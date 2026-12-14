@@ -7,8 +7,9 @@ import importlib
 import json
 
 from fastapi.testclient import TestClient
+import pytest
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, update
 
 from backend.tests.integration.test_postgres_api import postgres_app
 from backend.tests.test_audit_runtime_fixes import exercise_waiting_advances
@@ -118,3 +119,138 @@ def test_expired_retry_funds_do_not_block_a_fresh_accepted_run(postgres_app, tmp
         with factory() as session:
             assert session.get(Run, fresh.json()["id"]).status == "running"
             assert operations_exposure(list(session.scalars(select(BudgetOperation))), now=now[0], period="daily") == Decimal("0.42")
+
+
+def test_one_runs_saved_dispatch_state_never_stops_dispatch_or_republication(postgres_app):
+    """complexity-metrics-1 (persistence-schema-1) on PostgreSQL: valid JSON of an unexpected shape in one run's saved
+    dispatch controls stopped dispatch_once and the reconciler's republication for every meeting, on every pass."""
+    # The module, not its names: before the fix this fails where the defect does, in the first dispatch_once below.
+    from round_robin.dispatcher import service
+
+    factory = postgres_app.state.session_factory
+    poisoned = seed(factory, suffix="poisoned")
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, poisoned))
+    other = seed(factory, suffix="other")
+    with factory.begin() as session:
+        run = session.get(Run, poisoned)
+        run.configuration = {**run.configuration, "step_dispatch": []}
+        session.execute(update(Outbox).where(Outbox.run_id == poisoned, Outbox.kind == "advance").values(status="done"))
+        item = session.scalar(select(Outbox.id).where(Outbox.run_id == poisoned, Outbox.kind == "execute"))
+    sent, before = [], utcnow()
+    assert service.dispatch_once(session_factory=factory, sender=lambda kind, argument: sent.append((kind, argument))) == 1
+    assert service.dispatch_once(session_factory=factory, sender=lambda kind, argument: sent.append((kind, argument))) == 0
+    assert sent == [("advance", other)]
+    with factory() as session:
+        status, due = session.execute(select(Outbox.status, Outbox.due_at).where(Outbox.id == item)).one()
+        assert status == "pending" and due >= before + service.RETRY_AFTER_ERROR
+    # Every delivery is lost: the reconciler still republishes the other meeting's work and leaves this item waiting.
+    with factory.begin() as session:
+        session.execute(update(Outbox).values(status="published", published_at=utcnow() - timedelta(seconds=60)))
+    before = utcnow()
+    reconcile_once(session_factory=factory)
+    with factory() as session:
+        assert session.scalar(select(Outbox.status).where(Outbox.run_id == other)) == "pending"
+        status, due = session.execute(select(Outbox.status, Outbox.due_at).where(Outbox.id == item)).one()
+        assert status == "pending" and due >= before + service.RETRY_AFTER_ERROR
+        assert session.get(Run, poisoned).status == "running"
+    # Once the poisoned run has finished, its item is retired unsent.
+    with factory.begin() as session:
+        session.execute(update(Run).where(Run.id == poisoned).values(status="failed"))
+        session.execute(update(Outbox).where(Outbox.id == item).values(due_at=utcnow() - timedelta(seconds=1)))
+    service.dispatch_once(session_factory=factory, sender=lambda kind, argument: sent.append((kind, argument)))
+    with factory() as session:
+        assert session.scalar(select(Outbox.status).where(Outbox.id == item)) == "done"
+    # Only the other meeting's advance was ever sent, again after its republication; the poisoned work never was.
+    assert sent == [("advance", other), ("advance", other)]
+
+
+@pytest.mark.parametrize("shape", ["list", "string"])
+def test_a_running_run_whose_configuration_is_not_a_mapping_stops_and_another_owners_meeting_completes(postgres_app, monkeypatch, shape):
+    """complexity-metrics-1 (round-2 review) on PostgreSQL, whose JSON column stores any valid JSON. The quarantine
+    merged its flag into the run's saved configuration and raised TypeError on a list or a string, so the run stayed
+    running with the one admission slot and every other owner's meeting expired in the queue."""
+    from backend.tests.test_run_isolation import CONFIGURATION_SHAPES, drive, other_owners_meeting, save_configuration
+    from round_robin.database.models import Event
+    from round_robin.fixtures import sample_brief
+    from round_robin.orchestration.controller import PUBLICATION_BLOCKED, UNEXPECTED_CONFIGURATION
+    from round_robin.schemas.briefs import DraftBrief
+
+    factory = postgres_app.state.session_factory
+    poisoned = seed(factory, suffix="poisoned", brief=DraftBrief.model_validate({**sample_brief().model_dump(mode="json"), "deadline": "2099-12-15"}))
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, poisoned))
+    other, value = other_owners_meeting(factory, "other"), CONFIGURATION_SHAPES[shape]
+    with factory.begin() as session:
+        save_configuration(session, poisoned, value)
+    with factory() as session:
+        assert session.get(Run, poisoned).configuration == value  # the database kept the unexpected shape as it is
+    drive(factory, monkeypatch, poisoned, other)
+    with factory() as session:
+        run = session.get(Run, poisoned)
+        assert (run.status, run.stop_reason, run.report_version) == ("failed", PUBLICATION_BLOCKED, 0)
+        assert run.configuration == {UNEXPECTED_CONFIGURATION: value, PUBLICATION_BLOCKED: True}
+        events = list(session.scalars(select(Event.payload).where(Event.run_id == poisoned, Event.event_type == "run.report_publication_blocked")))
+        assert [(payload["where"], payload["error_type"]) for payload in events] == [("dispatcher reconciler", "AttributeError")]
+        completed = session.get(Run, other)
+        assert (completed.owner_id, completed.status, completed.report_version) == ("owner_other", "completed", 1)
+
+
+@pytest.mark.parametrize("scope", ["unscoped", "option_scoped", "cited"])
+def test_the_evidence_fallback_report_reads_back_on_postgres(postgres_app, monkeypatch, scope):
+    """claims-discussion-6 on PostgreSQL, whose JSON column stores valid JSON of the wrong shape as readily as a good
+    passage. An uncited passage becomes unreadable while the paid audit is in flight and the discussion ledger holds a
+    structured objection. The run fails with the limited report, and its owner can open it with the evidence withheld;
+    the earlier revision of this fix published it as completed_with_limitations, which the reader rejects (503)."""
+    from backend.tests.register import register_support as live
+    from round_robin.api.auth import require_owner
+    from round_robin.reports.read_adapters import read_runtime_report
+    from round_robin.schemas.contributions import DiscussionObjection
+
+    factory = postgres_app.state.session_factory
+    sentinel, state = "PRIVATE_SENTINEL_PG", {"audited": False}
+
+    def script(provider, request, n):
+        cited = {"reference_ids": [request.evidence[0]["id"]]} if request.stage in {"proposal", "synthesis"} else None
+        if request.stage == "proposal" and provider == "google":
+            objection = DiscussionObjection(alias="new_objection_1", concern="Confirm the delivery terms before choosing.", severity="minor",
+                                            option_id=request.brief["options"][1]["id"] if scope == "option_scoped" else None,
+                                            reference_ids=[request.evidence[0]["id"]] if scope == "cited" else [])
+            return {**cited, "objections": [objection.model_dump(mode="json")]}
+        if request.stage == "audit" and not state["audited"]:
+            state["audited"] = True
+            target = next(item["id"] for item in reversed(request.evidence) if item["id"] != request.evidence[0]["id"])
+            with factory.begin() as session:
+                session.execute(text("UPDATE evidence SET content=CAST(:raw AS JSON) WHERE id=:id"), {"raw": json.dumps({sentinel: 1}), "id": target})
+        return cited
+
+    live.allow_live_configuration(monkeypatch)
+    run_id = live.seed(factory, config=live.live_configuration())
+    live.fund(factory)
+    registry = {provider: live.ScriptedAdviser(provider, script, cost=Decimal("0.07")) for provider in live.PROVIDERS}
+    for _ in range(40):
+        with factory() as session:
+            run = session.get(Run, run_id)
+            pending = list(session.scalars(select(Step.id).where(Step.run_id == run_id, Step.status == "pending")))
+        if run.status not in {"queued", "running"}:
+            break
+        with factory.begin() as session:
+            advance_run(session, lock_work_run(session, run_id))
+        for step_id in pending:
+            live.elapse_retry_wait(factory, step_id)
+            execute_step(step_id, session_factory=factory, adapter_registry=registry)
+    assert state["audited"]
+    with factory() as session:
+        run = session.get(Run, run_id)
+        assert len(run.configuration.get("discussion_issues", [])) == 1
+        row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+        read_back = read_runtime_report(session, row)
+    postgres_app.dependency_overrides[require_owner] = lambda: live.OWNER
+    with TestClient(postgres_app) as client:
+        report = client.get(f"/api/runs/{run_id}/report")
+        snapshot = client.get(f"/api/runs/{run_id}/snapshot")
+    assert (run.status, run.stop_reason, run.report_version) == ("failed", "evidence_integrity_failed", 1)
+    assert read_back["id"] == row.id and read_back["execution_status"] == "failed" and read_back["issues"] == []
+    assert report.status_code == 200 and report.json()["id"] == row.id
+    assert snapshot.status_code == 200 and snapshot.json()["report"]["id"] == row.id and snapshot.json()["evidence"] is None
+    assert sentinel not in report.text + snapshot.text

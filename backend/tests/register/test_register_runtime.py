@@ -14,19 +14,21 @@ import threading
 import time
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+import pytest
+from sqlalchemy import func, select, text, update
 
 from audit_register import assert_corrected, finding
-from register_support import (OWNER, allow_live_configuration, api_client, dispatcher_pass, drain, factory, fund,  # noqa: F401
-                              live_configuration, make_factory, meeting_brief, ref_for, run_dispatcher_main, run_live, run_simulated,
+from register_support import (OWNER, PROVIDERS, InlineWorker, ScriptedAdviser, allow_live_configuration, api_client,  # noqa: F401
+                              bind_dispatcher_main, dispatcher_pass, drain, drive_until, elapse_retry_wait, factory, fund,
+                              live_configuration, make_factory, meeting_brief, ref_for, run_live, run_simulated,
                               seed, verdict)
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
-from round_robin.database.models import Attempt, BudgetOperation, Command, Outbox, Run, Step, utcnow
+from round_robin.database.models import Attempt, BudgetOperation, Command, Event, Outbox, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import lock_policies
 from round_robin.dispatcher.service import reconcile_once
 from round_robin.operations.durability import mark_failure, storage_check
-from round_robin.orchestration.admission import lock_work_run
+from round_robin.orchestration.admission import TERMINAL, lock_work_run
 from round_robin.orchestration.budget import operations_exposure
 from round_robin.orchestration.controller import advance_run
 from round_robin.providers.base import ProviderFailure, ProviderResult
@@ -40,25 +42,217 @@ def deployment_flags(factory) -> dict:
         return dict(deployment.metadata_json)
 
 
+REPORT_FAULT = "complexity-metrics-1: this report fails its publication check"
+#: How run A's report fails: a saved status outside the report contract (the original arrangement); the real publication
+#: gate rejecting a real report (probe_1); a plain ValueError from the builder; the gate error after the worker died
+#: between its committed receipt and the advance; and a gate error only for status "completed" (probe_3).
+REPORT_FAULTS = ("saved_status", "gate_validation_error", "plain_value_error", "gate_error_after_lost_worker", "status_dependent_gate_error")
+
+
+def report_error(error) -> bool:
+    """The error an arrangement injects: the real report gate's ValidationError, or the builder's injected ValueError."""
+    from pydantic import ValidationError
+    return (isinstance(error, ValidationError) and error.title == "RuntimeDecisionReport") or (type(error) is ValueError and REPORT_FAULT in str(error))
+
+
+def inject_report_fault(monkeypatch, run_id: str, fault: str) -> None:
+    """Make run_id's report fail its publication check as ``fault`` says; every other run publishes normally."""
+    from round_robin.orchestration import controller
+    from round_robin.schemas.runtime import RuntimeDecisionReport
+    real = controller.build_report
+
+    def build_report(run, steps, **options):
+        if run.id != run_id:
+            return real(run, steps, **options)
+        if fault == "plain_value_error":
+            raise ValueError(REPORT_FAULT)
+        report = real(run, steps, **options)
+        if fault == "status_dependent_gate_error":
+            if options["status"] != "completed":
+                return report
+            # The real gate's rule "an empty comparison can publish only an explicit unavailable partial assessment".
+            return RuntimeDecisionReport.model_validate({**report, "comparison": []}, context={"run_id": run.id}).model_dump(mode="json")
+        # The real gate rejects one issue that names an option outside the comparison (the audit's probe_1).
+        source = report["contribution_ids"][0]
+        issue = {"id": "objection_" + "a" * 48, "concern": "An option outside this report.", "severity": "minor", "origin": "structured",
+                 "option_id": "option_not_in_report", "source_step_id": source, "source_provider": "openai", "source_stage": "proposal",
+                 "status": "open", "reference_ids": [], "events": [{"id": "issueevent_" + "b" * 48, "step_id": source, "provider": "openai",
+                                                                     "stage": "proposal", "disposition": "opened", "response": "x",
+                                                                     "reference_ids": [], "input_hash": "c" * 64}]}
+        return RuntimeDecisionReport.model_validate({**report, "issues": [*report["issues"], issue]}, context={"run_id": run.id}).model_dump(mode="json")
+
+    monkeypatch.setattr(controller, "build_report", build_report)
+
+
 @finding("complexity-metrics-1")
-def test_one_report_error_does_not_stop_dispatch_for_every_run(factory, monkeypatch):
-    poisoned = seed(factory, suffix="poisoned")
-    for _ in range(2):
-        with factory() as session, session.begin():
-            advance_run(session, lock_work_run(session, poisoned))
-    with factory.begin() as session:
-        # A saved status outside the report contract makes publication raise a ValueError.
-        session.execute(update(Step).where(Step.run_id == poisoned).values(status="succeded"))
-        session.get(Run, poisoned).active_started_at = utcnow() - timedelta(seconds=700)
-        session.execute(update(Outbox).where(Outbox.run_id == poisoned).values(status="done"))
-    healthy = seed(factory, suffix="healthy")
+@pytest.mark.parametrize("fault", REPORT_FAULTS)
+def test_one_report_error_does_not_stop_dispatch_for_every_run(factory, monkeypatch, fault):
+    from round_robin.worker import tasks
+
+    raised, registry = None, None
+    if fault == "saved_status":
+        poisoned = seed(factory, suffix="poisoned")
+        for _ in range(2):
+            with factory() as session, session.begin():
+                advance_run(session, lock_work_run(session, poisoned))
+        with factory.begin() as session:
+            # A saved status outside the report contract makes publication raise a ValidationError.
+            session.execute(update(Step).where(Step.run_id == poisoned).values(status="succeded"))
+            session.get(Run, poisoned).active_started_at = utcnow() - timedelta(seconds=700)
+            session.execute(update(Outbox).where(Outbox.run_id == poisoned).values(status="done"))
+        healthy = seed(factory, suffix="healthy", owner="owner_other")
+    else:
+        # Run A is a funded live meeting whose paid audit result arrives just before its report fails.
+        allow_live_configuration(monkeypatch)
+        poisoned = seed(factory, suffix="poisoned", config=live_configuration())
+        fund(factory)
+        registry = {provider: ScriptedAdviser(provider, cite_a_passage) for provider in PROVIDERS}
+        inject_report_fault(monkeypatch, poisoned, fault)
+        if fault == "gate_error_after_lost_worker":
+            # The worker dies between its committed receipt and the advance that follows it (absent before the fix).
+            monkeypatch.setattr(tasks, "_after_commit", lambda *arguments, **options: None, raising=False)
+        audit = drive_until(factory, registry, poisoned, "audit")
+        try:
+            execute_step(audit, session_factory=factory, adapter_registry=registry)
+        except Exception as error:  # the observation: a report error must not escape the paid receipt
+            raised = error
+        assert raised is None or report_error(raised), f"the audit receipt failed for another reason: {raised!r}"
+        healthy = seed(factory, suffix="healthy", owner="owner_other", config=live_configuration())
+        fund(factory, "owner_other")
+    worker = InlineWorker(factory, registry, waits=40, stuck=poisoned, done=lambda: run_state(factory, healthy)[0] in TERMINAL)
+    main = bind_dispatcher_main(monkeypatch, factory, worker)
+    stopped_by = None
     try:
-        published = run_dispatcher_main(monkeypatch, factory, waits=3)
-        stopped_by = None
+        main()
     except Exception as error:  # the observation: the loop must survive
-        published, stopped_by = [], type(error).__name__
-    assert_corrected(stopped_by is None, f"One run's report error ({stopped_by}) terminated the dispatcher loop")
-    assert_corrected(any(argument == healthy for _, argument in published), "Another owner's queued run was never dispatched")
+        stopped_by = error
+    assert stopped_by is None or report_error(stopped_by), f"the dispatcher stopped for another reason: {stopped_by!r}"
+    with factory() as session:
+        status, stop_reason = run_state(factory, poisoned)
+        attempts = list(session.scalars(select(Attempt).where(Attempt.run_id == poisoned)))
+        lost = [attempt.id for attempt in attempts if attempt.status != "succeeded" or session.get(BudgetOperation, attempt.id).status != "settled"]
+        diagnostics = [event.payload for event in session.scalars(select(Event).where(Event.run_id == poisoned, Event.event_type == "run.report_publication_blocked"))]
+        reasons = {stop_reason, *(report.content["stop_reason"] for report in session.scalars(select(ReportVersion).where(ReportVersion.run_id == poisoned)))}
+    assert_corrected(raised is None, f"Run A's report error ({type(raised).__name__}) escaped its paid receipt and rolled it back")
+    assert_corrected(not lost, f"Run A's paid receipt was lost: {len(lost)} attempt(s) left authorized or with money reserved")
+    assert_corrected(stopped_by is None, f"One run's report error ({type(stopped_by).__name__}) terminated the dispatcher loop")
+    assert_corrected("invalid_frozen_inputs" not in reasons, "Run A's report error was published as the owner's invalid frozen inputs")
+    assert_corrected((status, stop_reason) == ("failed", "report_publication_blocked"), f"Run A ended {status} ({stop_reason}), not quarantined")
+    assert_corrected(len(diagnostics) == 1 and REPORT_FAULT not in json.dumps(diagnostics), "Run A's quarantine wrote no diagnostic event without private text")
+    assert_corrected(run_state(factory, healthy)[0] == "completed", "Another owner's queued run was never admitted and completed")
+
+
+def run_state(factory, run_id: str) -> tuple:
+    with factory() as session:
+        run = session.get(Run, run_id)
+        return run.status, run.stop_reason
+
+
+def cite_a_passage(provider, request, n):
+    """A substantive live proposal or synthesis cites a supplied passage; every other answer is the minimal valid one."""
+    return {"reference_ids": [request.evidence[0]["id"]]} if request.stage in {"proposal", "synthesis"} else None
+
+
+#: The structured objection a proposal raises before stored evidence or a claim that no issue cites becomes unreadable: a
+#: minor one citing a passage (probe_verify S2), a minor one naming an option with no reference (probe_2), a material one
+#: citing a passage, which forces a correction round so the failure surfaces at the next step's authorization (S2m), and a
+#: minor one citing a passage while a stored claim of the run becomes unreadable, so the real claim_packet raises
+#: ClaimRejected at finalization (the finding's second trigger).
+INTEGRITY_CASES = ("cited_minor", "option_scoped_minor", "cited_material", "unreadable_claim")
+LIMITED_REPORT_REASON = "Stored evidence could not be validated and is unavailable in this report."
+
+
+@finding("claims-discussion-6")
+@pytest.mark.parametrize("case", INTEGRITY_CASES)
+def test_evidence_integrity_fallback_publishes_limited_report(factory, monkeypatch, tmp_path, case):
+    from round_robin.database.claim_models import ClaimVersion
+    from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report
+    from round_robin.schemas.contributions import DiscussionObjection
+
+    state = {"cited": None, "corrupted": None}
+
+    def script(provider, request, n):
+        if request.stage == "proposal" and provider == "google":
+            state["cited"] = request.evidence[0]["id"]
+            option = request.brief["options"][1]["id"]
+            objection = DiscussionObjection(alias="new_objection_1", concern="Confirm the delivery terms before choosing.",
+                                            severity="material" if case == "cited_material" else "minor",
+                                            option_id=option if case == "option_scoped_minor" else None,
+                                            reference_ids=[] if case == "option_scoped_minor" else [state["cited"]])
+            return {**cite_a_passage(provider, request, n), "objections": [objection.model_dump(mode="json")]}
+        if request.stage == "audit" and state["corrupted"] is None:
+            with factory.begin() as session:
+                if case == "unreadable_claim":
+                    # While the paid audit is in flight, a stored claim of the run becomes unreadable.
+                    run = session.get(Run, run_id)
+                    session.add(ClaimVersion(id="claim_unreadable", run_id=run.id, meeting_id=run.meeting_id, owner_id=run.owner_id,
+                                             sha256="0" * 64, content={"PRIVATE_SENTINEL": True}))
+                    state["corrupted"] = "claim_unreadable"
+                else:
+                    # While the paid audit is in flight, a stored passage that no issue cites becomes unreadable.
+                    state["corrupted"] = next(item["id"] for item in reversed(request.evidence) if item["id"] != state["cited"])
+                    session.execute(text("UPDATE evidence SET content=:raw WHERE id=:id"), {"raw": '{"PRIVATE_SENTINEL":', "id": state["corrupted"]})
+        return cite_a_passage(provider, request, n)
+
+    allow_live_configuration(monkeypatch)
+    run_id = seed(factory, config=live_configuration())
+    fund(factory)
+    registry = {provider: ScriptedAdviser(provider, script, cost=Decimal("0.07")) for provider in PROVIDERS}
+    raised = None
+    for _ in range(40):
+        with factory() as session:
+            run = session.get(Run, run_id)
+            pending = list(session.scalars(select(Step.id).where(Step.run_id == run_id, Step.status == "pending")))
+        if run.status not in {"queued", "running"} or raised is not None:
+            break
+        with factory() as session, session.begin():
+            advance_run(session, lock_work_run(session, run_id))
+        for step_id in pending:
+            elapse_retry_wait(factory, step_id)
+            try:
+                execute_step(step_id, session_factory=factory, adapter_registry=registry)
+            except Exception as error:  # the observation: the fallback must not raise
+                raised = error
+                break
+    assert state["corrupted"] and state["corrupted"] != state["cited"], "an uncited passage or a claim must become unreadable during the audit"
+    assert raised is None or report_error(raised), f"the run failed for another reason than its report: {raised!r}"
+    readable = None
+    with factory() as session:
+        run = session.get(Run, run_id)
+        assert any(issue.get("origin") == "structured" for issue in run.configuration.get("discussion_issues", [])), "the objection is in the ledger"
+        rows = list(session.scalars(select(ReportVersion).where(ReportVersion.run_id == run_id)))
+        reports = [row.content for row in rows]
+        if rows:
+            # The owner's own reader, which checks the report against the saved obligation journal.
+            try:
+                readable = read_runtime_report(session, rows[-1])["id"] == rows[-1].id
+            except UnreadableReport:
+                readable = False
+        audit = session.scalar(select(Step).where(Step.run_id == run_id, Step.stage == "audit", Step.stage_iteration == 0))
+        attempt = session.scalar(select(Attempt).where(Attempt.step_id == audit.id)) if audit else None
+        ledger = session.get(BudgetOperation, attempt.id) if attempt else None
+        committed = sum(event.payload.get("step_id") == (audit.id if audit else None)
+                        for event in session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "content.committed")))
+    limited = reports[-1] if reports else {}
+    with api_client(factory, tmp_path) as client:
+        # What the owner opens: the live workspace polls the snapshot.
+        opened = {path: client.get(f"/api/runs/{run_id}/{path}") for path in ("report", "snapshot")}
+    shown = {path: response.json() if response.status_code == 200 else {} for path, response in opened.items()}
+    assert_corrected(raised is None, f"The evidence-integrity fallback raised {type(raised).__name__} instead of publishing")
+    assert_corrected(bool(audit and audit.status == "succeeded" and attempt.status == "succeeded" and ledger.status == "settled"
+                          and Decimal(ledger.settled_usd) == Decimal("0.07") and committed == 1),
+                     "The paid audit result and its settlement were rolled back")
+    assert_corrected(len(reports) == 1 and limited["stop_reason"] == "evidence_integrity_failed" and limited["comparison"] == []
+                     and limited["evidence_ids"] == [] and limited["claim_ids"] == [] and not limited.get("issues") and limited["readiness"] is None
+                     and LIMITED_REPORT_REASON in limited["main_reasons"] and "PRIVATE_SENTINEL" not in json.dumps(limited),
+                     "The run did not publish the limited report that interprets no unreadable evidence")
+    assert_corrected(readable is True, "The published limited report cannot be read back: read_runtime_report rejects it")
+    assert_corrected(shown["report"].get("id") == limited["id"] and (shown["snapshot"].get("report") or {}).get("id") == limited["id"]
+                     and shown["snapshot"].get("evidence", "missing") is None,
+                     f"The owner cannot open the run: GET report answered {opened['report'].status_code}, GET snapshot {opened['snapshot'].status_code}")
+    assert_corrected(all("PRIVATE_SENTINEL" not in response.text for response in opened.values()), "The owner's views expose unreadable saved text")
+    assert_corrected((run.status, run.stop_reason) == ("failed", "evidence_integrity_failed") and limited["execution_status"] == "failed",
+                     f"The run ended {run.status} ({run.stop_reason}) instead of an honest failed evidence-integrity partial")
 
 
 class InFlightDurabilityFailure(SimulatedProvider):

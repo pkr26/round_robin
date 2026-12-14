@@ -323,24 +323,100 @@ def dispatcher_pass(factory, registry=None, *, passes: int = 1) -> list:
     return executed
 
 
-def run_dispatcher_main(monkeypatch, factory, *, waits: int = 3, sender=None) -> list:
-    """Run the real dispatcher.main() loop for a few iterations against a private database."""
+def lapse(factory, run_id: str) -> None:
+    """Let one running run's leases and active allowance run out, as time passes for a run whose worker failed."""
+    with factory.begin() as session:
+        run = session.get(Run, run_id)
+        if run is None or run.status != "running":
+            return
+        for step in session.scalars(select(Step).where(Step.run_id == run_id, Step.status.in_(["claimed", "authorized"]))):
+            step.lease_expires_at = utcnow() - timedelta(seconds=1)
+        limit = float(run.configuration.get("limits", {}).get("active_seconds", 600))
+        run.active_seconds, run.active_started_at = 0, utcnow() - timedelta(seconds=limit + 1)
+
+
+class InlineWorker(Ticks):
+    """dispatcher.main()'s stop event, which also runs, after each iteration, the work that iteration published.
+
+    It calls the real task bodies (execute_step, advance_task and finalize_task) on the test's database, and records an
+    exception that escapes a task and goes on, as a Celery worker does. It stops after ``waits`` iterations, or once
+    ``done()`` holds. When an iteration publishes nothing, the leases and active allowance of the run ``stuck`` lapse,
+    as time would pass for a run whose worker failed after authorization.
+    """
+
+    def __init__(self, factory, registry=None, *, waits: int = 40, done=None, stuck: str | None = None):
+        super().__init__(waits)
+        self.factory, self.registry, self.done, self.stuck = factory, registry, done, stuck
+        self.published, self.errors = [], []
+
+    def send(self, kind, argument):
+        self.published.append((kind, argument))
+
+    def run(self, kind, argument):
+        from round_robin.worker import tasks
+        if kind == "execute":
+            return tasks.execute_step(argument["step_id"], session_factory=self.factory, adapter_registry=self.registry,
+                                      dispatch_generation=argument.get("dispatch_generation"))
+        return {"advance": tasks.advance_task, "finalize": tasks.finalize_task}[kind](argument)
+
+    def wait(self, seconds):
+        batch, self.published = self.published, []
+        for kind, argument in batch:
+            try:
+                self.run(kind, argument)
+            except Exception as error:  # noqa: BLE001 - Celery records a failed task and its worker goes on
+                self.errors.append((kind, error))
+        if not batch and self.stuck:
+            lapse(self.factory, self.stuck)
+        self.seen += 1
+        if self.done is not None and self.done():
+            self.seen = self.waits
+        return self.is_set()
+
+
+def bind_dispatcher_main(monkeypatch, factory, ticks: Ticks, *, sender=None):
+    """Bind the real dispatcher.main() to a private database and ``ticks``, and return it: only calling it runs the loop.
+
+    Published work goes to ``sender``, or to ``ticks.send`` for an InlineWorker; the real task bodies use the private
+    database too.
+    """
     from round_robin.dispatcher import service
     from round_robin.operations import maintenance
-    from round_robin.worker import image_tasks
+    from round_robin.worker import image_tasks, tasks
 
-    published = []
-    ticks = Ticks(waits)
+    sender = sender or ticks.send
     monkeypatch.setattr(service, "threading", SimpleNamespace(Event=lambda: ticks))
     monkeypatch.setattr(service, "signal", SimpleNamespace(signal=lambda *arguments: None, SIGTERM=15, SIGINT=2))
     monkeypatch.setattr(service, "reconcile_once", functools.partial(service.reconcile_once, session_factory=factory))
-    monkeypatch.setattr(service, "dispatch_once", functools.partial(
-        service.dispatch_once, session_factory=factory, sender=sender or (lambda kind, argument: published.append((kind, argument)))))
+    monkeypatch.setattr(service, "dispatch_once", functools.partial(service.dispatch_once, session_factory=factory, sender=sender))
     monkeypatch.setattr(image_tasks, "dispatch_pending_image_operations", lambda **kwargs: 0)
     monkeypatch.setattr(image_tasks, "reconcile_image_operations", lambda **kwargs: 0)
     monkeypatch.setattr(maintenance, "maintenance", lambda *arguments, **kwargs: {})
-    service.main()
+    monkeypatch.setattr(tasks, "SessionLocal", factory)
+    return service.main
+
+
+def run_dispatcher_main(monkeypatch, factory, *, waits: int = 3, sender=None) -> list:
+    """Run the real dispatcher.main() loop for a few iterations against a private database; return what it published."""
+    published = []
+    bind_dispatcher_main(monkeypatch, factory, Ticks(waits), sender=sender or (lambda kind, argument: published.append((kind, argument))))()
     return published
+
+
+def drive_until(factory, registry, run_id: str, stage: str, ceiling: int = 30) -> str:
+    """Advance one run and execute its steps, as the worker does, until a step of ``stage`` is pending; return its ID."""
+    for _ in range(ceiling):
+        with factory() as session:
+            pending = list(session.execute(select(Step.id, Step.stage).where(Step.run_id == run_id, Step.status == "pending")))
+        found = next((identity for identity, pending_stage in pending if pending_stage == stage), None)
+        if found:
+            return found
+        with factory() as session, session.begin():
+            advance_run(session, lock_work_run(session, run_id))
+        for identity, _ in pending:
+            elapse_retry_wait(factory, identity)
+            execute_step(identity, session_factory=factory, adapter_registry=registry)
+    raise AssertionError(f"no {stage} step became pending")
 
 
 # --- golden briefs (ported from the audit's decision-quality suite) ---------
