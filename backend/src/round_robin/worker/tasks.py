@@ -47,6 +47,19 @@ REPAIR_CODES = frozenset({"schema_invalid", "malformed_response", "invalid_refer
 LEASE_SECONDS = 150
 #: Seconds between two heartbeat beats while a call is in flight.
 HEARTBEAT_SECONDS = 10
+#: The denials that skip a proposal, unsent and unpaid, instead of ending its meeting (worker-dispatch-3;
+#: docs/adr/0014). Each concerns this one call only: its reservation does not fit what its run has left, or what its
+#: owner or the deployment has left for the day or the month; it would take calls or time protected for the finish; its
+#: deadline would be under its stage's minimum viable one (docs/adr/0010); or the operator file could not be read just
+#: now. The proposals already sent keep their paid results, unless the operator file stays unreadable: the advance that
+#: follows reads it again and then ends the meeting. Otherwise the stage's barrier decides: the synthesis with two or
+#: more proposals, insufficient_independent_proposals with fewer. Any other denial except a pause (PAUSES), and any of
+#: these at a mandatory step (the intake, the synthesis or the audit), still ends the meeting.
+PROPOSAL_SKIP_DENIALS = frozenset({
+    "finish_call_reserve", "finish_time_reserve", "deadline_infeasible", "run_budget_exhausted",
+    "deployment_daily_budget_exhausted", "deployment_monthly_budget_exhausted", "owner_daily_budget_exhausted",
+    "owner_monthly_budget_exhausted", "frozen_configuration_unavailable",
+})
 
 
 class TaskTimeExhausted(Exception):
@@ -487,9 +500,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                     # A pause (docs-eng-failure-ops-2): nothing was authorized or sent, and the run waits. The delivery is
                     # published again after the pause, as before for the dispatch lock.
                     return {"status": "dispatch_paused", "code": str(exc)}
-                # A proposal that cannot be sent with what its run has left is skipped, unsent and unpaid, and its stage goes
-                # on with the others (deadline_infeasible: its deadline would be under the minimum viable one).
-                if step.stage == "proposal" and str(exc) in {"finish_call_reserve", "finish_time_reserve", "run_budget_exhausted", "deadline_infeasible"}:
+                # A proposal refused by a denial in PROPOSAL_SKIP_DENIALS is skipped, unsent and unpaid, and the run
+                # advances: the siblings already sent keep their results and the stage's barrier decides, unless the
+                # advance meets an operator file that stays unreadable and ends the meeting (worker-dispatch-3,
+                # docs/adr/0014).
+                if step.stage == "proposal" and str(exc) in PROPOSAL_SKIP_DENIALS:
                     step.status, step.error_code = "skipped", str(exc)
                     step.lease_owner, step.lease_expires_at = None, None
                     append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": str(exc)})

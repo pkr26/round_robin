@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "entry": "worker-dispatch-3",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_cap_denied_proposal_keeps_paid_siblings",
+  "legacy_check": null,
+  "closed_by": "x-worker-dispatch-3",
+  "inputs": {
+    "sha256": "8b761c2cda7f718696284b1e0f7147e01284aa0903c807df40894cb38e4cbc1a",
+    "files": 1268
+  },
+  "recorded_at": "2026-12-15T20:20:04+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_cap_denied_proposal_keeps_paid_siblings"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T20:17:50+00:00",
+      "seconds": 5.861,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_cap_denied_proposal_keeps_paid_siblings": "passed"
+      },
+      "files": {},
+      "output_sha256": "eec45daf8198e077b0d1bf413a086a6a909710bbf06d2b804624ca2e1dfd30de",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\nbackend/tests/register/test_register_runtime.py::test_cap_denied_proposal_keeps_paid_siblings\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/register/test_register_runtime.py::test_cap_denied_proposal_keeps_paid_siblings\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (48 expected-failure, 1 requires-live-conformance, 243 needs-port, 55 needs-reproduction, 22 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 5.47s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "execute_step(proposal google) -> {'status': 'policy_skipped', 'code': 'deployment_daily_budget_exhausted'}",
+        "--require",
+        "execute_step(proposal anthropic) -> {'status': 'persisted'",
+        "--require",
+        "execute_step(proposal openai) -> {'status': 'persisted'",
+        "--require",
+        "provider calls actually made: {'openai': 1, 'anthropic': 1, 'google': 0}",
+        "--require",
+        "run: running None",
+        "--require",
+        "paid but discarded proposal attempts: 0 USD 0",
+        "--require",
+        "report: none yet (meeting continues)",
+        "--require",
+        "('proposal', 'openai', 'succeeded', None, 1)",
+        "--require",
+        "('proposal', 'anthropic', 'succeeded', None, 1)",
+        "--require",
+        "('proposal', 'google', 'skipped', 'deployment_daily_budget_exhausted', 0)",
+        "--require",
+        "('synthesis', 'openai', 'pending', None, 0)",
+        "--forbid",
+        "late_result_fenced",
+        "--forbid",
+        "policy_blocked",
+        "--forbid",
+        "content_kept=False",
+        "<kit>/probes/audit/side/units/worker-dispatch/probes/p03_proposal_cap_denial_discards_siblings.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T20:17:56+00:00",
+      "seconds": 0.999,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "7385a1ac517a3d4891e04a1b84cbd24d837be47cd1bb12e560933d3fb191fdfc",
+        "<kit>/probes/audit/side/units/worker-dispatch/probes/p03_proposal_cap_denial_discards_siblings.py": "4b88375379d49a7c040c4006c762e402e9946e04e7ee1a4a549e24e3bca4a31c"
+      },
+      "output_sha256": "cfd94e429e4b6d10a82a094cb38305f24bb1023e870a8219738bf0b4b5632192",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nintake: {'status': 'persisted', 'attempt_id': 'attempt_25c245adf36940749f9322b39c41d3ec'}\nrun after intake: ('running', 'proposals') proposal steps: ['anthropic', 'google', 'openai']\nexecute_step(proposal google) -> {'status': 'policy_skipped', 'code': 'deployment_daily_budget_exhausted'}\nexecute_step(proposal anthropic) -> {'status': 'persisted', 'attempt_id': 'attempt_409d2ad982e04da9b79d4eac4a85ed27'}\nexecute_step(proposal openai) -> {'status': 'persisted', 'attempt_id': 'attempt_98a54a50781b4531af07817a30450ab0'}\nprovider calls actually made: {'openai': 1, 'anthropic': 1, 'google': 0}\nrun: running None | report versions: 0\n  attempt intake   openai    status=succeeded settled_usd=0.05 content_kept=True response={'output': {'summary': 'Simulated intake for ‘Choose a works\n  attempt proposal openai    status=succeeded settled_usd=0.20 content_kept=True response={'output': {'summary': 'Simulated proposal for ‘Choose a wor\n  attempt proposal anthropic status=succeeded settled_usd=0.20 content_kept=True response={'output': {'summary': 'Simulated proposal for ‘Choose a wor\npaid but discarded proposal attempts: 0 USD 0\nreport: none yet (meeting continues)\nsteps: [('intake', 'openai', 'succeeded', None, 1), ('proposal', 'openai', 'succeeded', None, 1), ('proposal', 'anthropic', 'succeeded', None, 1), ('proposal', 'google', 'skipped', 'deployment_daily_budget_exhausted', 0), ('synthesis', 'openai', 'pending', None, 0)]"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[A] third proposal (google) claim -> {'status': 'policy_skipped', 'code': 'deployment_daily_budget_exhausted'}",
+        "--require",
+        "[A] run right after third claim: running None",
+        "--require",
+        "[A] in-flight sibling receipts -> {'openai': 'persisted', 'anthropic': 'persisted'}",
+        "--require",
+        "[A] final run: completed_with_limitations protocol_complete",
+        "--require",
+        "[A] paid-and-discarded USD: 0",
+        "--require",
+        "[A] report: execution_status=completed_with_limitations stop_reason=protocol_complete recommendation=present synthesis_valid=True audit_succeeded=True",
+        "--require",
+        "[D] consecutive meetings at the same edge: [('completed_with_limitations', 'protocol_complete', 'policy_skipped', ('persisted', 'persisted'), '0'), ('completed_with_limitations', 'protocol_complete', 'policy_skipped', ('persisted', 'persisted'), '0'), ('completed_with_limitations', 'protocol_complete', 'policy_skipped', ('persisted', 'persisted'), '0')]",
+        "--require",
+        "2 failed, 2 deselected",
+        "--forbid",
+        "claim -> {'status': 'policy_blocked'",
+        "--forbid",
+        "receipts -> {'openai': 'late_result_fenced'",
+        "--forbid",
+        "final run: failed",
+        "--forbid",
+        "paid-and-discarded USD: 0.0004",
+        "--pytest",
+        "<kit>/probes/audit/verify/worker-dispatch-3/test_cap_edge_probe.py",
+        "-k",
+        "test_A_ or test_D_"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T20:17:57+00:00",
+      "seconds": 4.199,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "7385a1ac517a3d4891e04a1b84cbd24d837be47cd1bb12e560933d3fb191fdfc",
+        "<kit>/probes/audit/verify/worker-dispatch-3/test_cap_edge_probe.py": "8ffdd4ed8e59d0c45c606a98947f93fe79f08d20d9f7da08ca131571e62f77d4"
+      },
+      "output_sha256": "ab643b3f4c7a8f033d506f2a57260836bfabe59504f5038eb877dcac3f56c40d",
+      "output_tail": ".venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (48 expected-failure, 1 requires-live-conformance, 243 needs-port, 55 needs-reproduction, 22 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n=========================== short test summary info ============================\nFAILED ::test_A_aggregate_daily_cap_edge - AssertionError: assert {'status': 'p...et_exhausted'} == {'status': 'p...et_exhausted'}\n  \n  Omitting 1 identical items, use -vv to show\n  Differing items:\n  {'status': 'policy_skipped'} != {'status': 'policy_blocked'}\n  \n  Full diff: (-: missing in left side, +: extra in left side)\n    {\n  -     'status': 'policy_blocked',\n  ?                       ^^^^\n  +     'status': 'policy_skipped',\n  ?                       ^ +++\n        'code': 'deployment_daily_budget_exhausted',\n    }\nFAILED ::test_D_retrying_at_the_same_edge_fails_again_and_is_charged_again - assert False\n +  where False = all(<generator object test_D_retrying_at_the_same_edge_fails_again_and_is_charged_again.<locals>.<genexpr> at 0x10d5ba5a0>)\n2 failed, 2 deselected, 2 warnings in 3.73s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--pytest",
+        "<kit>/probes/audit/verify/worker-dispatch-3/test_cap_edge_probe.py",
+        "-k",
+        "test_B_ or test_C_"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T20:18:01+00:00",
+      "seconds": 3.248,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "7385a1ac517a3d4891e04a1b84cbd24d837be47cd1bb12e560933d3fb191fdfc",
+        "<kit>/probes/audit/verify/worker-dispatch-3/test_cap_edge_probe.py": "8ffdd4ed8e59d0c45c606a98947f93fe79f08d20d9f7da08ca131571e62f77d4"
+      },
+      "output_sha256": "7d24801ad0f6ec3a6de9eb5bf250bba21aa851d69eedff50170e273db2a5860f",
+      "output_tail": "ation_ids': [], 'request_count': 5, 'currency': 'USD'}\n[C] report comparison rows: 3 | readiness: conditional | proposals in report: [] | keys: ['algorithm_policy_version', 'assessment', 'calculations', 'change_summary', 'claim_ids', 'comparison', 'contribution_ids', 'coverage', 'decision_insights', 'dissent', 'dissent_overflow_count', 'essential_dependencies', 'event_cutoff', 'evidence_assessments', 'evidence_ids', 'evidence_valid_through', 'execution_status', 'fictional', 'hard_requirement_ids', 'id', 'issues', 'largest_uncertainty', 'main_reasons', 'next_action', 'next_evidence', 'next_evidence_count', 'parent_report_id', 'readiness', 'readiness_dimensions', 'readiness_reasons', 'readiness_unavailable_reason', 'recommendation', 'research_summary', 'run_id', 'schema_version', 'simulated', 'stop_reason', 'tradeoff', 'tradeoff_basis_refs', 'usage']\n.\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (48 expected-failure, 1 requires-live-conformance, 243 needs-port, 55 needs-reproduction, 22 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n2 passed, 2 deselected, 2 warnings in 2.79s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_proposal_cap_edge.py",
+        "backend/tests/test_runtime_regressions.py",
+        "backend/tests/test_run_liveness.py",
+        "backend/tests/test_minimum_viable_deadline.py",
+        "backend/tests/test_task_deadline.py",
+        "backend/tests/test_proposal_cutoff.py",
+        "backend/tests/test_budget_mutation_regressions.py",
+        "backend/tests/test_frozen_configuration_gate_regressions.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T20:18:04+00:00",
+      "seconds": 52.012,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "76cc0549e24e0550e27ec32ef839cae8433bb6af9729b2480279807edb38b95d",
+      "output_tail": "........................................................................ [ 19%]\n........................................................................ [ 38%]\n........................................................................ [ 58%]\n........................................................................ [ 77%]\n........................................................................ [ 97%]\n..........                                                               [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (48 expected-failure, 1 requires-live-conformance, 243 needs-port, 55 needs-reproduction, 22 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n370 passed, 2 warnings in 51.05s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T20:18:56+00:00",
+      "seconds": 67.96,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "a095cc979fb04b8883543fd578ad27bcaaddc4aa8fb1482f76f0c59c27e068a4",
+      "output_tail": "stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\n== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_10b_protocol_release_while_a_meeting_awaits_input: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 6, 'execute': 12}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 9 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 9 chaos scenario(s) in 67.6s on 8 worker processes."
+    }
+  ]
+}

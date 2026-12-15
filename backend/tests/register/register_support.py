@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 from typing import Callable
 
@@ -673,6 +674,141 @@ def api_client(factory, tmp_path, owner: str = OWNER):
     app = create_app(str(factory.kw["bind"].url), settings=settings)
     app.dependency_overrides[require_owner] = lambda: owner
     return TestClient(app, raise_server_exceptions=False)
+
+
+# --- a live deployment on a real operator file, with the real adapters over a mock transport ----------------------
+
+#: The owner that the app's development sign-in gives every request.
+LOCAL_OWNER = "owner_local"
+#: The daily and monthly caps of the deployment and of each owner, as the operator file and the policies name them.
+CAP_KEYS = ("deployment_daily_usd", "deployment_monthly_usd", "owner_daily_usd", "owner_monthly_usd")
+
+
+def operator_settings(directory: Path, monkeypatch, *, caps: dict | None = None, limits: dict | None = None):
+    """A deployment's real operator file and settings, offline.
+
+    The file is the suite's synthetic one (test_provider_configuration.py) with a 128,000-token context window for each
+    model, the given caps (``caps`` maps a CAP_KEYS name to USD; one left out is 100) and any other ``limits`` (such as
+    ``per_run_usd``). Paid access is enabled, and the worker's own check of a run's frozen configuration
+    (orchestration/configuration.py verify_frozen_configuration), which reads the deployment's settings, reads these.
+    That check is not stubbed: a live preflight (api/preflight.py run_configuration) freezes the file into a run, and
+    every claim and authorization verifies it again. Returns the settings and the file's contents.
+    """
+    from round_robin.schemas.provider_configuration import ProviderConfiguration
+    from test_provider_configuration import synthetic_configuration
+
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    caps = {key: "100" for key in CAP_KEYS} | (caps or {})
+    raw = synthetic_configuration()
+    for capability in raw["capabilities"].values():
+        capability["context_window_tokens"] = 128000
+    raw["aggregate_funding"].update(caps)
+    raw["limits"].update(owner_daily_usd=caps["owner_daily_usd"], owner_monthly_usd=caps["owner_monthly_usd"], **(limits or {}))
+    configuration = ProviderConfiguration.model_validate(raw)
+    path = directory / "providers.json"
+    path.write_text(configuration.model_dump_json())
+    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, execution_mode="live",
+                       artifact_directory=directory / "artifacts", durability_control_directory=directory / "control")
+    monkeypatch.setattr("round_robin.orchestration.configuration.settings", settings)
+    return settings, configuration.model_dump(mode="json")
+
+
+def set_caps(factory, owner: str, caps: dict | None = None) -> None:
+    """Unlock the deployment's and ``owner``'s spending with these daily and monthly caps (``caps`` maps a CAP_KEYS name to
+    USD; one left out is 100). A cap in force is the lower of the policy's and the one the run froze."""
+    caps = {key: "100" for key in CAP_KEYS} | (caps or {})
+    with factory.begin() as session:
+        for policy, scope in zip(lock_policies(session, owner), ("deployment", "owner")):
+            policy.spending_locked = False
+            policy.limit_usd = caps[f"{scope}_daily_usd"]
+            policy.metadata_json = {**policy.metadata_json, "daily_usd": caps[f"{scope}_daily_usd"], "monthly_usd": caps[f"{scope}_monthly_usd"]}
+
+
+def live_deployment(directory: Path, monkeypatch, *, caps: dict | None = None):
+    """A deployment that runs live meetings through the real API on a real operator file (operator_settings), with the
+    deployment's and the development owner's spending unlocked under the same caps. Returns the app and the file's
+    contents."""
+    from round_robin.app import create_app
+
+    settings, configuration = operator_settings(directory, monkeypatch, caps=caps)
+    application = create_app(f"sqlite:///{Path(directory) / 'live.sqlite'}", settings=settings, initialize=True)
+    set_caps(application.state.session_factory, LOCAL_OWNER, caps)
+    return application, configuration
+
+
+def start_live_meeting(client, brief: DraftBrief | None = None) -> str:
+    """Create a meeting, quote it live and Start it through the real API, as its owner does; return the run's ID."""
+    from uuid import uuid4
+
+    brief = brief or meeting_brief()
+
+    def command(**values):
+        return {"command_id": str(uuid4()), **values}
+
+    created = client.post("/api/meetings", json=command(brief=brief.model_dump(mode="json")))
+    assert created.status_code == 201, created.text
+    meeting_id = created.json()["id"]
+    quote = client.post(f"/api/meetings/{meeting_id}/preflight", json=command(expected_draft_revision=1, mode="live"))
+    assert quote.status_code == 200 and not quote.json()["blockers"], quote.text
+    started = client.post(f"/api/meetings/{meeting_id}/runs", json=command(expected_draft_revision=1, preflight_id=quote.json()["id"]))
+    assert started.status_code == 202, started.text
+    return started.json()["id"]
+
+
+def http_advisers(configuration: dict) -> dict:
+    """The real adapters (providers/http.py HTTPProvider: the request builder, the conservative bound, the response
+    extraction, validate_output and the cost) over httpx.MockTransport, so nothing leaves the process. Each vendor answers
+    in its own response shape with a minimal valid answer that cites the first reference it was given, and reports 100
+    input and 50 output tokens."""
+    import httpx
+
+    from round_robin.providers.http import HTTPProvider
+
+    adapter_configuration = {**configuration, "mode": "live"}
+
+    def vendor(provider):
+        def answer(request):
+            body = json.loads(request.content)
+            text = (body["input"][0]["content"] if provider == "openai" else body["messages"][0]["content"] if provider == "anthropic"
+                    else body["contents"][0]["parts"][0]["text"])
+            packet = json.loads(text)
+            output = ProviderOutput(summary=f"Synthetic {packet['stage']} answer from {provider}, naming the decision and its uncertainty.",
+                                    recommendation_option_id=packet["brief"]["options"][0]["id"], reference_ids=packet["allowed_reference_ids"][:1],
+                                    questions=[], assumptions=["Synthetic test only."], constraints=[],
+                                    audit_passed=True if packet["stage"] == "audit" else None, critical_defects=[], dissent=[])
+            result = output.model_dump_json()
+            if provider == "openai":
+                raw = {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": result}]}],
+                       "usage": {"input_tokens": 100, "output_tokens": 50}}
+            elif provider == "anthropic":
+                raw = {"stop_reason": "end_turn", "content": [{"type": "text", "text": result}], "usage": {"input_tokens": 100, "output_tokens": 50}}
+            else:
+                raw = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": result}]}}],
+                       "usageMetadata": {"promptTokenCount": 100, "totalTokenCount": 150}}
+            return httpx.Response(200, headers={"x-request-id": f"synthetic-{provider}-request"}, json=raw)
+        return HTTPProvider(provider, adapter_configuration, transport=httpx.MockTransport(answer), api_key="synthetic-transport-only-key")
+
+    return {provider: vendor(provider) for provider in PROVIDERS}
+
+
+class HeldProposal:
+    """An adviser whose proposal call, once sent, stays in flight until ``release`` is set, as a slow vendor holds one of
+    the worker's prefork processes; ``sent`` is set when the call is sent. Everything else is the wrapped adviser's."""
+
+    def __init__(self, adviser, release):
+        self.adviser, self.release = adviser, release
+        self.sent = threading.Event()
+
+    def __getattr__(self, name):
+        return getattr(self.adviser, name)
+
+    def generate(self, request):
+        if request.stage == "proposal":
+            self.sent.set()
+            if not self.release.wait(60):
+                raise RuntimeError("the held proposal was never released")
+        return self.adviser.generate(request)
 
 
 # --- closure receipts (SESSION-TOOL01; REGISTER.md, Closure receipts) --------------------------------------

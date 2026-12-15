@@ -21,10 +21,11 @@ import pytest
 from sqlalchemy import func, select, text, update
 
 from audit_register import assert_corrected, finding
-from register_support import (OWNER, PROVIDERS, DeadlineAdviser, InlineWorker, ScriptedAdviser, allow_live_configuration,  # noqa: F401
-                              api_client, bind_dispatcher_main, dispatcher_pass, drain, drive_until, elapse_retry_wait, factory,
-                              freeze_active_time, fund, lapse, live_configuration, make_factory, meeting_brief, ref_for, run_live,
-                              run_simulated, seed, verdict)
+from register_support import (LOCAL_OWNER, OWNER, PROVIDERS, DeadlineAdviser, HeldProposal, InlineWorker, ScriptedAdviser,  # noqa: F401
+                              allow_live_configuration, api_client, bind_dispatcher_main, dispatcher_pass, drain, drive_until,
+                              elapse_retry_wait, factory, freeze_active_time, fund, http_advisers, lapse, live_configuration,
+                              live_deployment, make_factory, meeting_brief, ref_for, run_live, run_simulated, seed,
+                              start_live_meeting, verdict)
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
 from round_robin.database.models import Attempt, BudgetOperation, Command, Event, EvidenceRecord, Outbox, ReportVersion, Run, Step, utcnow
@@ -729,6 +730,151 @@ def test_no_paid_call_is_sent_with_a_deadline_it_cannot_meet(monkeypatch, tmp_pa
     code = quote.json().get("error", {}).get("code") if quote.status_code != 200 else None
     assert_corrected(reason is not None and "Active time must hold" in reason and quote.status_code == 422 and code == "provider_configuration_invalid",
                      f"An operator file with 250 s of active time is accepted (configuration error {reason!r}; preflight {quote.status_code} {code})")
+
+
+#: What the third of three proposals meets at its claim in the finding (worker-dispatch-3): one of the four daily and
+#: monthly caps, of the deployment or of the owner, left at an edge that holds the first two proposals' reservations but
+#: not the third's, or a transient failure to read the operator file (EMFILE) at that claim.
+CAP_EDGE_DENIALS = ("deployment_daily_budget_exhausted", "deployment_monthly_budget_exhausted", "owner_daily_budget_exhausted",
+                    "owner_monthly_budget_exhausted", "frozen_configuration_unavailable")
+
+
+def _to_proposals(application, client, advisers) -> tuple[str, dict]:
+    """Start a live meeting through the API and run it to its proposals: admitted, its intake answered, three pending."""
+    factory = application.state.session_factory
+    run_id = start_live_meeting(client)
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, run_id))
+    with factory() as session:
+        intake = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "intake"))
+    assert execute_step(intake, session_factory=factory, adapter_registry=advisers)["status"] == "persisted"
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, run_id))
+    with factory() as session:
+        proposals = {step.provider: step.id for step in session.scalars(select(Step).where(Step.run_id == run_id, Step.stage == "proposal", Step.status == "pending"))}
+    assert sorted(proposals) == sorted(PROVIDERS), proposals
+    return run_id, proposals
+
+
+def _cap_edge_pilot(directory, monkeypatch) -> tuple[Decimal, dict]:
+    """The verifier's pilot (its probe's _measure): a meeting of the same deployment, in a database of its own, at its
+    proposals. Returns what that meeting itself counts against a cap there (its finish hold and its settled intake) and
+    each proposal's conservative bound, as the worker computes it."""
+    from fastapi.testclient import TestClient
+    from round_robin.worker.tasks import build_request
+
+    application, configuration = live_deployment(directory, monkeypatch)
+    advisers = http_advisers(configuration)
+    factory = application.state.session_factory
+    with TestClient(application) as client:
+        run_id, proposals = _to_proposals(application, client, advisers)
+    session = factory()
+    try:
+        run = session.get(Run, run_id)
+        bounds = {provider: Decimal(str(advisers[provider].conservative_bound(build_request(session, run, session.get(Step, step_id)))))
+                  for provider, step_id in proposals.items()}
+        own = operations_exposure(list(session.scalars(select(BudgetOperation))), period="daily")
+    finally:
+        session.rollback()
+        session.close()
+        factory.kw["bind"].dispose()
+    return own, bounds
+
+
+@finding("worker-dispatch-3")
+def test_cap_denied_proposal_keeps_paid_siblings(tmp_path, monkeypatch):
+    """The finding's arrangement (the audit's probe p03 and the verifier's scenario A): a live meeting started through the
+    real API on a real operator file, in a deployment whose own usage (or its owner's) earlier today leaves a daily or
+    monthly cap holding the meeting's finish hold and intake, two proposal reservations and half of the third. The openai
+    and anthropic proposals are sent and in flight, as two prefork workers hold them, when the google proposal claims. The
+    same with a transient failure to read the operator file at that claim instead. Nothing is stubbed but the vendors'
+    transport (http_advisers) and, for that failure, one read of the operator file on the test's thread."""
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import ROUND_DOWN
+
+    from fastapi.testclient import TestClient
+    from round_robin.orchestration import configuration as frozen_configuration
+
+    own, bounds = _cap_edge_pilot(tmp_path / "pilot", monkeypatch)
+    assert own > 0 and sorted(bounds) == sorted(PROVIDERS) and all(bound > 0 for bound in bounds.values()), (own, bounds)
+    cap = Decimal("20")
+    earlier = (cap - own - bounds["openai"] - bounds["anthropic"] - bounds["google"] / 2).quantize(Decimal("0.000001"), rounding=ROUND_DOWN)
+    real_read, unreadable = frozen_configuration.read_operator_configuration, []
+
+    def read(path):
+        # Only the third claim, on this thread, meets the failure: a held proposal's heartbeat reads the file too.
+        if unreadable and threading.current_thread() is threading.main_thread():
+            unreadable.pop()
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_read(path)
+
+    monkeypatch.setattr(frozen_configuration, "read_operator_configuration", read)
+    problems = []
+    for denial in CAP_EDGE_DENIALS:
+        capped = denial.removesuffix("_budget_exhausted") if denial.endswith("_budget_exhausted") else None
+        scope, period = capped.split("_") if capped else (None, None)
+        application, configuration = live_deployment(tmp_path / denial, monkeypatch, caps={f"{capped}_usd": str(cap)} if capped else None)
+        factory = application.state.session_factory
+        if capped:
+            # Another owner's meetings earlier today for a deployment cap, the same owner's for an owner cap.
+            with factory.begin() as session:
+                session.add(BudgetOperation(id="earlier_today", owner_id=LOCAL_OWNER if scope == "owner" else "owner_elsewhere", run_id=None,
+                                            kind="model", status="settled", reserved_usd=str(earlier), settled_usd=str(earlier),
+                                            authorized_at=utcnow(), metadata_json={}))
+        advisers = http_advisers(configuration)
+        release = threading.Event()
+        held = {provider: HeldProposal(advisers[provider], release) for provider in ("openai", "anthropic")}
+        with TestClient(application) as client:
+            run_id, proposals = _to_proposals(application, client, advisers)
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                futures = {provider: executor.submit(execute_step, proposals[provider], session_factory=factory, adapter_registry={**advisers, **held})
+                           for provider in held}
+                try:
+                    assert all(adviser.sent.wait(30) for adviser in held.values()), "arrangement: both proposals must be sent"
+                    with factory() as session:
+                        in_flight = {provider: session.get(Step, proposals[provider]).status for provider in held}
+                    assert in_flight == {"openai": "authorized", "anthropic": "authorized"}, in_flight
+                    if not capped:
+                        unreadable.append(denial)
+                    third = execute_step(proposals["google"], session_factory=factory, adapter_registry=advisers)
+                    assert not unreadable, "arrangement: the third claim must read the operator file"
+                    with factory() as session:
+                        run = session.get(Run, run_id)
+                        right_after = (run.status, run.stop_reason)
+                        peak = list(session.scalars(select(BudgetOperation)))
+                finally:
+                    release.set()
+                siblings = {provider: future.result(timeout=60)["status"] for provider, future in futures.items()}
+            drain(factory, advisers)
+            report = client.get(f"/api/runs/{run_id}/report").json()
+        with factory() as session:
+            run = session.get(Run, run_id)
+            google = session.get(Step, proposals["google"])
+            google_attempts = session.scalar(select(func.count()).select_from(Attempt).where(Attempt.step_id == google.id))
+            attempts = list(session.scalars(select(Attempt).where(Attempt.run_id == run_id)))
+            discarded = sorted(f"{session.get(Step, attempt.step_id).stage} {attempt.provider}" for attempt in attempts
+                               if isinstance(attempt.response_json, dict) and attempt.response_json.get("content_discarded"))
+            kept = sorted(step.provider for step in session.scalars(select(Step).where(Step.run_id == run_id, Step.stage == "proposal", Step.status == "succeeded")))
+            finals = sorted(step.stage for step in session.scalars(select(Step).where(Step.run_id == run_id, Step.stage.in_(["synthesis", "audit"]), Step.status == "succeeded")))
+            operations = list(session.scalars(select(BudgetOperation)))
+        factory.kw["bind"].dispose()
+        if capped:
+            # Spend stays within the cap at the third claim, the meeting's peak reservation, and after it.
+            for rows in (peak, operations):
+                counted = [row for row in rows if scope == "deployment" or row.owner_id == LOCAL_OWNER]
+                assert operations_exposure(counted, period=period) <= cap, (denial, operations_exposure(counted, period=period))
+        expected = ({"status": "policy_skipped", "code": denial}, ("running", None), {"openai": "persisted", "anthropic": "persisted"},
+                    ("skipped", denial, 0, 0), ["anthropic", "openai"], ["audit", "synthesis"], [],
+                    ("completed_with_limitations", "protocol_complete"), ("completed_with_limitations", True, "reported"))
+        observed = (third, right_after, siblings, (google.status, google.error_code, google.calls, google_attempts), kept, finals, discarded,
+                    (run.status, run.stop_reason), (report.get("execution_status"), report.get("recommendation") is not None, (report.get("usage") or {}).get("status")))
+        if observed != expected:
+            problems.append(f"{denial}: the third proposal's claim returned {third} and left the run {right_after}; the in-flight proposals' "
+                            f"receipts were {siblings}; proposal google is {google.status} ({google.error_code}) with {google.calls} call(s); "
+                            f"proposals kept {kept}, final roles {finals}, paid content discarded for {discarded}; the meeting ended "
+                            f"{run.status} ({run.stop_reason}) and its report reads {observed[-1]}")
+    assert_corrected(not problems, "A proposal refused by a daily or monthly cap, or by a transient read of the operator file, ended its meeting "
+                                   f"and discarded the proposals already sent and paid for: {'; '.join(problems)}")
 
 
 def _back_one_day(factory) -> None:
