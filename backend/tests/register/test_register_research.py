@@ -33,13 +33,26 @@ def test_html_extraction_keeps_table_cells_apart():
 
 @finding("tests-slice-5-3")
 def test_a_successful_public_search_settles_at_its_fixed_price(research_run):
+    """A completed search settles at its frozen per-request price, as reported with its pricing version, so it counts in
+    its own day and month only, never as unknown exposure in every later window (budget-admission-1's fix #15)."""
+    from datetime import timedelta
+    from decimal import Decimal
     from round_robin.database.models import Run
+    from round_robin.orchestration.budget import operations_exposure
     from round_robin.research.service import execute_research, schedule_research
 
     with research_run.begin() as session:
         assert schedule_research(session, session.get(Run, "run_local"))
     assert execute_research("run_local", session_factory=research_run, search=SearchFixture(), transport=PageFixture(), resolver=lambda host: ["93.184.216.34"])
     with research_run() as session:
-        statuses = [row.status for row in session.scalars(select(BudgetOperation).where(BudgetOperation.kind == "public_search"))]
+        searches = list(session.scalars(select(BudgetOperation).where(BudgetOperation.kind == "public_search")))
+    statuses = [row.status for row in searches]
     assert statuses
     assert_corrected("unknown" not in statuses, f"Every successful public search is booked as permanent unknown exposure: {statuses}")
+    priced = [(row.status, row.settled_usd, row.metadata_json.get("pricing_version")) for row in searches]
+    assert_corrected(set(priced) == {("settled", "0.01", "synthetic_price_v1")}, f"A completed search is not settled at its frozen price and pricing version: {priced}")
+    day = max(row.authorized_at for row in searches)
+    own = operations_exposure(searches, now=day, period="daily")
+    later = [operations_exposure(searches, now=day + timedelta(days=1), period="daily"), operations_exposure(searches, now=day + timedelta(days=40), period="monthly")]
+    assert_corrected(own == Decimal("0.03") and later == [0, 0],
+                     f"Settled searches must count in their own day (USD {own}) and drop out of the next day's and month's exposure: {later}")

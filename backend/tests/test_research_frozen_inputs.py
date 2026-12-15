@@ -54,9 +54,11 @@ def test_corruption_during_search_prevents_subsequent_queries(research_run):
         run = session.get(Run, "run_local")
         operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.kind == "public_search")))
         assert run.status == "failed" and run.stop_reason == "invalid_frozen_inputs"
-        assert len(operations) == 1 and operations[0].status == "unknown"
+        # The search that completed settles at its frozen price before the fence, so the report's usage is reported
+        # (budget-admission-1, tests-slice-5-3).
+        assert len(operations) == 1 and operations[0].status == "settled" and operations[0].settled_usd == "0.01"
         report = read_runtime_report(session, session.scalar(select(ReportVersion).where(ReportVersion.run_id == run.id)))
-        assert report["usage"]["unknown_operation_ids"] == [operations[0].id]
+        assert report["usage"]["unknown_operation_ids"] == [] and report["usage"]["status"] == "reported"
         assert report["usage"]["conservative_exposure_usd"] == "0.01"
 
 
@@ -102,4 +104,5 @@ def test_corruption_during_name_resolution_stops_page_fetch_and_keeps_search_exp
         run = session.get(Run, "run_local")
         operation = session.scalar(select(BudgetOperation).where(BudgetOperation.kind == "public_search"))
         assert run.status == "failed" and run.stop_reason == "invalid_frozen_inputs"
-        assert operation.status == "unknown"
+        # The completed search keeps its exposure, settled at its frozen price (budget-admission-1, tests-slice-5-3).
+        assert operation.status == "settled" and operation.settled_usd == "0.01"

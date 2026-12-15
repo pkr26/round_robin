@@ -220,6 +220,20 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
             finalize_run(session, current, reason=str(failure))
             return False
         return True
+
+    def settle_search(session, operation_id, billing):
+        """Settle one sent search by what it cost (research/search.py): its frozen per-request price when Brave answered,
+        nothing when it was never sent or Brave answered with an error, and unknown exposure at that price otherwise
+        (budget-admission-1, tests-slice-5-3). The caller holds the run's lock. A late settlement after a fence is allowed;
+        it publishes nothing."""
+        if billing == "billed":
+            operation = reconcile_operation(session, operation_id, policy["per_request_usd"], "reported")
+            operation.metadata_json = {**operation.metadata_json, "pricing_version": policy["pricing_version"], "per_request_usd": str(policy["per_request_usd"])}
+        elif billing in {"not_billed", "not_sent"}:
+            reconcile_operation(session, operation_id, None, "not_billed" if billing == "not_billed" else "proven_not_sent")
+        else:
+            reconcile_operation(session, operation_id, None, "unknown")
+
     adapter = search or BraveSearch()
     allowance = FetchAllowance(max_pages=min(8, packet_capacity))
     sources, failures, queries, objectives = [], [], 0, []
@@ -256,12 +270,19 @@ def execute_research(run_id: str, *, session_factory=SessionLocal, search=None, 
                     return False
             queries += 1
             objective["queried"] = True
-            hits = adapter.search(query["query"], timeout=min(5, max(.05, deadline - time.monotonic())))
-            # Search does not return a final provider billing receipt. Retain the
-            # conservative authorization until genuine settlement is available.
+            try:
+                hits = adapter.search(query["query"], timeout=min(5, max(.05, deadline - time.monotonic())))
+            except (FetchRejected, FetchUnavailable) as failure:
+                with session_factory() as session, session.begin():
+                    lock_work_run(session, run_id)
+                    settle_search(session, operation_id, getattr(failure, "billing", "unknown"))
+                raise
+            # A completed search costs its frozen per-request price: it settles as reported, with its pricing version, and
+            # counts only in its own day and month (budget-admission-1, tests-slice-5-3). Only a send whose outcome a crash
+            # or a failure leaves ambiguous stays unknown.
             with session_factory() as session, session.begin():
                 run = lock_work_run(session, run_id)
-                reconcile_operation(session, operation_id, None, "unknown")
+                settle_search(session, operation_id, "billed")
                 if not eligible(session, run):
                     return False
             for hit in hits:

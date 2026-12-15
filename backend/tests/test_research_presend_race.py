@@ -52,8 +52,8 @@ def test_input_change_at_presend_commit_never_falsely_refunds_a_search(research_
         assert run.status == "failed" and report["comparison"] == []
         assert "synthetic-invalid-secret" not in str(report)
         if search.queries:
-            assert operation.status == "unknown"
-            assert operation.id in report["usage"]["unknown_operation_ids"]
+            # A search that was sent and answered costs its frozen price, never a false refund (budget-admission-1).
+            assert operation.status == "settled" and operation.settled_usd == "0.01"
             assert report["usage"]["conservative_exposure_usd"] == "0.01"
         elif operation is not None:
             assert operation.status == "settled" and operation.settled_usd == "0"

@@ -16,7 +16,7 @@ from round_robin.database.models import Attempt, BudgetOperation, Outbox, Run, S
 from round_robin.database.services import enqueue, lock_policies
 from round_robin.dispatcher.service import dispatch_once, reconcile_once
 from round_robin.orchestration.admission import lock_work_run
-from round_robin.orchestration.budget import operations_exposure
+from round_robin.orchestration.budget import open_liability, operations_exposure
 from round_robin.orchestration.controller import advance_run
 from round_robin.orchestration.policies import retryable_steps
 from round_robin.orchestration.reporting import comparison_data
@@ -245,7 +245,11 @@ def test_expired_terminal_retry_releases_only_unused_hold(factory, monkeypatch):
         assert session.get(BudgetOperation, f"finish_{run_id}").status == "released"
         unknown = session.get(BudgetOperation, "attempt_still_unknown")
         assert unknown.status == "unknown" and unknown.reserved_usd == "0.02"
-        assert operations_exposure(list(session.scalars(select(BudgetOperation))), period="daily", now=now + timedelta(days=2)) == Decimal("0.02")
+        operations = list(session.scalars(select(BudgetOperation)))
+        # The unknown attempt stays unresolved, in the open liability, but counts only in its own day (budget-admission-1).
+        assert open_liability(operations) == Decimal("0.02")
+        assert operations_exposure(operations, period="daily", now=unknown.authorized_at) == Decimal("0.02")
+        assert operations_exposure(operations, period="daily", now=unknown.authorized_at + timedelta(days=2)) == Decimal("0")
 
 
 def test_terminal_cancel_abandons_retry_without_releasing_unknown_exposure(client, application):

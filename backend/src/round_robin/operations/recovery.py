@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
@@ -420,3 +420,96 @@ def reconcile(session_factory, operation_id: str, *, conservative_usd: str | Non
         else:
             raise OperationError("Supply a conservative booking or final provider receipt")
         return {"operation_id": operation.id, "status": operation.status, "uncertainty_released": operation.status == "settled"}
+
+
+#: How long after a period ends its unresolved calls may be booked against the vendor's statement: longer than any call or
+#: lease of this deployment can last (a 240-second stage timeout, a 450-second task limit, a 720-second image lease), so
+#: nothing authorized in the period can still be in flight.
+STATEMENT_SETTLE_SECONDS = 3600
+#: The vendor a search operation belongs to: research/search.py's only adapter.
+SEARCH_PROVIDER = "brave_search"
+
+
+def _statement_period(period: str) -> tuple[datetime, datetime]:
+    """The UTC interval of ``period``: a calendar month ``YYYY-MM`` or a day ``YYYY-MM-DD``."""
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}", period):
+            start = datetime.strptime(period, "%Y-%m").replace(tzinfo=timezone.utc)
+            end = start.replace(year=start.year + (start.month == 12), month=start.month % 12 + 1)
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", period):
+            start = datetime.strptime(period, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            end = start + timedelta(days=1)
+        else:
+            raise ValueError
+    except ValueError:
+        raise OperationError("A period is a UTC month (YYYY-MM) or day (YYYY-MM-DD)") from None
+    return start, end
+
+
+def book_statement(session_factory, *, provider: str, period: str, statement: Path, now=None) -> dict:
+    """Release one vendor's unresolved calls of a closed period against its final statement for that period.
+
+    Vendors bill a period's usage in aggregate, so this is how the unresolved calls that no per-request receipt can settle,
+    such as a timeout before any response header or a lost worker, leave the open liability (budget-admission-1;
+    docs/adr/0011). The statement file is the operator's record of the vendor's final charge for the period:
+    ``{"provider", "period", "final": true, "statement_id", "total_usd", "usage_evidence"}``. Each of the vendor's reserved
+    or unknown operations authorized in the period then settles at its full conservative exposure, the amount its day and
+    month already count, bound to the statement's digest, so no period's total falls and the open liability falls by
+    exactly that amount. A statement larger than everything this deployment recorded and reserved for the vendor in the
+    period is refused: settling at those bounds would undercount, so the operator must first explain the difference (an
+    overrun, or usage outside this deployment).
+    """
+    from round_robin.orchestration.budget import BudgetDenied, _exposure, aware, ledger_amount
+    start, end = _statement_period(period)
+    if aware(now or utcnow()) < end + timedelta(seconds=STATEMENT_SETTLE_SECONDS):
+        raise OperationError("Book a statement only after its period has ended and every call in it has finished")
+    raw = statement.read_bytes()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise OperationError("A final vendor statement for this provider and period is required") from None
+    if (not isinstance(data, dict) or data.get("final") is not True or data.get("provider") != provider or data.get("period") != period
+            or not isinstance(data.get("statement_id"), str) or not data["statement_id"].strip() or data.get("usage_evidence") is None):
+        raise OperationError("A final vendor statement for this provider and period is required")
+    try:
+        total = ledger_amount(data.get("total_usd"))
+    except BudgetDenied:
+        raise OperationError("The statement's total_usd must be a bounded, non-negative amount") from None
+    digest = hashlib.sha256(raw).hexdigest()
+    with session_factory.begin() as session:
+        # Every ledger writer takes the deployment policy lock first, so holding it serializes this booking against them.
+        lock_policies(session, "owner_operator")
+        operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.status.in_(["reserved", "unknown", "settled"]))
+                                          .with_for_update().execution_options(populate_existing=True)))
+        within = []
+        for operation in operations:
+            try:
+                authorized = aware(operation.authorized_at)
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if start <= authorized < end:
+                within.append(operation)
+        attempts = dict(session.execute(select(Attempt.id, Attempt.provider).where(Attempt.id.in_([operation.id for operation in within]))).all()) if within else {}
+
+        def provider_of(operation):
+            if operation.id in attempts:
+                return attempts[operation.id]
+            recorded = operation.metadata_json.get("provider") if isinstance(operation.metadata_json, dict) else None
+            return recorded if isinstance(recorded, str) else SEARCH_PROVIDER if operation.kind == "public_search" else None
+
+        vendor = [operation for operation in within if provider_of(operation) == provider]
+        unresolved = [operation for operation in vendor if operation.status in {"reserved", "unknown"}]
+        try:
+            settled = sum((ledger_amount(operation.settled_usd) for operation in vendor if operation.status == "settled"), Decimal("0"))
+            amounts = {operation.id: _exposure(operation) for operation in unresolved}
+        except BudgetDenied:
+            raise OperationError("A saved amount of this provider and period is out of contract; inspect it with usage-inspect") from None
+        booked = sum(amounts.values(), Decimal("0"))
+        if total > settled + booked:
+            raise OperationError("The statement exceeds every amount this deployment recorded or reserved for the provider and period; explain the difference first")
+        for operation in unresolved:
+            operation.status, operation.settled_usd = "settled", format(amounts[operation.id], "f")
+            operation.metadata_json = {**operation.metadata_json, "settled_by": "period_statement", "period_statement_id": data["statement_id"],
+                                       "period_statement_sha256": digest}
+        return {"provider": provider, "period": period, "statement_sha256": digest, "booked": len(unresolved),
+                "booked_usd": format(booked, "f"), "operation_ids": sorted(operation.id for operation in unresolved)}

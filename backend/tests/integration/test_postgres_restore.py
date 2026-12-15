@@ -16,7 +16,7 @@ from round_robin.database.models import BudgetOperation, Command, Draft, Meeting
 from round_robin.database.safety import require_disposable_postgres
 from round_robin.fixtures import sample_brief
 from round_robin.operations.recovery import alembic_config, backup, restore_verify
-from round_robin.orchestration.budget import operations_exposure
+from round_robin.orchestration.budget import open_liability, operations_exposure
 
 
 def test_actual_postgresql_restore_remains_quarantined_and_reapplies_postbackup_deletion(tmp_path):
@@ -64,7 +64,9 @@ def test_actual_postgresql_restore_remains_quarantined_and_reapplies_postbackup_
             assert session.get(Command, ("owner_local", start["command_id"])).gone is True
             operation = session.get(BudgetOperation, "pg_restore_unknown")
             assert operation.status == "unknown"
-            assert str(operations_exposure([operation], period="daily")) == "0.60"
+            # The restored unknown charge stays unresolved: in the open liability and in its own day (budget-admission-1).
+            assert str(open_liability([operation])) == "0.60"
+            assert str(operations_exposure([operation], now=operation.authorized_at, period="daily")) == "0.60"
             policy = session.scalar(select(PolicyBucket).where(PolicyBucket.key == "deployment"))
             assert policy.spending_locked
             assert policy.metadata_json["restore_quarantine"]

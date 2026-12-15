@@ -571,7 +571,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         or ledger.reserved_usd != saved_bound or ledger.status not in {"reserved", "unknown", "settled"}):
                     return {"status": "persistence_unconfirmed", "attempt_id": attempt_id}
                 cost = result.cost_usd if result else failure.cost_usd
-                certainty = "reported" if cost is not None else "proven_not_sent" if failure and not failure.may_have_sent else "unknown"
+                # An error response the vendor's billing rules do not charge settles at zero as not billed, and a call that
+                # provably never left settles as not sent; any other call without a reported cost stays unknown exposure,
+                # which counts in its own day and month and against the open-liability cap (budget-admission-1).
+                certainty = ("reported" if cost is not None else "not_billed" if failure and getattr(failure, "not_billed", False)
+                             else "proven_not_sent" if failure and not failure.may_have_sent else "unknown")
                 if attempt.completed_at:
                     if attempt.usage_certainty == "unknown" and certainty != "unknown":
                         reconcile_operation(session, attempt_id, cost, certainty)
@@ -580,7 +584,7 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         return {"status": "late_usage_reconciled"}
                     return {"status": "already_persisted"}
                 reconcile_operation(session, attempt_id, cost, certainty)
-                attempt.settled_usd = str(cost) if cost is not None else "0" if certainty == "proven_not_sent" else None
+                attempt.settled_usd = str(cost) if cost is not None else "0" if certainty in {"proven_not_sent", "not_billed"} else None
                 attempt.usage_certainty = certainty
                 attempt.provider_request_id = result.provider_request_id if result else failure.provider_request_id
                 attempt.completed_at = utcnow()

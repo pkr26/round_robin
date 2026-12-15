@@ -83,6 +83,17 @@ STOP_REASONS = {
 OPENAI_CACHE_WRITE_MULTIPLIERS = {"ttl_30m_tokens": Decimal("1.25"), "ttl_12h_tokens": Decimal("2.5")}
 #: The largest response body read, in bytes; more is ``response_limit``. Running out of the total deadline is ``timeout``.
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+#: The HTTP error responses each vendor's published billing rules say are not charged, so the attempt settles at zero as
+#: not billed instead of as unknown exposure (budget-admission-1; docs/adr/0011). Only the vendor's own well-formed error
+#: body counts, read up to MAX_ERROR_BYTES, so an intermediary's error page stays possibly billed. Sources, read 2026-12-15:
+#: Google's Gemini API billing FAQ, "Am I charged for failed, blocked, or canceled requests?"
+#: (aistudio.google.com/docs/billing): an HTTP 4xx or 5xx error bills neither input nor output tokens, although it still
+#: counts against quota. Neither OpenAI's references (developers.openai.com/api/docs/guides/error-codes; the help centre's
+#: 429 article) nor Anthropic's (the claude-api skill; platform.claude.com/docs/en/api/errors, /api/rate-limits and
+#: /about-claude/pricing) say whether an error response is billed, so theirs stay possibly billed: unknown exposure that
+#: counts in its own day and month and against the open-liability cap until a receipt or the period's statement settles it.
+NOT_BILLED_ERRORS = {"google": "every HTTP 4xx or 5xx response with a Google error body", "openai": None, "anthropic": None}
+MAX_ERROR_BYTES = 64 * 1024
 
 
 def _count(value: object) -> int | None:
@@ -347,7 +358,11 @@ class HTTPProvider:
                 logging.getLogger(__name__).warning("Provider response completed; connection cleanup was unavailable.")
                 return ProviderResult(output, reported_cost, usage, False, self.provider, actual_model, request_identity, public_text)
             code = "connection_failure" if isinstance(exc, httpx.ConnectError) else "timeout" if isinstance(exc, httpx.TimeoutException) else "transport_failure"
-            raise ProviderFailure(code, retryable=True, cost_usd=reported_cost, provider_request_id=request_identity, raw_text=public_text) from exc
+            # A connection that was never made (DNS, TCP or TLS failed or ran out of time, providers/transport.py) carried
+            # no byte of the request, so the call provably cost nothing (budget-admission-1). Any other failure may come
+            # after the request was sent.
+            unsent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) and request_identity is None and public_text is None
+            raise ProviderFailure(code, retryable=True, may_have_sent=not unsent, cost_usd=reported_cost, provider_request_id=request_identity, raw_text=public_text) from exc
         except BaseException as exc:
             # An interrupt after the request was sent, such as the worker's soft time limit (docs-eng-failure-ops-7), keeps
             # the request identity the response headers gave, so the attempt can still be reconciled from the provider's
@@ -359,30 +374,51 @@ class HTTPProvider:
                     pass
             raise
 
+    def _not_billed(self, response: httpx.Response) -> bool:
+        """Whether this error response is one the vendor's billing rules do not charge (NOT_BILLED_ERRORS): for Google, a
+        4xx or 5xx whose body is Google's own error object (``{"error": {"code": <the status>, "status": ..., "message":
+        ...}}``). The body is read up to MAX_ERROR_BYTES; one that is longer, unreadable or of another shape stays possibly
+        billed, and reading it never changes how the failure is classified or retried."""
+        if NOT_BILLED_ERRORS.get(getattr(self, "provider", None)) is None or not 400 <= response.status_code <= 599:
+            return False
+        chunks, count = [], 0
+        try:
+            for chunk in response.iter_bytes():
+                count += len(chunk)
+                if count > MAX_ERROR_BYTES:
+                    return False
+                chunks.append(chunk)
+            error = json.loads(b"".join(chunks)).get("error")
+        except (httpx.HTTPError, ValueError, AttributeError, RecursionError):
+            return False
+        return (isinstance(error, dict) and type(error.get("code")) is int and error["code"] == response.status_code
+                and isinstance(error.get("status"), str) and isinstance(error.get("message"), str))
+
     def _http_failure(self, response: httpx.Response) -> None:
         status = response.status_code
+        not_billed = self._not_billed(response)
         if status == 429:
             try:
                 wait = float(response.headers.get("retry-after", "3"))
             except ValueError:
                 wait = 3
-            raise ProviderFailure("rate_limit", retryable=True, retry_after=wait if 0 <= wait <= 600 else 3)
+            raise ProviderFailure("rate_limit", retryable=True, retry_after=wait if 0 <= wait <= 600 else 3, not_billed=not_billed)
         if status in {401, 403}:
-            raise ProviderFailure("authentication")
+            raise ProviderFailure("authentication", not_billed=not_billed)
         if status == 402:
-            raise ProviderFailure("credit_exhausted")
+            raise ProviderFailure("credit_exhausted", not_billed=not_billed)
         if status == 404:
-            raise ProviderFailure("model_unavailable")
+            raise ProviderFailure("model_unavailable", not_billed=not_billed)
         # A request timeout (408) and a conflict (409: a lock timeout to OpenAI and Anthropic, whose error type is
         # `conflict_error`, and google.rpc ABORTED, "retry at a higher level") are transient (IMPROVEMENT_PLAN 4.6), so they
         # take the step's one retry rather than failing it. The OpenAI and Anthropic SDKs retry both, as they retry 429 and
         # 5xx, and Google's retries 408 (openai-python and anthropic-sdk-python _base_client.py, python-genai _api_client.py
         # and googleapis google/rpc/code.proto, read 2026-12-14).
         if status == 408:
-            raise ProviderFailure("timeout", retryable=True)
+            raise ProviderFailure("timeout", retryable=True, not_billed=not_billed)
         if status == 409 or status >= 500:
-            raise ProviderFailure("transient", retryable=True)
-        raise ProviderFailure("provider_rejected_request")
+            raise ProviderFailure("transient", retryable=True, not_billed=not_billed)
+        raise ProviderFailure("provider_rejected_request", not_billed=not_billed)
 
     def _truncated(self, raw: dict, reason: object) -> ProviderFailure:
         """A truncated answer, with the stop reason and the output and reasoning tokens the vendor reported (OpenAI

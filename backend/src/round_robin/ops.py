@@ -10,7 +10,7 @@ from .configuration import Settings
 from .database.models import BudgetOperation, DeletionRecord, PolicyBucket, Run, utcnow
 from .database.services import lock_policies
 from .database.session import configure_database
-from .operations.recovery import OperationError, backup, purge_pending, reconcile, restore_verify, schema_head
+from .operations.recovery import OperationError, backup, book_statement, purge_pending, reconcile, restore_verify, schema_head
 
 
 def funding_configuration(settings):
@@ -36,7 +36,11 @@ def funding_configuration(settings):
     if not funding:
         raise OperationError("A validated explicitly funded text or image configuration is required")
     from decimal import Decimal
-    caps = {key: str(min(Decimal(item[key]) for item in funding)) for key in funding[0]}
+    caps = {key: str(min(Decimal(item[key]) for item in funding)) for key in ("deployment_daily_usd", "deployment_monthly_usd", "owner_daily_usd", "owner_monthly_usd")}
+    # The text file may set the deployment's open-liability cap (budget-admission-1); the image file has none.
+    open_liability = funding[0].get("deployment_open_liability_usd") if settings.provider_config_file is not None else None
+    if open_liability is not None:
+        caps["deployment_open_liability_usd"] = open_liability
     return {"versions": configurations, "caps": caps}
 
 
@@ -83,6 +87,10 @@ def main(argv=None):
     group = reconcile_command.add_mutually_exclusive_group(required=True)
     group.add_argument("--conservative-usd")
     group.add_argument("--provider-receipt", type=Path)
+    statement = commands.add_parser("usage-book-statement", help="Release one vendor's unresolved calls of a closed period against its final statement")
+    statement.add_argument("--provider", required=True, choices=["openai", "anthropic", "google", "brave_search"])
+    statement.add_argument("--period", required=True, help="A UTC month (YYYY-MM) or day (YYYY-MM-DD) that has ended")
+    statement.add_argument("--statement", required=True, type=Path, help="JSON: provider, period, final, statement_id, total_usd, usage_evidence")
     purge = commands.add_parser("purge-inspect")
     purge.add_argument("--apply", action="store_true", help="Reapply manifest to active storage without erasing backup history")
     backup_command = commands.add_parser("backup")
@@ -117,8 +125,10 @@ def main(argv=None):
                         policy.version += 1
                         # Unlocking also releases the durability gate's spending pause (durability_spending_locked), so live
                         # meetings that waited through the gate resume (docs-eng-failure-ops-2).
-                        kept = {key: item for key, item in policy.metadata_json.items() if key != "durability_spending_locked"}
-                        policy.metadata_json = {**kept, "daily_usd": funding[f"{prefix}_daily_usd"], "monthly_usd": funding[f"{prefix}_monthly_usd"], "deployment_epoch": settings.deployment_epoch, "funding_configuration_versions": configuration["versions"], "operator_authorized_at": utcnow().isoformat()}
+                        kept = {key: item for key, item in policy.metadata_json.items() if key not in {"durability_spending_locked", "open_liability_usd"}}
+                        # The deployment's open-liability cap follows the text file; without one, the default applies.
+                        cap = {"open_liability_usd": funding["deployment_open_liability_usd"]} if prefix == "deployment" and "deployment_open_liability_usd" in funding else {}
+                        policy.metadata_json = {**kept, **cap, "daily_usd": funding[f"{prefix}_daily_usd"], "monthly_usd": funding[f"{prefix}_monthly_usd"], "deployment_epoch": settings.deployment_epoch, "funding_configuration_versions": configuration["versions"], "operator_authorized_at": utcnow().isoformat()}
                 result = {"spending_locked": False, "owner_id": args.owner, "funding_configuration_versions": configuration["versions"], "provider_requests": 0}
             else:
                 result = set_policy_flag(factory, name="spending_locked", value=True)
@@ -129,6 +139,8 @@ def main(argv=None):
                 result = {"items": [{"id": row.id, "run_id": row.run_id, "kind": row.kind, "status": row.status, "reserved_usd": row.reserved_usd, "settled_usd": row.settled_usd, "conservative_booking_usd": row.metadata_json.get("conservative_booking_usd")} for row in session.scalars(select(BudgetOperation).order_by(BudgetOperation.authorized_at))]}
         elif args.command == "usage-reconcile":
             result = reconcile(factory, args.operation_id, conservative_usd=args.conservative_usd, provider_receipt=args.provider_receipt)
+        elif args.command == "usage-book-statement":
+            result = book_statement(factory, provider=args.provider, period=args.period, statement=args.statement)
         elif args.command == "storage-check":
             from .operations.durability import storage_check
             result = storage_check(factory, settings.artifact_directory, clear=args.clear, control_directory=settings.durability_control_directory)

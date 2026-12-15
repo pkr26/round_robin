@@ -10,7 +10,7 @@ from backend.tests.test_orchestration import factory, seed, drain
 from round_robin.database.models import BudgetOperation, Meeting, Run, Step, utcnow
 from round_robin.database.services import lock_policies
 from round_robin.orchestration.admission import admit_run, check_eligible, lock_work_run
-from round_robin.orchestration.budget import BudgetDenied, amount, authorize_operation, operations_exposure, reconcile_operation, _policy_checks
+from round_robin.orchestration.budget import BudgetDenied, amount, authorize_operation, open_liability, operations_exposure, reconcile_operation, _policy_checks
 from round_robin.orchestration.controller import advance_run
 from round_robin.orchestration.policies import plan_recovery, retryable_steps
 from round_robin.orchestration.circuits import before_attempt, record_outcome, _scope
@@ -55,14 +55,18 @@ def test_authorization_rejects_one_invalid_dimension_without_any_new_reservation
         assert len(list(session.scalars(select(BudgetOperation))))==count
 
 
-def test_policy_checks_respect_periods_and_carry_uncertain_exposure(factory,monkeypatch):
+def test_policy_checks_respect_periods_and_bound_uncertain_exposure(factory,monkeypatch):
     run_id,_=running(factory)
     now=utcnow()
     older=now-timedelta(days=40)
     rows=[BudgetOperation(id='old',status='settled',reserved_usd='3',settled_usd='2',authorized_at=older,metadata_json={}),BudgetOperation(id='current',status='settled',reserved_usd='1',settled_usd='1',authorized_at=now,metadata_json={}),BudgetOperation(id='unknown',status='unknown',reserved_usd='3',settled_usd='4',authorized_at=older,metadata_json={'conservative_booking_usd':'5'}),BudgetOperation(id='released',status='released',reserved_usd='8',authorized_at=now,metadata_json={})]
     assert operations_exposure(rows,now=now)==8
-    assert operations_exposure(rows,now=now,period='daily')==6
-    assert operations_exposure(rows,now=now,period='monthly')==6
+    # An unknown charge counts in its own day and month, at its highest known amount, never in a later one's: it is
+    # bounded by the open-liability cap instead (budget-admission-1).
+    assert operations_exposure(rows,now=now,period='daily')==1
+    assert operations_exposure(rows,now=now,period='monthly')==1
+    assert operations_exposure(rows,now=older,period='daily')==operations_exposure(rows,now=older,period='monthly')==7
+    assert open_liability(rows)==5
     with factory.begin() as session:
         run=lock_work_run(session,run_id)
         deployment,owner=lock_policies(session,run.owner_id)

@@ -4,7 +4,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from round_robin.orchestration.budget import BudgetDenied, operations_exposure
+from round_robin.orchestration.budget import BudgetDenied, open_liability, operations_exposure
 
 
 def operation(status, *, reserved='0', settled=None, booking=None, at=None, metadata=None):
@@ -24,10 +24,16 @@ def test_monthly_settlements_require_same_year_and_month():
     ('0.9', '0.1', None), ('0.1', '0.9', None), ('0.1', '0.2', '0.9'),
 ])
 def test_uncertain_exposure_is_highest_known_amount_once(reserved, settled, booking):
-    row = operation('unknown', reserved=reserved, settled=settled, booking=booking,
-                    at=datetime(2020, 1, 1, tzinfo=timezone.utc))
+    authorized = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    row = operation('unknown', reserved=reserved, settled=settled, booking=booking, at=authorized)
+    # Counted once, at its highest known amount, in its own day and month and in the open liability of every period...
     for period in (None, 'daily', 'monthly'):
-        assert operations_exposure([row], now=datetime(2026, 2, 1, tzinfo=timezone.utc), period=period) == Decimal('0.9')
+        assert operations_exposure([row], now=authorized, period=period) == Decimal('0.9')
+    assert open_liability([row]) == Decimal('0.9')
+    # ...and never in a later day's or month's window (budget-admission-1).
+    later = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    assert operations_exposure([row], now=later) == Decimal('0.9')
+    assert operations_exposure([row], now=later, period='daily') == operations_exposure([row], now=later, period='monthly') == Decimal('0')
 
 
 def test_unsettled_missing_amount_and_invalid_metadata():

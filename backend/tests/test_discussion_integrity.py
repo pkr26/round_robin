@@ -145,8 +145,10 @@ def test_public_research_fences_corrupted_ledger_and_accounts_for_send(research_
         operation = session.scalar(select(BudgetOperation).where(BudgetOperation.kind == "public_search"))
         report = read_runtime_report(session, session.scalar(select(ReportVersion).where(ReportVersion.run_id == run.id)))
         assert run.stop_reason == "discussion_integrity_failed"
-        assert operation.status == ("unknown" if after_send else "settled")
-        assert report["usage"]["unknown_operation_ids"] == ([operation.id] if after_send else [])
+        # Sent and answered, the search settles at its frozen price; fenced before sending, it settles at zero as not sent.
+        # Neither leaves unknown exposure (budget-admission-1, tests-slice-5-3).
+        assert operation.status == "settled" and operation.settled_usd == ("0.01" if after_send else "0")
+        assert report["usage"]["unknown_operation_ids"] == []
 
 
 def test_snapshot_shows_disclosed_partial_and_excludes_unreadable_evidence(artifacts):

@@ -9,7 +9,7 @@ from round_robin.database import services
 from round_robin.database.models import Attempt, BudgetOperation, Step
 from round_robin.operations import recovery
 from round_robin.operations.recovery import OperationError, reconcile
-from round_robin.orchestration.budget import operations_exposure
+from round_robin.orchestration.budget import open_liability, operations_exposure
 
 pytest_plugins = ("test_operations",)
 
@@ -42,7 +42,9 @@ def _assert_unresolved(app):
         assert operation.status == "unknown"
         assert operation.settled_usd is None
         assert "provider_receipt_sha256" not in operation.metadata_json
-        assert operations_exposure([operation], period="daily") >= Decimal("0.40")
+        # Still unresolved: in the open liability and in its own day (budget-admission-1).
+        assert open_liability([operation]) >= Decimal("0.40")
+        assert operations_exposure([operation], now=operation.authorized_at, period="daily") >= Decimal("0.40")
 
 
 @pytest.mark.parametrize("changes", [
@@ -115,7 +117,8 @@ def test_small_operator_booking_preserves_reserved_exposure(prepared):
         operation = session.get(BudgetOperation, "operation_unknown")
         assert Decimal(operation.metadata_json["conservative_booking_usd"]) >= Decimal("0.40")
         assert operation.metadata_json["operator_booking"] is True
-        assert operations_exposure([operation], period="daily") >= Decimal("0.40")
+        assert open_liability([operation]) >= Decimal("0.40")
+        assert operations_exposure([operation], now=operation.authorized_at, period="daily") >= Decimal("0.40")
 
 
 def test_booking_observes_settlement_committed_before_lock(prepared, monkeypatch):

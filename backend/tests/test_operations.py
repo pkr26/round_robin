@@ -16,7 +16,7 @@ from round_robin.database.models import Attempt, BudgetOperation, Command, Draft
 from round_robin.fixtures import sample_brief
 from round_robin.operations.recovery import OperationError, backup, read_manifest, reconcile, restore_verify
 from round_robin.ops import funding_configuration, set_policy_flag
-from round_robin.orchestration.budget import operations_exposure
+from round_robin.orchestration.budget import open_liability, operations_exposure
 from round_robin.reports.storage import ArtifactStore
 
 
@@ -69,7 +69,9 @@ def test_restore_reapplies_newer_deletions_preserves_unknowns_and_quarantines(pr
         assert session.get(Command, ("owner_local", start["command_id"])).gone is True
         operation = session.get(BudgetOperation, "operation_unknown")
         assert operation.status == "unknown"
-        assert str(operations_exposure([operation], period="daily")) == "0.40"
+        # The restored unknown charge stays unresolved: in the open liability and in its own day (budget-admission-1).
+        assert str(open_liability([operation])) == "0.40"
+        assert str(operations_exposure([operation], now=operation.authorized_at, period="daily")) == "0.40"
         policy = session.scalar(select(PolicyBucket).where(PolicyBucket.key == "deployment"))
         assert policy.spending_locked is True
         assert policy.metadata_json["dispatch_locked"] is True
@@ -103,7 +105,9 @@ def test_conservative_operator_booking_cannot_settle_or_renew_period_headroom(pr
     assert result["uncertainty_released"] is False
     with app.state.session_factory() as session:
         operation = session.get(BudgetOperation, "operation_unknown")
-        assert str(operations_exposure([operation], period="monthly")) == "0.50"
+        # A booking raises what the unresolved charge counts, in the open liability and its own month, and settles nothing.
+        assert str(open_liability([operation])) == "0.50"
+        assert str(operations_exposure([operation], now=operation.authorized_at, period="monthly")) == "0.50"
 
 
 def test_final_operation_bound_receipt_can_reconcile_provider_accounting(prepared, tmp_path):

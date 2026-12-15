@@ -1418,7 +1418,7 @@
       ],
       "test_paths": [
         "backend/tests/test_operations.py::test_conservative_operator_booking_cannot_settle_or_renew_period_headroom",
-        "backend/tests/test_orchestration.py::test_aggregate_unknown_carry_and_finish_pool_conversion",
+        "backend/tests/test_orchestration.py::test_aggregate_unknown_counts_in_its_own_period_and_the_hold_in_the_current_one",
         "backend/tests/test_runner.py::test_finish_money_converts_once_and_optional_work_cannot_borrow",
         "backend/tests/test_runner.py::test_unknown_exposure_survives_booking_and_day_month_rollover",
         "backend/tests/test_runner.py::test_unknown_price_and_higher_reported_usage_block_spending"
@@ -1515,7 +1515,7 @@
       ],
       "test_paths": [
         "backend/tests/test_operations.py::test_conservative_operator_booking_cannot_settle_or_renew_period_headroom",
-        "backend/tests/test_orchestration.py::test_aggregate_unknown_carry_and_finish_pool_conversion",
+        "backend/tests/test_orchestration.py::test_aggregate_unknown_counts_in_its_own_period_and_the_hold_in_the_current_one",
         "backend/tests/test_runner.py::test_finish_money_converts_once_and_optional_work_cannot_borrow",
         "backend/tests/test_runner.py::test_unknown_exposure_survives_booking_and_day_month_rollover",
         "backend/tests/test_runner.py::test_unknown_price_and_higher_reported_usage_block_spending"
@@ -1735,7 +1735,7 @@
       ],
       "test_paths": [
         "backend/tests/test_operations.py::test_conservative_operator_booking_cannot_settle_or_renew_period_headroom",
-        "backend/tests/test_orchestration.py::test_aggregate_unknown_carry_and_finish_pool_conversion",
+        "backend/tests/test_orchestration.py::test_aggregate_unknown_counts_in_its_own_period_and_the_hold_in_the_current_one",
         "backend/tests/test_runner.py::test_finish_money_converts_once_and_optional_work_cannot_borrow",
         "backend/tests/test_runner.py::test_unknown_exposure_survives_booking_and_day_month_rollover",
         "backend/tests/test_runner.py::test_unknown_price_and_higher_reported_usage_block_spending"
@@ -1769,7 +1769,7 @@
       ],
       "test_paths": [
         "backend/tests/test_operations.py::test_conservative_operator_booking_cannot_settle_or_renew_period_headroom",
-        "backend/tests/test_orchestration.py::test_aggregate_unknown_carry_and_finish_pool_conversion",
+        "backend/tests/test_orchestration.py::test_aggregate_unknown_counts_in_its_own_period_and_the_hold_in_the_current_one",
         "backend/tests/test_runner.py::test_finish_money_converts_once_and_optional_work_cannot_borrow",
         "backend/tests/test_runner.py::test_journal_lock_is_exclusive_between_processes",
         "backend/tests/test_runner.py::test_kill_switch_and_policy_are_preserved_on_restart",
@@ -1779,8 +1779,8 @@
       ],
       "test_profile": "deterministic_unit_and_disposable_local_service_checks",
       "expected_invariants": [
-        "Check owner/deployment daily/monthly charged, unused finish holds and outstanding/unknown exposure once per operation/window. Charged amounts belong to immutable UTC authorization periods; unresolved exposure carries into active periods until evidenced settlement, even if conservatively booked. Use deployment\u2192owner\u2192run\u2192step lock order for all paid paths. Phase 0 runner separately enforces its locked/fsynced batch and aggregate journal before paid sends.",
-        "Race paid paths, lock updates, midnight/month boundaries and booking/reconciliation. No new authorization after switch commit; no duplicate exposure or released unknown carry; higher reported charges remain visible. Two runner processes/new journals cannot bypass original batch bounds or auto-repeat unknown requests."
+        "Check owner/deployment daily/monthly charged, unused finish holds and outstanding/unknown exposure once per operation/window. Charged and unresolved amounts belong to immutable UTC authorization periods, and held finish money to the current one; the open-liability cap bounds unresolved exposure across periods at each new meeting's start until evidenced settlement, even if conservatively booked. Use deployment\u2192owner\u2192run\u2192step lock order for all paid paths. Phase 0 runner separately enforces its locked/fsynced batch and aggregate journal before paid sends.",
+        "Race paid paths, lock updates, midnight/month boundaries and booking/reconciliation. No new authorization after switch commit; no duplicate exposure, and no unknown exposure released without evidence or carried into a later period; higher reported charges remain visible. Two runner processes/new journals cannot bypass original batch bounds or auto-repeat unknown requests."
       ],
       "fixture_ids": [
         "arbitrary-draft-simulated-workflow-v1",
@@ -1807,7 +1807,7 @@
       ],
       "test_paths": [
         "backend/tests/test_operations.py::test_conservative_operator_booking_cannot_settle_or_renew_period_headroom",
-        "backend/tests/test_orchestration.py::test_aggregate_unknown_carry_and_finish_pool_conversion",
+        "backend/tests/test_orchestration.py::test_aggregate_unknown_counts_in_its_own_period_and_the_hold_in_the_current_one",
         "backend/tests/test_runner.py::test_finish_money_converts_once_and_optional_work_cannot_borrow",
         "backend/tests/test_runner.py::test_finish_time_is_protected_and_restart_does_not_renew_time",
         "backend/tests/test_runner.py::test_step_and_run_call_limits_include_recovery_and_protect_finish",

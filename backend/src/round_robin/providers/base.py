@@ -245,12 +245,15 @@ class ProviderResult:
 
 
 class ProviderFailure(RuntimeError):
-    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = (), truncation: dict | None = None, stop_reason: str | None = None):
+    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = (), truncation: dict | None = None, stop_reason: str | None = None, not_billed: bool = False):
         # Exception text is deliberately content/credential free.
         super().__init__(code)
         self.code = code
         self.retryable = retryable
         self.may_have_sent = may_have_sent
+        # The vendor answered with a well-formed error that its published billing rules do not charge (providers/http.py
+        # NOT_BILLED_ERRORS): the attempt settles at zero as not billed rather than as unknown exposure (budget-admission-1).
+        self.not_billed = not_billed
         self.retry_after = retry_after
         self.cost_usd = cost_usd
         self.provider_request_id = provider_request_id

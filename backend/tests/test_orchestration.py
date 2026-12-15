@@ -14,7 +14,7 @@ from round_robin.database.services import enqueue, lock_policies
 from round_robin.dispatcher.service import dispatch_once, reconcile_once
 from round_robin.fixtures import sample_brief
 from round_robin.orchestration.admission import lock_work_run
-from round_robin.orchestration.budget import BudgetDenied, authorize_operation, operations_exposure, reconcile_operation
+from round_robin.orchestration.budget import BudgetDenied, _policy_checks, authorize_operation, open_liability, operations_exposure, reconcile_operation
 from round_robin.orchestration.controller import advance_run, finalize_run
 from round_robin.providers.base import ProviderFailure
 from round_robin.providers.simulated import SimulatedProvider
@@ -284,7 +284,7 @@ def test_outbox_survives_publish_failure_and_duplicate_delivery(factory):
     assert sent == [("advance", "run_one")]
 
 
-def test_aggregate_unknown_carry_and_finish_pool_conversion(factory, monkeypatch):
+def test_aggregate_unknown_counts_in_its_own_period_and_the_hold_in_the_current_one(factory, monkeypatch):
     # Isolate ledger policy; live configuration file validation has its own tests.
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda run: None)
     config = run_configuration(Settings(), "simulated")
@@ -304,9 +304,14 @@ def test_aggregate_unknown_carry_and_finish_pool_conversion(factory, monkeypatch
         authorize_operation(session, run, "cost_unknown", "model", "0.20", step=step)
         reconcile_operation(session, "cost_unknown", None, "unknown")
         session.get(BudgetOperation, "cost_unknown").authorized_at = utcnow() - timedelta(days=40)
-        assert operations_exposure(list(session.scalars(select(BudgetOperation))), period="daily") == Decimal("0.60")
+        operations = list(session.scalars(select(BudgetOperation)))
+        # The unknown charge of 40 days ago counts in its own day and month and in the open liability, never in today's
+        # windows; the finish hold, which can still be spent, counts today (budget-admission-1).
+        assert operations_exposure(operations, period="daily") == operations_exposure(operations, period="monthly") == Decimal("0.40")
+        assert open_liability(operations) == Decimal("0.60")
+        _policy_checks(session, run, Decimal("0.20"))
         with pytest.raises(BudgetDenied, match="budget_exhausted"):
-            authorize_operation(session, run, "excess", "model", "0.01", step=step)
+            authorize_operation(session, run, "excess", "model", "0.21", step=step)
 
 
 def test_new_stage_iteration_cannot_reset_same_logical_role_call_allowance(factory):

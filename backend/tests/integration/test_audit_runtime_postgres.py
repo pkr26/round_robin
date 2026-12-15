@@ -20,7 +20,7 @@ from round_robin.database.models import BudgetOperation, Outbox, ReportVersion, 
 from round_robin.database.services import enqueue, lock_policies
 from round_robin.dispatcher.service import reconcile_once
 from round_robin.orchestration.admission import lock_work_run
-from round_robin.orchestration.budget import operations_exposure
+from round_robin.orchestration.budget import open_liability, operations_exposure
 from round_robin.orchestration.controller import advance_run
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.worker.tasks import execute_step
@@ -105,7 +105,11 @@ def test_expired_retry_funds_do_not_block_a_fresh_accepted_run(postgres_app, tmp
         reconcile_once(session_factory=factory)
         with factory() as session:
             assert session.get(BudgetOperation, f"finish_{run_id}").status == "released"
-            assert operations_exposure(list(session.scalars(select(BudgetOperation))), now=now[0], period="daily") == Decimal("0.02")
+            operations = list(session.scalars(select(BudgetOperation)))
+            # The lost synthesis's unknown 0.02 stays unresolved, in the open liability, but counts only in its own day
+            # (budget-admission-1).
+            assert operations_exposure(operations, now=now[0], period="daily") == Decimal("0")
+            assert open_liability(operations) == Decimal("0.02")
             assert session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id)).content == original_report
         config["expires_at"] = (now[0] + timedelta(hours=1)).isoformat()
         path.write_text(json.dumps(config))
@@ -118,7 +122,9 @@ def test_expired_retry_funds_do_not_block_a_fresh_accepted_run(postgres_app, tmp
             advance_run(session, lock_work_run(session, fresh.json()["id"]))
         with factory() as session:
             assert session.get(Run, fresh.json()["id"]).status == "running"
-            assert operations_exposure(list(session.scalars(select(BudgetOperation))), now=now[0], period="daily") == Decimal("0.42")
+            operations = list(session.scalars(select(BudgetOperation)))
+            assert operations_exposure(operations, now=now[0], period="daily") == Decimal("0.40")
+            assert open_liability(operations) == Decimal("0.42")
 
 
 def test_one_runs_saved_dispatch_state_never_stops_dispatch_or_republication(postgres_app):
@@ -490,3 +496,48 @@ def test_a_runs_own_proposals_in_flight_never_cut_it_off_on_postgres(postgres_ap
     drain(factory, held.registry)
     assert outcome(factory, run_id) == ("completed", "protocol_complete", [])
     assert proposals(factory, run_id) == {provider: ("succeeded", None) for provider in PROVIDERS}
+
+
+def test_the_open_liability_cap_refuses_a_new_meeting_until_a_statement_books_the_closed_day_on_postgres(postgres_app, monkeypatch, tmp_path):
+    """budget-admission-1 on PostgreSQL, whose saved times carry their time zone: an unknown call of two days ago counts in
+    its own day, not in today's window, but fills the open liability, so a new meeting is refused at admission before it
+    spends anything; the vendor's statement for the closed day then releases it, and the next meeting starts
+    (docs/adr/0011)."""
+    from round_robin.operations.recovery import book_statement
+    from round_robin.api.preflight import run_configuration
+    from round_robin.configuration import Settings
+    monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda run, **kwargs: None)
+    factory = postgres_app.state.session_factory
+    config = run_configuration(Settings(), "simulated")
+    config.update(mode="live", funded=True)
+    earlier = utcnow() - timedelta(days=2)
+    with factory.begin() as session:
+        for policy in lock_policies(session, "owner_test"):
+            policy.spending_locked, policy.limit_usd = False, "10"
+            policy.metadata_json = {"daily_usd": "10", "monthly_usd": "50"}
+        session.add(BudgetOperation(id="pg_earlier_unknown", run_id=None, owner_id="owner_test", kind="model", status="unknown", reserved_usd="4.80",
+                                    authorized_at=earlier, metadata_json={"model_call": True, "provider": "google"}))
+    refused = seed(factory, suffix="pg_refused", config=config)
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, refused))
+    with factory() as session:
+        run = session.get(Run, refused)
+        assert (run.status, run.stop_reason) == ("failed", "open_liability_cap_reached")
+        operations = list(session.scalars(select(BudgetOperation)))
+        assert operations_exposure(operations, period="daily") == 0 and open_liability(operations) == Decimal("4.80")
+    statement = tmp_path / "statement.json"
+    day = earlier.date().isoformat()
+    statement.write_text(json.dumps({"provider": "google", "period": day, "final": True, "statement_id": "synthetic-pg-statement", "total_usd": "0",
+                                     "usage_evidence": {"source": "synthetic vendor statement"}}))
+    assert book_statement(factory, provider="google", period=day, statement=statement)["operation_ids"] == ["pg_earlier_unknown"]
+    accepted = seed(factory, suffix="pg_accepted", config=config)
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, accepted))
+    with factory() as session:
+        assert session.get(Run, accepted).status == "running"
+        operations = list(session.scalars(select(BudgetOperation)))
+        assert open_liability(operations) == Decimal("0.40")
+        booked = [operation for operation in operations if operation.id == "pg_earlier_unknown"]
+        assert [(operation.status, operation.settled_usd) for operation in booked] == [("settled", "4.80")]
+        # Settled at the amount it counted, it stays in its own day's window and leaves today's.
+        assert operations_exposure(booked, now=earlier, period="daily") == Decimal("4.80") and operations_exposure(booked, period="daily") == 0

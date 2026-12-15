@@ -1,8 +1,14 @@
 """Conservative operation ledger shared by every paid entry point.
 
 Transactions lock deployment policy, owner policy, run, then step. Callers commit
-authorization before external I/O. Unknown exposure is carried, including across
-UTC period rollover; a conservative accounting booking cannot settle uncertainty.
+authorization before external I/O. Every amount counts in the UTC day and month it
+was authorized in, whether settled, reserved or unknown; a finish hold, which can
+still be spent, counts in the current day and month while it is held. Unresolved
+amounts (reserved, unknown and held) of every period are bounded by the deployment's
+open-liability cap, which only new meetings meet, and only evidence resolves them:
+a provider receipt, an outcome that was not sent or not billed, or the vendor's final
+statement for their period. A conservative accounting booking cannot settle
+uncertainty (budget-admission-1; docs/adr/0011).
 """
 
 from datetime import datetime, timezone
@@ -91,26 +97,65 @@ def ledger_amount(value) -> Decimal:
         raise BudgetDenied("ledger_integrity_failed") from None
 
 
+#: The default deployment-wide open-liability cap (IMPROVEMENT_PLAN 4.7): a new meeting starts only while the unresolved
+#: exposure of every period, with its first reservation, stays within it. The operator file's
+#: aggregate_funding.deployment_open_liability_usd sets another, which `ops spend-lock --unlock` records in the deployment
+#: policy as open_liability_usd; the lower of the two applies.
+DEFAULT_OPEN_LIABILITY_USD = "5"
+
+
+def _exposure(operation: BudgetOperation) -> Decimal:
+    """What one unreleased operation counts: a settled charge, or an unresolved one's highest known amount, once."""
+    if operation.status == "settled":
+        return ledger_amount(operation.settled_usd)
+    # Booking is metadata only. The uncertain operation is counted once.
+    if not isinstance(operation.metadata_json, dict):
+        raise BudgetDenied("ledger_integrity_failed")
+    return max(ledger_amount(operation.reserved_usd), ledger_amount(operation.settled_usd or "0"), ledger_amount(operation.metadata_json.get("conservative_booking_usd", "0")))
+
+
+def _in_period(operation: BudgetOperation, now: datetime, period) -> bool:
+    """Whether ``operation`` counts in the daily or monthly window that holds ``now``.
+
+    Every amount belongs to the UTC day and month it was authorized in: a settled charge, a reservation, and an unknown
+    charge, which a later day's or month's cap must never carry, or a daily cap becomes a lifetime cap on unresolved
+    exposure (budget-admission-1). A finish hold is money set aside for calls this meeting may still make, so it counts in
+    the current window, whenever it was authorized, until it is transferred or released: a meeting that crosses midnight
+    then spends it within the day it is counted in. An unresolved amount whose time cannot be read counts in every window.
+    """
+    if operation.status == "settled":
+        # A settled charge's time is always read, as before: one that cannot be read fails the ledger.
+        authorized = aware(operation.authorized_at)
+    elif period not in {"daily", "monthly"} or operation.status == "held":
+        return True
+    else:
+        try:
+            authorized = aware(operation.authorized_at)
+        except (AttributeError, TypeError, ValueError):
+            return True
+    if period == "daily":
+        return authorized.date() == now.date()
+    if period == "monthly":
+        return (authorized.year, authorized.month) == (now.year, now.month)
+    return True
+
+
 @_exact_money
 def operations_exposure(operations: list[BudgetOperation], *, now=None, period=None) -> Decimal:
+    """The exposure of ``operations`` in the daily or monthly window that holds ``now``; every period's when ``period`` is None."""
     now = aware(now or utcnow())
     total = Decimal("0")
     for operation in operations:
-        if operation.status == "released":
+        if operation.status == "released" or not _in_period(operation, now, period):
             continue
-        if operation.status == "settled":
-            authorized = aware(operation.authorized_at)
-            if period == "daily" and authorized.date() != now.date():
-                continue
-            if period == "monthly" and (authorized.year, authorized.month) != (now.year, now.month):
-                continue
-            total += ledger_amount(operation.settled_usd)
-        else:
-            # Booking is metadata only. The uncertain operation is counted once.
-            if not isinstance(operation.metadata_json, dict):
-                raise BudgetDenied("ledger_integrity_failed")
-            total += max(ledger_amount(operation.reserved_usd), ledger_amount(operation.settled_usd or "0"), ledger_amount(operation.metadata_json.get("conservative_booking_usd", "0")))
+        total += _exposure(operation)
     return total
+
+
+@_exact_money
+def open_liability(operations: list[BudgetOperation]) -> Decimal:
+    """The unresolved exposure of every period: each reserved, unknown or held amount once, at its highest known amount."""
+    return sum((_exposure(operation) for operation in operations if operation.status not in {"settled", "released"}), Decimal("0"))
 
 
 @_exact_money
@@ -153,7 +198,8 @@ def validate_run_ledger(operations: list[BudgetOperation], *, simulated: bool) -
 
 
 @_exact_money
-def _policy_checks(session: Session, run: Run, extra: Decimal, *, now=None):
+def _policy_checks(session: Session, run: Run, extra: Decimal, *, now=None, start: bool = False):
+    """Check ``extra`` against every limit; ``start`` marks a meeting's first reservation, which the open-liability cap gates."""
     from .protocol import verify_policy
     if not verify_policy(run.configuration):
         raise BudgetDenied("discussion_policy_incompatible")
@@ -190,6 +236,15 @@ def _policy_checks(session: Session, run: Run, extra: Decimal, *, now=None):
             ceiling = min(amount(configured), amount(frozen))
             if operations_exposure(operations, now=now, period=period) + extra > ceiling:
                 raise BudgetDenied(f"{prefix}_{period}_budget_exhausted")
+    if start:
+        # Unresolved exposure no longer counts in later days and months, so it is bounded here instead: a new meeting starts
+        # only while the deployment's reserved, unknown and held amounts of every period, with its first reservation, fit
+        # the open-liability cap. It refuses before anything is spent and never stops a meeting already running; evidence
+        # releases what it counts (IMPROVEMENT_PLAN 4.7; budget-admission-1; docs/adr/0011).
+        configured = deployment.metadata_json.get("open_liability_usd") or DEFAULT_OPEN_LIABILITY_USD
+        frozen = run.configuration.get("aggregate_funding", {}).get("deployment_open_liability_usd") or DEFAULT_OPEN_LIABILITY_USD
+        if open_liability(all_operations) + extra > min(amount(configured), amount(frozen)):
+            raise BudgetDenied("open_liability_cap_reached")
     return deployment, owner
 
 
@@ -248,7 +303,8 @@ def reserve_finish(session: Session, run: Run) -> BudgetOperation:
         return existing
     config = run.configuration
     reserved = amount("0" if config.get("mode", "simulated") == "simulated" else config.get("finish_policy", {}).get("reserved_usd", "0.40"))
-    _policy_checks(session, run, reserved)
+    # A meeting's finish hold is its first reservation, made when it is first admitted: its start.
+    _policy_checks(session, run, reserved, start=True)
     operation = BudgetOperation(id=operation_id, run_id=run.id, owner_id=run.owner_id, kind="finish_hold", status="held", reserved_usd=str(reserved), settled_usd=None, authorized_at=utcnow(), metadata_json={"roles_remaining": ["synthesis", "audit"], "initial_reserved_usd": str(reserved)})
     session.add(operation)
     session.flush()
@@ -311,8 +367,12 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
         extra = Decimal("0")
     _policy_checks(session, current, extra)
     if transfer:
-        hold.reserved_usd = str(amount(hold.reserved_usd) - bound)
-        hold.metadata_json = {**hold.metadata_json, "roles_remaining": [role for role in roles if role != finish_role]}
+        remaining = [role for role in roles if role != finish_role]
+        # Once no final role is left to draw on it, what remains of the hold can fund nothing (a retry of a final role is
+        # charged like any call, and a correction funds a fresh allocation, controller._reserve_correction), so it is
+        # released now instead of being counted until the meeting ends (budget-admission-1).
+        hold.reserved_usd = str(amount(hold.reserved_usd) - bound) if remaining else "0"
+        hold.metadata_json = {**hold.metadata_json, "roles_remaining": remaining}
     if step is not None and model_call:
         step.calls += 1
     operation = BudgetOperation(id=operation_id, run_id=current.id, owner_id=current.owner_id, kind=kind, status="reserved", reserved_usd=str(bound), settled_usd=None, authorized_at=utcnow(), metadata_json={"model_call": model_call, "step_id": step.id if step else None, "finish_role": finish_role, "epoch": current.deployment_epoch})
@@ -326,10 +386,11 @@ def reconcile_operation(session: Session, operation_id: str, reported_usd, certa
     if not operation:
         raise BudgetDenied("unknown_operation")
     # Callers hold policy/run locks; late usage reconciliation is allowed after a
-    # fence, but cannot publish content or reopen work.
-    if certainty not in {"reported", "unknown", "proven_not_sent"}:
+    # fence, but cannot publish content or reopen work. ``not_billed`` is a request the vendor answered with an error its
+    # published billing rules do not charge (providers/http.py, research/search.py; budget-admission-1).
+    if certainty not in {"reported", "unknown", "proven_not_sent", "not_billed"}:
         raise BudgetDenied("invalid_usage_certainty")
-    if certainty == "proven_not_sent":
+    if certainty in {"proven_not_sent", "not_billed"}:
         reported_usd = "0"
     if certainty == "reported" and reported_usd is None:
         certainty = "unknown"
@@ -343,7 +404,7 @@ def reconcile_operation(session: Session, operation_id: str, reported_usd, certa
         # charge. Only a trusted final receipt or proof of no send may reduce
         # exposure; otherwise retain the high-water mark across reconciliation.
         operation.settled_usd = str(max(value, amount(operation.settled_usd or "0")) if certainty == "unknown" else value)
-    operation.status = "settled" if certainty in {"reported", "proven_not_sent"} else "unknown"
+    operation.status = "settled" if certainty in {"reported", "proven_not_sent", "not_billed"} else "unknown"
     return operation
 
 

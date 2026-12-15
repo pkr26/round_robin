@@ -731,8 +731,19 @@ def test_no_paid_call_is_sent_with_a_deadline_it_cannot_meet(monkeypatch, tmp_pa
                      f"An operator file with 250 s of active time is accepted (configuration error {reason!r}; preflight {quote.status_code} {code})")
 
 
+def _back_one_day(factory) -> None:
+    """Move every ledger row one day into the past, which is how the period windows see the next morning (the audit's probes)."""
+    with factory.begin() as session:
+        for operation in session.scalars(select(BudgetOperation)):
+            operation.authorized_at = operation.authorized_at - timedelta(days=1)
+
+
 @finding("budget-admission-1")
-def test_unknown_spend_counts_in_its_own_period_only(factory, monkeypatch):
+def test_unknown_spend_counts_in_its_own_period_only(factory, monkeypatch, tmp_path):
+    """Each amount counts in the UTC day and month it was authorized in; unresolved exposure is bounded by the open-liability
+    cap instead of being carried into every later window; error responses a vendor's billing rules do not charge, and
+    connections that were never made, cost nothing; and a vendor's statement for a closed period releases what no receipt
+    can (the audit's fix #15; docs/adr/0011)."""
     def script(provider, request, n):
         if request.stage == "proposal" and provider == "google":
             return ProviderFailure("timeout", retryable=False, may_have_sent=True)
@@ -741,6 +752,7 @@ def test_unknown_spend_counts_in_its_own_period_only(factory, monkeypatch):
         reference = ref_for(request, "option_a")
         return {"recommendation_option_id": "option_a", "reference_ids": [reference]}
 
+    # (a) The audit's arrangement: a sent proposal times out, so what it cost is unknown.
     meeting = run_live(factory, monkeypatch, script, suffix="ba1")
     with factory() as session:
         operations = list(session.scalars(select(BudgetOperation)))
@@ -749,6 +761,71 @@ def test_unknown_spend_counts_in_its_own_period_only(factory, monkeypatch):
     later = max(operation.authorized_at for operation in unknown) + timedelta(days=2)
     carried = operations_exposure(unknown, now=later, period="daily")
     assert_corrected(carried == 0, f"USD {carried} of unknown exposure from an earlier day still counts against today's daily cap")
+    next_month = operations_exposure(unknown, now=max(operation.authorized_at for operation in unknown) + timedelta(days=40), period="monthly")
+    assert_corrected(next_month == 0, f"USD {next_month} of unknown exposure from an earlier month still counts against this month's cap")
+    own = sum((Decimal(operation.reserved_usd) for operation in unknown), Decimal("0"))
+    assert operations_exposure(unknown, now=unknown[0].authorized_at, period="daily") == own
+
+    # (b) Liveness: with a USD 0.70 daily cap, a meeting needs USD 0.55 of it at its peak (its 0.40 finish hold, a 0.10 call
+    # and its settled calls), so carrying each day's unknown 0.10 into the next stopped every meeting from the second day.
+    fund(factory, limit="0.70")
+    registry = {provider: ScriptedAdviser(provider, script) for provider in PROVIDERS}
+    outcomes = []
+    for day in range(1, 7):
+        _back_one_day(factory)
+        run_id = seed(factory, suffix=f"ba1_day{day}", config=live_configuration())
+        drain(factory, registry)
+        with factory() as session:
+            run = session.get(Run, run_id)
+            outcomes.append((day, run.status, run.stop_reason))
+    denied = [outcome for outcome in outcomes if outcome[1] not in {"completed", "completed_with_limitations"} or "budget" in outcome[2]]
+    assert_corrected(not denied, f"Meetings are refused because earlier days' unknown exposure fills today's cap: {denied}")
+
+    # (c) Error feeders: a Google error response with Google's own error body is not billed (aistudio.google.com/docs/billing),
+    # and a connection that was never made sent nothing.
+    from backend.tests.test_providers import configuration, packet
+    from round_robin.providers.http import HTTPProvider
+
+    def failure(provider, answer):
+        adapter = HTTPProvider(provider, configuration(provider), transport=httpx.MockTransport(answer), api_key="synthetic-key")
+        with pytest.raises(ProviderFailure) as raised:
+            adapter.generate(packet())
+        return raised.value
+
+    def overloaded(request):
+        return httpx.Response(503, json={"error": {"code": 503, "message": "The model is overloaded.", "status": "UNAVAILABLE"}})
+
+    def refused(request):
+        raise httpx.ConnectError("synthetic connection refused", request=request)
+
+    google = failure("google", overloaded)
+    assert google.code == "transient" and google.retryable
+    assert_corrected(getattr(google, "not_billed", False) is True, "A Google 503 with Google's error body, which Google does not bill, is booked as unknown exposure")
+    unsent = failure("openai", refused)
+    assert unsent.code == "connection_failure"
+    assert_corrected(unsent.may_have_sent is False, "A connection that was never made is booked as possibly sent, so as unknown exposure")
+
+    # (d) The open liability counts every unresolved amount once, and the vendor's final statement for the closed day
+    # releases the unknown proposal that no per-request receipt can (it has no provider request identity).
+    from round_robin.operations.recovery import book_statement
+    from round_robin.orchestration.budget import open_liability
+    with factory() as session:
+        everything = list(session.scalars(select(BudgetOperation)))
+        unresolved = [operation for operation in everything if operation.status in {"reserved", "unknown", "held"}]
+        first = session.get(BudgetOperation, unknown[0].id)
+        day = first.authorized_at.date().isoformat()
+        google_calls = set(session.scalars(select(Attempt.id).where(Attempt.provider == "google")))
+        same_day = [operation for operation in unresolved if operation.authorized_at.date().isoformat() == day and operation.id in google_calls]
+    assert open_liability(everything) == sum((Decimal(operation.reserved_usd) for operation in unresolved), Decimal("0")) > 0
+    statement = tmp_path / "google-statement.json"
+    statement.write_text(json.dumps({"provider": "google", "period": day, "final": True, "statement_id": "synthetic-google-statement",
+                                     "total_usd": "0", "usage_evidence": {"source": "synthetic vendor statement"}}))
+    booked = book_statement(factory, provider="google", period=day, statement=statement)
+    with factory() as session:
+        after = list(session.scalars(select(BudgetOperation)))
+        released = session.get(BudgetOperation, first.id)
+    assert_corrected(released.status == "settled" and booked["booked"] == len(same_day) and open_liability(after) == open_liability(everything) - sum(
+        (Decimal(operation.reserved_usd) for operation in same_day), Decimal("0")), f"The vendor's statement for {day} did not release its unknown calls: {booked}")
 
 
 @finding("persistence-schema-2")

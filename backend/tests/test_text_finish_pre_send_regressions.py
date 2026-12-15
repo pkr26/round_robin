@@ -63,7 +63,7 @@ def test_misbound_or_ambiguous_active_hold_blocks_before_provider(factory, monke
         assert run.report_version == 0
 
 
-def test_cheaper_finish_transfers_leave_legitimate_surplus_and_release_it(factory, monkeypatch):
+def test_cheaper_finish_transfers_release_the_surplus_no_role_can_use(factory, monkeypatch):
     run_id, step_id = live_run(factory, monkeypatch)
     with factory.begin() as session:
         run = lock_work_run(session, run_id)
@@ -75,7 +75,9 @@ def test_cheaper_finish_transfers_leave_legitimate_surplus_and_release_it(factor
         step.stage, step.role_slot_id = 'audit', 'audit'
         authorize_operation(session, run, 'next_audit', 'model', '0.05', step=step, finish_role='audit')
         hold = checked_finish_hold(session, run, lock=True)
-        assert Decimal(hold.reserved_usd) == Decimal('0.30') and hold.metadata_json['roles_remaining'] == []
+        # The 0.30 the cheaper transfers left can fund no final role, so it is released at once rather than counted until
+        # the meeting ends (budget-admission-1); the terminal release then closes the empty hold.
+        assert Decimal(hold.reserved_usd) == Decimal('0') and hold.metadata_json['roles_remaining'] == []
         from round_robin.orchestration.budget import release_unused_finish
         assert release_unused_finish(session, run) is True
         assert hold.status == 'released' and hold.reserved_usd == '0'

@@ -4,6 +4,10 @@ Inactivity timeouts alone permit a server to drip headers indefinitely. Every
 socket operation here receives only the remaining request allowance. DNS calls
 are bounded at the caller and in outstanding count because libc resolution is
 not interruptible. The transport performs no retries or environment proxy use.
+A failure or an expired deadline while the connection is made (DNS, TCP or TLS)
+surfaces as httpx.ConnectError or httpx.ConnectTimeout, which carried no byte of
+the request, so the adapter settles that call as proven not sent
+(budget-admission-1).
 """
 
 from contextlib import contextmanager
@@ -25,8 +29,17 @@ def _remaining(deadline, timeout=None):
     return min(remaining, timeout) if timeout is not None else remaining
 
 
+def _connect_remaining(deadline, timeout=None):
+    """_remaining while the connection is still being made (DNS, TCP or TLS): running out of time then is a ConnectTimeout,
+    because no byte of the request was sent."""
+    try:
+        return _remaining(deadline) if timeout is None else _remaining(deadline, timeout)
+    except httpcore.ReadTimeout as exc:
+        raise httpcore.ConnectTimeout("Provider total deadline exceeded") from exc
+
+
 def _addresses(host, port, deadline):
-    if not _DNS_CAPACITY.acquire(timeout=_remaining(deadline)):
+    if not _DNS_CAPACITY.acquire(timeout=_connect_remaining(deadline)):
         raise httpcore.ConnectTimeout("Provider DNS capacity unavailable")
     finished, outcome = threading.Event(), []
 
@@ -44,7 +57,7 @@ def _addresses(host, port, deadline):
     except RuntimeError as exc:
         _DNS_CAPACITY.release()
         raise httpcore.ConnectError("Provider DNS worker unavailable") from exc
-    if not finished.wait(_remaining(deadline)):
+    if not finished.wait(_connect_remaining(deadline)):
         raise httpcore.ConnectTimeout("Provider DNS total deadline exceeded")
     if isinstance(outcome[0], BaseException) or not outcome[0]:
         raise httpcore.ConnectError("Provider DNS resolution unavailable")
@@ -71,7 +84,7 @@ class _DeadlineStream(httpcore.NetworkStream):
             raise httpcore.WriteError("Provider transport write unavailable") from exc
 
     def start_tls(self, ssl_context, server_hostname=None, timeout=None):
-        stream = self.stream.start_tls(ssl_context, server_hostname, timeout=_remaining(self.deadline, timeout))
+        stream = self.stream.start_tls(ssl_context, server_hostname, timeout=_connect_remaining(self.deadline, timeout))
         return _DeadlineStream(stream, self.deadline)
 
     def get_extra_info(self, info):
@@ -91,7 +104,7 @@ class _DeadlineBackend(httpcore.NetworkBackend):
         failure = None
         for address in addresses:
             try:
-                stream = self.backend.connect_tcp(address, port, timeout=_remaining(self.deadline, timeout), local_address=local_address, socket_options=socket_options)
+                stream = self.backend.connect_tcp(address, port, timeout=_connect_remaining(self.deadline, timeout), local_address=local_address, socket_options=socket_options)
                 return _DeadlineStream(stream, self.deadline)
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 failure = exc
@@ -102,6 +115,8 @@ class _DeadlineBackend(httpcore.NetworkBackend):
 def _httpx_errors():
     try:
         yield
+    except httpcore.ConnectTimeout as exc:
+        raise httpx.ConnectTimeout("Provider connection deadline exceeded") from exc
     except httpcore.TimeoutException as exc:
         raise httpx.TimeoutException("Provider total deadline exceeded") from exc
     except httpcore.ConnectError as exc:

@@ -63,7 +63,10 @@ def test_public_research_is_authorized_once_uses_no_private_fallback_and_remains
         records = list(session.scalars(select(EvidenceRecord)))
         assert len(records) == 1 and records[0].content["verification_status"] == "not_checked"
         operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.kind == "public_search")))
-        assert len(operations) == 3 and all(row.status == "unknown" for row in operations)
+        # Each completed search settles at its frozen per-request price, with its pricing version (budget-admission-1,
+        # tests-slice-5-3).
+        assert len(operations) == 3 and all(row.status == "settled" and row.settled_usd == "0.01"
+                                            and row.metadata_json["pricing_version"] == "synthetic_price_v1" for row in operations)
         assert session.get(Run, "run_local").configuration["research_state"] == "done"
 
 
@@ -127,4 +130,6 @@ def test_expired_research_executor_cannot_authorize_more_searches_or_publish_lat
     with research_run() as session:
         assert not list(session.scalars(select(EvidenceRecord)))
         operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.kind=='public_search')))
-        assert len(operations)==1 and operations[0].status=='unknown'
+        # The lapsed lease made the search unknown, and its own late result, which this executor did receive, settles it at
+        # its frozen price; nothing else is authorized or published (budget-admission-1, tests-slice-5-3).
+        assert len(operations)==1 and operations[0].status=='settled' and operations[0].settled_usd=='0.01'

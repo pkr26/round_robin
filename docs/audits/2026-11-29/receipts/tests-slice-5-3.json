@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "entry": "tests-slice-5-3",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_research.py::test_a_successful_public_search_settles_at_its_fixed_price",
+  "legacy_check": null,
+  "closed_by": "x-budget-admission-1",
+  "inputs": {
+    "sha256": "4901bbee3eac5f7492829972ef3d66ee31b1db2667755fbb48233a709d620f14",
+    "files": 1210
+  },
+  "recorded_at": "2026-12-15T12:48:48+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_research.py::test_a_successful_public_search_settles_at_its_fixed_price"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:48:06+00:00",
+      "seconds": 1.025,
+      "nodes": {
+        "backend/tests/register/test_register_research.py::test_a_successful_public_search_settles_at_its_fixed_price": "passed"
+      },
+      "files": {},
+      "output_sha256": "e75d20016bc225855a345c20cb8ce6d4e5b2b7627442d8c0cc0172b700bedb30",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (49 expected-failure, 1 requires-live-conformance, 246 needs-port, 55 needs-reproduction, 18 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n1 passed in 0.80s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "searches: 3 statuses: ['settled'] reserved each: ['0.01']",
+        "--require",
+        "+1 day    owner daily exposure=0  monthly exposure=0.03",
+        "--require",
+        "+31 days  owner daily exposure=0  monthly exposure=0",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_search_exposure_ratchet.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:48:07+00:00",
+      "seconds": 0.637,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0fdefc867c77cd9a886fe258ba72cd4166c810199f74484cfc2d49c12eac304",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_search_exposure_ratchet.py": "5c19d2c3877a72a26501c107f8f911ccb1afc668837bab6e7a72c313855c0046"
+      },
+      "output_sha256": "902dcc689658fcc626809711e58aa5ed482d3397e9bbb206b9353b559e5b628c",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nsearches: 3 statuses: ['settled'] reserved each: ['0.01']\n  same day  owner daily exposure=0.03  monthly exposure=0.03\n  +1 day    owner daily exposure=0  monthly exposure=0.03\n  +31 days  owner daily exposure=0  monthly exposure=0\n  +365 days owner daily exposure=0  monthly exposure=0\nruns of this kind until the $10 daily cap is permanently exhausted: 333; until the $50 monthly cap: 1666"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "run 0 report usage: status=reported actual_cost=0.03 conservative_exposure_usd=0.03 unknown_ids=0",
+        "--require",
+        "ledger rows by (kind, status): {('finish_hold', 'released'): 320, ('public_search', 'settled'): 960}",
+        "--require",
+        "deployment exposure seen +1d: daily=0 monthly=9.60",
+        "--require",
+        "deployment exposure seen +40d: daily=0 monthly=0",
+        "--require",
+        "brand-new owner_new, first paid run today -> public_search $0.01: admitted; model $0.25: admitted",
+        "--forbid",
+        "('public_search', 'unknown')",
+        "<kit>/probes/audit/verify/tests-slice-5-3/probe_verify_search_ratchet.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:48:08+00:00",
+      "seconds": 15.713,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0fdefc867c77cd9a886fe258ba72cd4166c810199f74484cfc2d49c12eac304",
+        "<kit>/probes/audit/verify/tests-slice-5-3/probe_verify_search_ratchet.py": "964a3540cf116a7374aa196ad003d4e85fbbcbdd14f7d46fb1990261d0ebae4c"
+      },
+      "output_sha256": "4582f5fd2f15559e635afe817f2b34953b6c7bcc94280fa620c5211b43a466db",
+      "output_tail": "rch_unavailable_or_ineligible'], 'objectives': [{'template_id': 'comparison_v1', 'term_ids': ['term_labels'], 'queried': False, 'pages_attempted': 0, 'sources_retrieved': 0}, {'template_id': 'costs_v1', 'term_ids': ['term_labels'], 'queried': False, 'pages_attempted': 0, 'sources_retrieved': 0}, {'template_id': 'counterevidence_v1', 'term_ids': ['term_labels'], 'queried': False, 'pages_attempted': 0, 'sources_retrieved': 0}]}\nledger rows by (kind, status): {('finish_hold', 'released'): 320, ('public_search', 'settled'): 960}\n  owner_a: daily exposure 2.40 of its own $10 cap\n  owner_b: daily exposure 2.40 of its own $10 cap\n  owner_c: daily exposure 2.40 of its own $10 cap\n  owner_d: daily exposure 2.40 of its own $10 cap\ndeployment daily exposure now: 9.60\n  deployment exposure seen +1d: daily=0 monthly=9.60\n  deployment exposure seen +40d: daily=0 monthly=0\n  deployment exposure seen +400d: daily=0 monthly=0\n\nAfter backdating all research ledger rows by 40 days:\n  deployment daily exposure today: 0  monthly: 0\n  owner_new's own exposure: 0\n  brand-new owner_new, first paid run today -> public_search $0.01: admitted; model $0.25: admitted\n\nOperator remedy on search_c9704d4c07391...: status=settled metadata={'model_call': False, 'step_id': None, 'finish_role': None, 'epoch': 1, 'pricing_version': 'synthetic_price_v1', 'per_request_usd': '0.01'}\n  usage-reconcile --provider-receipt -> OperationError: Provider request identity is unresolved; only conservative booking is permitted\n  usage-reconcile --conservative-usd 0.01 -> {'operation_id': 'search_c9704d4c073916a39a04a6cfd939c15d73539dc32c70b676', 'status': 'settled', 'uncertainty_released': True}\n  owner_new after the operator's conservative booking -> public_search $0.01: admitted; model $0.25: admitted\n\nCounterfactual (same 40-day-old searches settled at their frozen $0.01 price):\n  deployment daily exposure today: 0\n  brand-new owner_new, first paid run today -> public_search $0.01: admitted; model $0.25: admitted"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_research_service.py",
+        "backend/tests/test_research_frozen_inputs.py",
+        "backend/tests/test_research_operation_journal_mutations.py",
+        "backend/tests/test_research_candidate_journal_mutations.py",
+        "backend/tests/test_research_presend_race.py",
+        "backend/tests/test_discussion_integrity.py",
+        "backend/tests/test_search_mutation_regressions.py",
+        "backend/tests/test_ledger_periods.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:48:24+00:00",
+      "seconds": 24.64,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "82feb453ca55627121e9e9c151511fc4d14f66b5717a2bb280babe8393f9324e",
+      "output_tail": "........................................................................ [ 53%]\n..............................................................           [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (49 expected-failure, 1 requires-live-conformance, 246 needs-port, 55 needs-reproduction, 18 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n134 passed, 2 warnings in 24.16s"
+    }
+  ]
+}

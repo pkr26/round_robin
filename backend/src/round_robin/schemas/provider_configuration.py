@@ -64,6 +64,13 @@ class AggregateFunding(Contract):
     deployment_monthly_usd: Money
     owner_daily_usd: Money
     owner_monthly_usd: Money
+    # The deployment's open-liability cap: the most reserved, unknown and held exposure, across every period, with which a
+    # new meeting may still start (orchestration/budget.py; budget-admission-1). Unset means the default of 5 USD.
+    deployment_open_liability_usd: Money | None = None
+
+    @model_serializer(mode="wrap")
+    def canonical(self, handler):
+        return _without_unset(handler(self), "deployment_open_liability_usd")
 
 
 class ResearchConfiguration(Contract):
@@ -124,6 +131,10 @@ class ProviderConfiguration(Contract):
             raise ValueError(f"Active time must hold intake and the proposals at their stage timeouts plus the mandatory finish tail: at least {least:g} seconds")
         if any(Decimal(value) <= 0 for value in self.aggregate_funding.model_dump().values()):
             raise ValueError("Explicit aggregate funding limits must be positive")
+        open_liability = self.aggregate_funding.deployment_open_liability_usd
+        if open_liability is not None and Decimal(open_liability) < Decimal(self.finish_policy.reserved_usd):
+            # Every meeting starts by reserving its finish money, which the open-liability cap counts (budget-admission-1).
+            raise ValueError("The open-liability cap must hold at least one meeting's finish reserve")
         from round_robin.providers.base import stage_requests
         efforts = {item["effort"] for item in stage_requests(self.stage_efforts)["stages"].values()}
         for capability in self.capabilities.values():

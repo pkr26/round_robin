@@ -126,7 +126,8 @@ def test_http_failure_shapes_retain_uncertainty_and_safe_public_codes(kind):
     else:
         with pytest.raises(ProviderFailure, match=expected) as error:
             adapter.generate(packet())
-        assert 'secret' not in str(error.value) and error.value.may_have_sent
+        # A connection that was never made sent nothing (budget-admission-1); every other shape may have been sent.
+        assert 'secret' not in str(error.value) and error.value.may_have_sent is (kind != 'connect')
         if kind == 'invalid_retry': assert error.value.retry_after == 3
     assert len(seen) == 1
 

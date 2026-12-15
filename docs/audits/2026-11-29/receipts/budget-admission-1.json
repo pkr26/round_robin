@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "entry": "budget-admission-1",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_unknown_spend_counts_in_its_own_period_only",
+  "legacy_check": null,
+  "closed_by": "x-budget-admission-1",
+  "inputs": {
+    "sha256": "4901bbee3eac5f7492829972ef3d66ee31b1db2667755fbb48233a709d620f14",
+    "files": 1210
+  },
+  "recorded_at": "2026-12-15T12:48:06+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_unknown_spend_counts_in_its_own_period_only"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:44:50+00:00",
+      "seconds": 3.012,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_unknown_spend_counts_in_its_own_period_only": "passed"
+      },
+      "files": {},
+      "output_sha256": "d244e98ffb30754fd6d802b28285caa9aa3994603bf452bdbd30648a705af0e0",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (49 expected-failure, 1 requires-live-conformance, 246 needs-port, 55 needs-reproduction, 18 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n1 passed in 2.72s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "ConnectError (DNS/refused: nothing sent)   code=connection_failure     may_have_sent=False request_id=None -> worker certainty 'proven_not_sent'",
+        "--require",
+        "ConnectTimeout (TCP/TLS never completed)   code=timeout                may_have_sent=False request_id=None -> worker certainty 'proven_not_sent'",
+        "--require",
+        "ReadTimeout before response headers        code=timeout                may_have_sent=True request_id=None -> worker certainty 'unknown'",
+        "<kit>/probes/audit/verify/budget-admission-1/probes/p3_transport_classification.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:44:53+00:00",
+      "seconds": 0.272,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0fdefc867c77cd9a886fe258ba72cd4166c810199f74484cfc2d49c12eac304",
+        "<kit>/probes/audit/verify/budget-admission-1/probes/p3_transport_classification.py": "50b1b9d84af2976957de124c185294bd1fb62ed38f0219a935257cfd34d3039f"
+      },
+      "output_sha256": "36231aa3ba41d2978832d6d99318196da11dc745926d44f12411259b1b5f95b3",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nConnectError (DNS/refused: nothing sent)   code=connection_failure     may_have_sent=False request_id=None -> worker certainty 'proven_not_sent'\nConnectTimeout (TCP/TLS never completed)   code=timeout                may_have_sent=False request_id=None -> worker certainty 'proven_not_sent'\nReadTimeout before response headers        code=timeout                may_have_sent=True request_id=None -> worker certainty 'unknown'\nHTTP 400 invalid request                   code=provider_rejected_request may_have_sent=True request_id=req_400 -> worker certainty 'unknown'\nHTTP 404 model not found                   code=model_unavailable      may_have_sent=True request_id=req_404 -> worker certainty 'unknown'"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "google/proposal attempt=failed certainty=proven_not_sent request_id=None step_error=connection_failure",
+        "--require",
+        "daily window +400 days: $0.0000",
+        "--forbid",
+        "certainty=unknown request_id=None",
+        "<kit>/probes/audit/verify/budget-admission-1/probes/p2_nocharge_failures.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:44:53+00:00",
+      "seconds": 1.438,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0fdefc867c77cd9a886fe258ba72cd4166c810199f74484cfc2d49c12eac304",
+        "<kit>/probes/audit/verify/budget-admission-1/probes/p2_nocharge_failures.py": "e4ab07f35013158f96733728468bf79f42a37355b5782c764a8aeb3a7f594fd2"
+      },
+      "output_sha256": "33f3e7def5f6d7a2eb3a72a8434a4c431c2b534eb37997eda7e7c0b65da82fdd",
+      "output_tail": "nknown  reserved=    0.074865 settled=None | openai/proposal attempt=unknown certainty=unknown request_id=req_401_run_fault1 step_error=authentication\n  ledger model       status=unknown  reserved=    0.149223 settled=None | anthropic/proposal attempt=unknown certainty=unknown request_id=req_429_run_fault1_proposal_24582 step_error=rate_limit\n  ledger model       status=settled  reserved=   0.0748575 settled=0 | google/proposal attempt=failed certainty=proven_not_sent request_id=None step_error=connection_failure\n  ledger model       status=unknown  reserved=    0.149343 settled=None | anthropic/proposal attempt=unknown certainty=unknown request_id=req_429_run_fault1_proposal_24622 step_error=rate_limit\n  ledger model       status=settled  reserved=   0.0749175 settled=0 | google/proposal attempt=failed certainty=proven_not_sent request_id=None step_error=connection_failure\nunknown exposure from this one meeting: $0.3734; daily window +400 days: $0.0000\n  openai/proposal (authentication, request_id=req_401_run_fault1): receipt -> {'operation_id': 'attempt_83e9946b2c1f45738cb348baf8616da1', 'status': 'settled', 'uncertainty_released': True}; booking 0 -> {'operation_id': 'attempt_83e9946b2c1f45738cb348baf8616da1', 'status': 'settled', 'uncertainty_released': True}\n  anthropic/proposal (rate_limit, request_id=req_429_run_fault1_proposal_24582): receipt -> {'operation_id': 'attempt_40705ea29cc74258b6879082dd59546c', 'status': 'settled', 'uncertainty_released': True}; booking 0 -> {'operation_id': 'attempt_40705ea29cc74258b6879082dd59546c', 'status': 'settled', 'uncertainty_released': True}\n  anthropic/proposal (rate_limit, request_id=req_429_run_fault1_proposal_24622): receipt -> {'operation_id': 'attempt_ca2197cc77f44cd38872a75b8507bbc6', 'status': 'settled', 'uncertainty_released': True}; booking 0 -> {'operation_id': 'attempt_ca2197cc77f44cd38872a75b8507bbc6', 'status': 'settled', 'uncertainty_released': True}\nafter operator attempts: daily window +400 days: $0.0000"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "openai DNS/connect failure (provably unsent): run=failed:intake_unavailable unknown_rows=0 ($0.0000)",
+        "--require",
+        "openai connect timeout (provably unsent): run=failed:intake_unavailable unknown_rows=0 ($0.0000)",
+        "--forbid",
+        "after release attempt=$0.1",
+        "--forbid",
+        "after release attempt=$0.4",
+        "<kit>/probes/audit/verify/budget-admission-1/probes/v2_failure_feeders_real_worker.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:44:55+00:00",
+      "seconds": 2.008,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0fdefc867c77cd9a886fe258ba72cd4166c810199f74484cfc2d49c12eac304",
+        "<kit>/probes/audit/verify/budget-admission-1/probes/v2_failure_feeders_real_worker.py": "43d3ed69c8490fea13602ab36aeefdc231c61de3f8c823b7ac5943a69fb2d73e"
+      },
+      "output_sha256": "0659c67d394e4920f5e99377a031a41ff66723b8859e0e7085a37524814611fc",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nopenai DNS/connect failure (provably unsent): run=failed:intake_unavailable unknown_rows=0 ($0.0000) error_codes={} has_request_id={} | zero-receipt release: released=0 refused={} | daily exposure +400d after release attempt=$0.0000\nopenai connect timeout (provably unsent): run=failed:intake_unavailable unknown_rows=0 ($0.0000) error_codes={} has_request_id={} | zero-receipt release: released=0 refused={} | daily exposure +400d after release attempt=$0.0000\nopenai read timeout before headers: run=failed:intake_unavailable unknown_rows=2 ($0.1499) error_codes={'timeout': 2} has_request_id={False: 2} | zero-receipt release: released=0 refused={'Provider request identity is unresolved; only conservative b': 2} | daily exposure +400d after release attempt=$0.0000\nopenai HTTP 429 with x-request-id: run=failed:intake_unavailable unknown_rows=2 ($0.1500) error_codes={'rate_limit': 2} has_request_id={True: 2} | zero-receipt release: released=2 refused={} | daily exposure +400d after release attempt=$0.0000\nanthropic HTTP 529 with request-id: run=completed_with_limitations:protocol_complete unknown_rows=3 ($0.4576) error_codes={'transient': 3} has_request_id={True: 3} | zero-receipt release: released=3 refused={} | daily exposure +400d after release attempt=$0.0000\ngoogle HTTP 503 (no request id header): run=completed_with_limitations:protocol_complete unknown_rows=2 ($0.1498) error_codes={'transient': 2} has_request_id={False: 2} | zero-receipt release: released=0 refused={'Provider request identity is unresolved; only conservative b': 2} | daily exposure +400d after release attempt=$0.0000\ngoogle HTTP 429 (no request id header): run=completed_with_limitations:protocol_complete unknown_rows=2 ($0.1498) error_codes={'rate_limit': 2} has_request_id={False: 2} | zero-receipt release: released=0 refused={'Provider request identity is unresolved; only conservative b': 2} | daily exposure +400d after release attempt=$0.0000"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "owner daily exposure +40d: 0 | monthly +40d: 0",
+        "<kit>/probes/audit/units/docs-eng-failure-ops/probes/probe_unknown_ratchet.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:44:57+00:00",
+      "seconds": 1.42,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0fdefc867c77cd9a886fe258ba72cd4166c810199f74484cfc2d49c12eac304",
+        "<kit>/probes/audit/units/docs-eng-failure-ops/probes/probe_unknown_ratchet.py": "9f78549b4f7b7484d35f4607e30aff17158ed05514676d00e7fa11b4f691e164"
+      },
+      "output_sha256": "280aa235a52b059be751a8b12330b2da6105d4627cf894ac7b8e1b2fa7b0be7a",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nrun1 status: failed intake_unavailable\n  ledger finish_run_one finish_hold released reserved 0 settled None\n  ledger attempt_87b1928c model unknown reserved 0.095374 settled None\n  ledger attempt_dc1426f7 model unknown reserved 0.095454 settled None\n  attempt attempt_87b1928c unknown unknown provider_request_id= None\n  attempt attempt_dc1426f7 unknown unknown provider_request_id= None\nunknown operations after two HTTP 429 responses: 2\nprovider-receipt reconcile refused: Provider request identity is unresolved; only conservative booking is permitted\nconservative booking: {'operation_id': 'attempt_87b1928c835446a0b37000f5819710f1', 'status': 'unknown', 'uncertainty_released': False}\nowner daily exposure +40d: 0 | monthly +40d: 0\nrun2: status=failed stop_reason=owner_daily_budget_exhausted owner unknown exposure=0.190828\nrun3: status=failed stop_reason=owner_daily_budget_exhausted owner unknown exposure=0.190828\nrun4: status=failed stop_reason=owner_daily_budget_exhausted owner unknown exposure=0.190828\nrun5: status=failed stop_reason=owner_daily_budget_exhausted owner unknown exposure=0.190828\nrun6: status=failed stop_reason=owner_daily_budget_exhausted owner unknown exposure=0.190828\nrun7: status=failed stop_reason=owner_daily_budget_exhausted owner unknown exposure=0.190828\nwith header: attempt unknown provider_request_id= req_abc123 ledger unknown 0.095368\nhand-written receipt reconcile: {'operation_id': 'attempt_9150ee2444a049309626b3f79752cb44', 'status': 'settled', 'uncertainty_released': True}"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "day 30: completed=3/3 denied=0",
+        "--require",
+        "next morning: daily exposure before any work=$0.0000 (cap $10)",
+        "--forbid",
+        "denied=1",
+        "--forbid",
+        "denied=2",
+        "--forbid",
+        "denied=3",
+        "<kit>/probes/audit/side/units/budget-admission/probes/probe_unknown_accumulation.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:44:58+00:00",
+      "seconds": 13.622,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0fdefc867c77cd9a886fe258ba72cd4166c810199f74484cfc2d49c12eac304",
+        "<kit>/probes/audit/side/units/budget-admission/probes/probe_unknown_accumulation.py": "7820da3798a2111c9e422b498708dde7f9468666e5b557c9707ab21fecdfd9da"
+      },
+      "output_sha256": "fb2e2c8341c147ab6b73a68dbce6a5052c39403a39efbc6b89558127d97eaf05",
+      "output_tail": " held=$0.00 | end-of-day daily exposure=$1.1118\n         next morning: daily exposure before any work=$0.0000 (cap $10)\nday 22: completed=3/3 denied=0 ['completed:protocol_complete'] | lifetime unknown=$0.0000 held=$0.00 | end-of-day daily exposure=$1.1118\n         next morning: daily exposure before any work=$0.0000 (cap $10)\nday 23: completed=3/3 denied=0 ['completed:protocol_complete'] | lifetime unknown=$0.0000 held=$0.00 | end-of-day daily exposure=$1.1118\n         next morning: daily exposure before any work=$0.0000 (cap $10)\nday 24: completed=3/3 denied=0 ['completed:protocol_complete'] | lifetime unknown=$0.0000 held=$0.00 | end-of-day daily exposure=$1.1118\n         next morning: daily exposure before any work=$0.0000 (cap $10)\nday 25: completed=3/3 denied=0 ['completed:protocol_complete'] | lifetime unknown=$0.0000 held=$0.00 | end-of-day daily exposure=$1.1118\n         next morning: daily exposure before any work=$0.0000 (cap $10)\nday 26: completed=3/3 denied=0 ['completed:protocol_complete'] | lifetime unknown=$0.0000 held=$0.00 | end-of-day daily exposure=$1.1118\n         next morning: daily exposure before any work=$0.0000 (cap $10)\nday 27: completed=3/3 denied=0 ['completed:protocol_complete'] | lifetime unknown=$0.0000 held=$0.00 | end-of-day daily exposure=$1.1118\n         next morning: daily exposure before any work=$0.0000 (cap $10)\nday 28: completed=3/3 denied=0 ['completed:protocol_complete'] | lifetime unknown=$0.0000 held=$0.00 | end-of-day daily exposure=$1.1118\n         next morning: daily exposure before any work=$0.0000 (cap $10)\nday 29: completed=3/3 denied=0 ['completed:protocol_complete'] | lifetime unknown=$0.0000 held=$0.00 | end-of-day daily exposure=$1.1118\n         next morning: daily exposure before any work=$0.0000 (cap $10)\nday 30: completed=3/3 denied=0 ['completed:protocol_complete'] | lifetime unknown=$0.0000 held=$0.00 | end-of-day daily exposure=$1.1118\n         next morning: daily exposure before any work=$0.0000 (cap $10)"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "PART 3: day 41 after release: [('completed:protocol_complete', 3)]",
+        "<kit>/probes/audit/verify/budget-admission-1/probes/v1_lockout_then_operator_release.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:45:12+00:00",
+      "seconds": 19.184,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0fdefc867c77cd9a886fe258ba72cd4166c810199f74484cfc2d49c12eac304",
+        "<kit>/probes/audit/verify/budget-admission-1/probes/v1_lockout_then_operator_release.py": "824883fb0ac3236622413007b69491e3616258338acfbfd125f96b7d9b96279f"
+      },
+      "output_sha256": "135a8c0eca46dd4e8779b9d2961003d89e2ae5c1b903c0d4baedea4dfb00ac70",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nPART 1: unknown rows=0 kinds=Counter() exposure today before work=$0.0000 (cap $10)\nPART 1: unknown rows with a recorded provider_request_id=0/0\nPART 2: operator receipts filed=0 released=0 refused={}; exposure today before work=$0.0000\nPART 3: day 41 after release: [('completed:protocol_complete', 3)]"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "day 30: completed 3/3 ['completed:protocol_complete']",
+        "--forbid",
+        "budget_exhausted",
+        "<kit>/probes/audit/verify/budget-admission-1/probes/p1_ratchet_live_path.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:45:31+00:00",
+      "seconds": 35.762,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0fdefc867c77cd9a886fe258ba72cd4166c810199f74484cfc2d49c12eac304",
+        "<kit>/probes/audit/verify/budget-admission-1/probes/p1_ratchet_live_path.py": "651ae5095f44de3365816fe2e502e7734dd66fc6e5156c3724914ab852c3240b"
+      },
+      "output_sha256": "25c3ac6c0d37a811a60cee76d993b5505a56ecf900f23c6135bb21e429e9887f",
+      "output_tail": "_complete'] | real settled model spend today $0.3388 | lifetime unknown rows=0 $0.0000 | daily exposure $0.3388/10\nday 24: completed 3/3 ['completed:protocol_complete'] | real settled model spend today $0.3388 | lifetime unknown rows=0 $0.0000 | daily exposure $0.3388/10\nday 25: completed 3/3 ['completed:protocol_complete'] | real settled model spend today $0.3388 | lifetime unknown rows=0 $0.0000 | daily exposure $0.3388/10\nday 26: completed 3/3 ['completed:protocol_complete'] | real settled model spend today $0.3388 | lifetime unknown rows=0 $0.0000 | daily exposure $0.3388/10\nday 27: completed 3/3 ['completed:protocol_complete'] | real settled model spend today $0.3388 | lifetime unknown rows=0 $0.0000 | daily exposure $0.3388/10\nday 28: completed 3/3 ['completed:protocol_complete'] | real settled model spend today $0.3388 | lifetime unknown rows=0 $0.0000 | daily exposure $0.3388/10\nday 29: completed 3/3 ['completed:protocol_complete'] | real settled model spend today $0.3388 | lifetime unknown rows=0 $0.0000 | daily exposure $0.3388/10\nday 30: completed 3/3 ['completed:protocol_complete'] | real settled model spend today $0.3388 | lifetime unknown rows=0 $0.0000 | daily exposure $0.3388/10\nunknown rows by (provider, attempt status, certainty, has_request_id): {}\nlifetime real settled model spend $10.1629 vs permanent unknown $0.0000\nTraceback (most recent call last):\n  File \"<repo>/.rr-probes/run_kit_probe.py\", line 185, in <module>\n    runpy.run_path(str(probe), run_name=\"__main__\")\n  File \"<frozen runpy>\", line 287, in run_path\n  File \"<frozen runpy>\", line 98, in _run_module_code\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-bf8qtjus/p1_ratchet_live_path.py\", line 264, in <module>\n    main()\n  File \"/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-bf8qtjus/p1_ratchet_live_path.py\", line 233, in main\n    sample = unknown[0]\n             ~~~~~~~^^^\nIndexError: list index out of range"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_ledger_periods.py",
+        "backend/tests/test_exhaustive_runtime_ledger.py",
+        "backend/tests/test_orchestration.py",
+        "backend/tests/test_audit_runtime_fixes.py",
+        "backend/tests/test_ledger_exposure_period_regressions.py",
+        "backend/tests/test_operations.py",
+        "backend/tests/test_reconciliation_mutation_regressions.py",
+        "backend/tests/test_exhaustive_runtime_provider_boundaries.py",
+        "backend/tests/test_text_finish_pre_send_regressions.py",
+        "backend/tests/test_text_finish_real_correction_regressions.py",
+        "backend/tests/test_provider_outcomes.py",
+        "backend/tests/test_provider_dns_worker_regressions.py",
+        "backend/tests/test_run_liveness.py",
+        "backend/tests/test_deep_operator.py",
+        "backend/tests/test_operator_funding_policy_mutations.py",
+        "backend/tests/test_provider_configuration.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:46:07+00:00",
+      "seconds": 52.346,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "fe81df9b9083f0dce9d4c3022a092915dcc17e87d7e4e78850fbb045b1f6549c",
+      "output_tail": " 8%]\n........................................................................ [ 17%]\n........................................................................ [ 26%]\n........................................................................ [ 34%]\n........................................................................ [ 43%]\n........................................................................ [ 52%]\n........................................................................ [ 60%]\n........................................................................ [ 69%]\n........................................................................ [ 78%]\n........................................................................ [ 86%]\n........................................................................ [ 95%]\n.....................................                                    [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (49 expected-failure, 1 requires-live-conformance, 246 needs-port, 55 needs-reproduction, 18 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n829 passed, 2 warnings in 50.66s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T12:46:59+00:00",
+      "seconds": 67.05,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "09419186914d76f089f78b5a9fdf2066574a31b08a00df3d139d2e45b4e142f6",
+      "output_tail": ".0, full_completed_pct=94.0, failed_pct=0.0, intake_unavailable_pct=0.0, correct_pick_pct=0.0, wrong_pick_pct=96.0, missed_pct=2.0, proposal_correct_pct=83.33, correction_pct=39.0, mean_calls=6.78, mean_repairs=0, mean_identical_body_retries=0, over_footprint_first_attempt_pct=0.0, median_first_footprint=7135\n   status {'completed': 94, 'completed_with_limitations': 6}; stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 7 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 7 chaos scenario(s) in 66.6s on 8 worker processes."
+    }
+  ]
+}

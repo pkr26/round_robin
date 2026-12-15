@@ -33,7 +33,9 @@ def test_search_operations_survive_third_request_interruption_and_recovery(resea
         operations = {row.id: row for row in session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id, BudgetOperation.kind == "public_search"))}
         assert set(operations) == set(ids)
         assert all(operations[identity].kind == "public_search" for identity in ids)
-        assert [operations[identity].status for identity in ids] == ["unknown", "unknown", "reserved"]
+        # The two completed searches settled at their frozen price; the third, interrupted after it was sent, is still
+        # reserved (budget-admission-1, tests-slice-5-3).
+        assert [operations[identity].status for identity in ids] == ["settled", "settled", "reserved"]
         assert all(operations[identity].metadata_json.get("model_call") is False for identity in ids)
         events = list(session.scalars(select(Event).where(Event.run_id == run.id, Event.event_type == "research.query_authorized").order_by(Event.sequence)))
         plan = run.configuration["research_plan"]
@@ -47,6 +49,7 @@ def test_search_operations_survive_third_request_interruption_and_recovery(resea
         run = session.get(Run, "run_local")
         assert run.configuration["research_state"] == "done"
         assert run.configuration["research_operation_ids"] == ids
-        assert all(session.get(BudgetOperation, identity).status == "unknown" for identity in ids)
+        # Only the crash-ambiguous send stays unknown; the completed ones keep their settled price.
+        assert [session.get(BudgetOperation, identity).status for identity in ids] == ["settled", "settled", "unknown"]
     assert not service.execute_research("run_local", session_factory=research_run, search=search)
     assert len(search.queries) == 3

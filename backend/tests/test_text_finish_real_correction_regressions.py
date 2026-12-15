@@ -10,7 +10,7 @@ from round_robin.orchestration.controller import _reserve_correction
 from sqlalchemy import select
 
 
-def test_real_funded_policy_preserves_surplus_across_correction_and_two_transfers(factory, monkeypatch):
+def test_real_funded_policy_funds_correction_and_releases_its_unusable_surplus(factory, monkeypatch):
     monkeypatch.setattr('round_robin.orchestration.configuration.verify_frozen_configuration', lambda _: None)
     run_id = correction_candidate(factory)
     with factory.begin() as session:
@@ -31,7 +31,9 @@ def test_real_funded_policy_preserves_surplus_across_correction_and_two_transfer
             session.flush()
             authorize_operation(session, run, f'correction_{role}_attempt', 'model', '0.10', step=step, finish_role=role)
         checked_finish_hold(session, run, lock=True)
-        assert Decimal(hold.reserved_usd) == Decimal('0.27')
+        # With no final role left to draw on it, the 0.27 the two transfers left can fund nothing, so it is released at
+        # once and only the two calls count (budget-admission-1).
+        assert Decimal(hold.reserved_usd) == Decimal('0') and hold.status == 'held'
         assert hold.metadata_json['roles_remaining'] == []
         operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run_id)))
-        assert operations_exposure(operations) == Decimal('0.47')
+        assert operations_exposure(operations) == Decimal('0.20')

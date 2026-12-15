@@ -46,4 +46,5 @@ def test_validated_candidates_are_saved_before_fetch_and_survive_interruption(re
         assert run.configuration["research_candidates"] == transport.snapshots[-1][1]["research_candidates"]
         operations = list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id,
                                                                          BudgetOperation.kind == "public_search")))
-        assert len(operations) == 1 and operations[0].status == "unknown"
+        # The search completed before the interruption, so it settled at its frozen price (budget-admission-1).
+        assert len(operations) == 1 and operations[0].status == "settled" and operations[0].settled_usd == "0.01"
