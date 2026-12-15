@@ -3,11 +3,20 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal, Self
 
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import AwareDatetime, Field, model_serializer, model_validator
 
 from .common import Contract, Money, Rate, ShortText
 from .contributions import Provider
 from .preflight import FinishPolicy, Limits
+
+
+def _without_unset(data: dict, *names: str) -> dict:
+    """Leave an optional field out of the canonical dump while it is unset, so that a file which does not use it keeps the
+    hash a run froze before the field existed (operator_configuration_hash, orchestration/configuration.py)."""
+    for name in names:
+        if data.get(name) is None:
+            data.pop(name, None)
+    return data
 
 
 class Pricing(Contract):
@@ -19,11 +28,35 @@ class Pricing(Contract):
     effective_date: date
 
 
+#: A reasoning effort level; providers/base.py REASONING_EFFORTS lists them, lowest first.
+Effort = Literal["low", "medium", "high"]
+#: The stages whose requests take a per-stage effort (providers/base.py STAGE_REQUESTS).
+StageName = Literal["intake", "proposal", "critique", "evidence_review", "revision", "synthesis", "audit"]
+
+
 class Capabilities(Contract):
     structured_text: Literal[True]
     context_window_tokens: int = Field(ge=8192, le=2000000, strict=True)
     verified_at: AwareDatetime
     evidence_version: ShortText
+    # The reasoning efforts the pinned model accepts through its vendor's control (OpenAI reasoning.effort, Anthropic
+    # output_config.effort with adaptive thinking, Gemini thinkingConfig.thinkingLevel). Unset means all three, which
+    # every current flagship accepts; an empty list declares a model that takes no reasoning control (a non-reasoning
+    # OpenAI model, Gemini 2.5, Claude Haiku 4.5), whose requests then carry none.
+    reasoning_efforts: list[Effort] | None = Field(default=None, max_length=3)
+
+    @model_validator(mode="after")
+    def distinct_efforts(self) -> Self:
+        if self.reasoning_efforts is not None and len(set(self.reasoning_efforts)) != len(self.reasoning_efforts):
+            raise ValueError("Declare each accepted reasoning effort once")
+        return self
+
+    @model_serializer(mode="wrap")
+    def canonical(self, handler):
+        return _without_unset(handler(self), "reasoning_efforts")
+
+    def accepted_efforts(self) -> list[str]:
+        return ["low", "medium", "high"] if self.reasoning_efforts is None else list(self.reasoning_efforts)
 
 
 class AggregateFunding(Contract):
@@ -62,6 +95,13 @@ class ProviderConfiguration(Contract):
     expires_at: AwareDatetime
     fallbacks: dict[Literal["intake", "synthesis", "audit"], list[Provider]]
     research: ResearchConfiguration = Field(default_factory=ResearchConfiguration)
+    # Per-stage reasoning effort, frozen with each run (prompt-context-engineering-1). A stage it does not name keeps its
+    # default (providers/base.py STAGE_REQUESTS), and its output cap follows the effort.
+    stage_efforts: dict[StageName, Effort] | None = None
+
+    @model_serializer(mode="wrap")
+    def canonical(self, handler):
+        return _without_unset(handler(self), "stage_efforts")
 
     @model_validator(mode="after")
     def complete_three_provider_scope(self) -> Self:
@@ -78,4 +118,10 @@ class ProviderConfiguration(Contract):
             raise ValueError("Protected finishing resources must fit inside original run limits")
         if any(Decimal(value) <= 0 for value in self.aggregate_funding.model_dump().values()):
             raise ValueError("Explicit aggregate funding limits must be positive")
+        from round_robin.providers.base import stage_requests
+        efforts = {item["effort"] for item in stage_requests(self.stage_efforts)["stages"].values()}
+        for capability in self.capabilities.values():
+            accepted = capability.accepted_efforts()
+            if accepted and not efforts <= set(accepted):
+                raise ValueError("Every stage's reasoning effort must be one the configured model accepts")
         return self

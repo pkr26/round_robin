@@ -44,7 +44,7 @@ from experiments.cases import substantive_fingerprint, reject_development_overla
 from experiments.journal import Journal, JournalError, canonical
 from experiments.runner import JournalBudget, Policy, PolicyError, _exact_money, money
 from round_robin.database.models import utcnow
-from round_robin.providers.base import OUTPUT_TOKENS, PROVIDERS, ProviderFailure, ProviderRequest, ProviderResult
+from round_robin.providers.base import LEGACY_OUTPUT_TOKENS, PROVIDERS, ProviderFailure, ProviderRequest, ProviderResult
 from round_robin.providers.http import HTTPProvider, request_contract_hash
 from round_robin.orchestration.protocol import correction_required, policy_descriptor, recovery_fits, next_stage
 from round_robin.research.calculator import lifecycle_total
@@ -488,7 +488,9 @@ class FundedStudyRunner:
                         configuration=deepcopy(discussion_snapshot if discussion_snapshot is not None else current_run.configuration))
                     issues = [] if stage == "proposal" else [item for item in discussion_issues(context_run) if item["severity"] in {"material", "critical"} and item["status"] in {"open", "answered_pending_review"}]
                     assessments = current_assessments(context_run, {snapshot["id"]: snapshot for snapshot in snapshots}, now=self.manifest.frozen_at)
-                    request = ProviderRequest(run_id, step_id, stage, step_id, case.brief.model_dump(mode="json"), snapshots, scoped_peers, frozenset(allowed), OUTPUT_TOKENS[stage], timeout, bool(repair_diagnostics), tuple(calculations), tuple(claims), cost_as_of=cost_as_of.isoformat(),
+                    # The retired study runner (decision D5) keeps the caps it was built with; the product's per-stage
+                    # limits (prompt-context-engineering-1) apply to meetings, not to this runner.
+                    request = ProviderRequest(run_id, step_id, stage, step_id, case.brief.model_dump(mode="json"), snapshots, scoped_peers, frozenset(allowed), LEGACY_OUTPUT_TOKENS[stage], timeout, bool(repair_diagnostics), tuple(calculations), tuple(claims), cost_as_of=cost_as_of.isoformat(),
                         repair_diagnostics=repair_diagnostics, open_objections=tuple(issues), assessments=tuple(assessments))
                     packet = request.packet()
                     adapter = self.providers[current_provider]

@@ -33,7 +33,8 @@ def no_network(monkeypatch):
         ("proposal", 300, 35),
         ("synthesis", 200, 55),
         ("audit", 75, 50),
-        ("proposal", 600, 90),
+        # The proposal stage's own timeout (providers/base.py STAGE_REQUESTS) bounds a call with time to spare.
+        ("proposal", 600, 240),
         ("proposal", 265.5, 0.5),
     ],
 )

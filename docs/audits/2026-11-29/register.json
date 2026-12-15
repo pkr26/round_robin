@@ -1853,6 +1853,15 @@
       "settled_by": "rd-33-live-screening",
       "status": "requires-live-conformance",
       "evidence": null
+    },
+    {
+      "id": "LC-2",
+      "finding": "prompt-context-engineering-1",
+      "what": "Whether each vendor's pinned flagship accepts the reasoning controls exactly as sent (OpenAI reasoning.effort; Anthropic output_config.effort with thinking {\"type\": \"adaptive\"}; Gemini generationConfig.thinkingConfig.thinkingLevel as LOW, MEDIUM or HIGH), and how often real reasoning truncates at the frozen per-stage caps. The offline checks prove the bodies follow each vendor's public reference and that a truncation is never resent unchanged, but only a live call shows a vendor accepting a field, and the reasoning allowances are priors.",
+      "live_check": "Phase 0b calibration (IMPROVEMENT_PLAN 4.10, A0b.5): one call per vendor and stage at each effort records acceptance, reasoning tokens per stage and effort, and the truncation rate at the frozen caps; a rejected field or a truncation rate above the plan's budget reopens the entry.",
+      "settled_by": "x-audit-history-trajectory-1-live",
+      "status": "requires-live-conformance",
+      "evidence": null
     }
   ],
   "entries": [
@@ -2106,7 +2115,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 7,
-      "status": "expected-failure",
+      "status": "passing",
       "test": "backend/tests/register/test_register_providers.py::test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged",
       "legacy_check": null,
       "probes": [
@@ -2122,11 +2131,11 @@
       "location": "backend/src/round_robin/providers/base.py:15",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 0e18f4b: python -m pytest --runxfail backend/tests/register/test_register_providers.py::test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged fails with DefectStillPresent: No reasoning, thinking or effort control is sent to ['openai', 'anthropic', 'google']; hidden reasoning shares the small output cap. At 0e18f4b the kit probes reproduce their recorded outputs: probe_reasoning_budget sends no control, caps of 2,048 to 4,096 tokens, and the worker retries a truncated synthesis with the same 4,096-token cap until the run ends synthesis_unavailable; probe_refute shows the fixed caps, the cap and 90 s bounds rejected and every run dead at intake from 2,000 hidden reasoning tokens; probe_stage_paths ends S1 synthesis_unavailable, S2 independent_audit_incomplete_or_negative and S3 insufficient_independent_proposals; probe_live_reasoning_truncation fails the same ways in live mode. Tier 0's C3 at 500 meetings recorded 53.2% with a recommendation, 35.8% intake deaths and 1.844 identical-body retries per meeting. Fixed by x-prompt-context-engineering-1 (docs/adr/0007-a-truncated-answer-is-never-sent-again-unchanged.md). Every stage has a frozen effort, a cap of its answer budget plus that effort's reasoning allowance (6,144 tokens for intake, 16,384 for proposals, synthesis and audit, at most 24,576) and a timeout ceiling (120 s for intake, 150 s for evidence review, 240 s otherwise). Preflight freezes the table into each run (stage_requests), with the operator's optional stage_efforts, and the request contract hash binds it. The adapters send OpenAI reasoning.effort, Anthropic output_config.effort with adaptive thinking and Gemini thinkingConfig.thinkingLevel, and never a cap above the operator's billable bound. A truncated answer records its stop reason, its output and reasoning tokens and the cap and effort it was sent with; its retry lowers the effort (when reasoning took at least 60% of the output) or raises the cap by half, a moderator with neither moves to its fallback provider, and otherwise no second call is made (truncated_at_limit, which no manual Retry reopens). A missing audit verdict is retried as a repair. The rung is saved with the step whether or not the automatic retry fits, so an owner's manual Retry after an automatic retry refused by the run's time or the capacity estimate sends it too, and a run frozen before per-stage limits sends the lowered effort (review of round 1). The same check passes, strengthened with that manual-Retry path: on the round-1 tree cede6b8 it failed with DefectStillPresent: A manual Retry after a truncated audit resends the same request ((16384, 'medium')), so both paid calls fail the same way, and at 0e18f4b it still fails first with the audit's own message above. The longer stage timeouts let a call outlast its 150 s lease, so the lease now runs from the authorization and the heartbeat renews it through a deployment pause, a database error or a refused beat, ending only when the step is no longer the worker's; backend/tests/test_task_deadline.py drives the worker's own heartbeat through a 200 s call with each fault and a mid-call reconcile, which at cede6b8 discarded the paid answer as worker_lost_after_authorization. backend/tests/test_reasoning_budget.py covers acceptance (1) for every vendor and stage; (2), where a truncated answer from each vendor is retried with a different body and both attempts are recorded; (4), where a live run frozen under the old contract stops with frozen_request_contract_changed and a simulated one finishes under its frozen 2,048-4,096 caps and 90 s bound; the ladder as a property; and, as a property over the settlement of every truncated call, that no path sends a step again unchanged. 13 mutants of the fix were each killed. Tier 0 re-recorded at 500 meetings: C3 89.6% with a recommendation (from 53.2%), intake deaths 1.6% (from 35.8%), no identical-body retry in any scenario (C3 from 1.844, A1 0.132, B1 0.056, B2 0.038), and Q3 publishes no wrong pick (from 4.0%). Tier 0's simulated operator funds only 4,096 billable output tokens (frozen calibration), so its caps are all 4,096; in a measurement run with 8,192 (simulation.py unchanged) C3 had no intake death. On the fix the kit probes show: probe_reasoning_budget sends a control to every vendor and retries the truncated synthesis at 24,576 tokens after 16,384; probe_refute and probe_stage_paths complete every run with 6 sends and none truncated; probe_live_reasoning_truncation completes every reasoning scenario, while its 64,000-token-bound scenario still ends finish_money_reserve, as at 0e18f4b (cost-latency-economics-1); probe_evidence_diff exits non-zero because intake is no longer truncated twice. probe_truncation_retry.py needs the lens harness, which the kit lacks; Tier 0's C3 and its identical-body metric port it.",
       "live_check": null,
       "item_key": "x-prompt-context-engineering-1",
-      "closed_by": null,
-      "notes": null
+      "closed_by": "x-prompt-context-engineering-1",
+      "notes": "Its registered check covers the automatic retry and, since round 2 of the item, an owner's manual Retry after an automatic retry that did not fit. Its live half, whether each vendor accepts the reasoning controls as sent on the pinned models and how often real reasoning truncates at the frozen caps, is the register's live check LC-2, settled by x-audit-history-trajectory-1-live (Phase 0b calibration, A0b.5)."
     },
     {
       "id": "prompt-context-engineering-12",
@@ -9389,8 +9398,8 @@
       "severity": "low",
       "class": "fix when the module is touched, or delete with it",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "passing",
+      "test": "backend/tests/register/test_register_runtime.py::test_a_late_task_shortens_or_yields_its_call_and_an_interrupted_call_keeps_its_request_id",
       "legacy_check": null,
       "probes": [
         "probes/audit/units/docs-eng-failure-ops/probes/probe_task_deadline.py",
@@ -9400,10 +9409,10 @@
       "location": "backend/src/round_robin/worker/tasks.py:65",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Ported from the kit's probe_task_deadline.py and the verifier's verify_f7_deadline_identity.py, and reproduced on the parent commit 0e18f4b: with only this check added, linked as expected-failure, python -m pytest --runxfail backend/tests/register/test_register_runtime.py::test_a_late_task_shortens_or_yields_its_call_and_an_interrupted_call_keeps_its_request_id fails with DefectStillPresent: After a 30 s claim the provider is handed 90 s: the 115 s soft limit lands inside the call, and the receipt loses its persistence time. With each assertion checked on its own at 0e18f4b, 10 s of task time left still sent the call (one attempt, step succeeded), and a soft-limit interrupt inside the real adapter after the response headers stored provider_request_id None. verify_f7_deadline_identity.py reproduces its recorded output there: a 4 s delay still hands 90 s, the soft-limit attempt has no request ID, and its provider-receipt reconcile is refused. probe_task_deadline.py can no longer run as written: its two-argument check_eligible stand-in has no receipt keyword, which concurrency-durability-1 added. At 0e18f4b a worker claim on PostgreSQL waits for as long as another session holds the step's row lock (15 s in the item's probe). Fixed by x-prompt-context-engineering-1 (docs/adr/0007-a-truncated-answer-is-never-sent-again-unchanged.md). A call's deadline is the least of its stage timeout, the run's remaining active time less its tail and 25 s, and the model-call task's remaining soft time less 20 s of persistence and 5 s of cleanup, measured from the task's start and again just before sending. With under 30 s left at the claim the worker yields without authorizing, and a fresh task takes the step; with under 30 s left just before sending, the authorized call is not sent and settles as proven not sent (task_time_exhausted). The task envelope derives from the 240 s stage ceiling: soft limit 420 s, hard limit 450 s and Redis visibility 1,800 s, while advance and finalize keep 115 s and 120 s. The claim and receipt transactions bound each lock wait to 5 s on PostgreSQL (lock_timeout), and an interrupt inside the adapter keeps the request ID. The check passes. backend/tests/test_task_deadline.py covers more delays, the slow-commit clip and the not-sent settlement, and backend/tests/integration/test_audit_runtime_postgres.py::test_a_worker_claim_stalled_on_a_lock_gives_up_within_its_lock_timeout_without_sending_on_postgres shows a claim behind a held lock giving up after 5 s with nothing sent, then completing once the lock is free. verify_f7 on the fix: the soft-limit attempt keeps req_seen_in_headers and its provider-receipt reconcile settles. Its part A still prints a bound computed from a hard-coded 115 s soft limit, which no longer applies to the model-call task (420 s).",
       "live_check": null,
       "item_key": "x-prompt-context-engineering-1",
-      "closed_by": null,
+      "closed_by": "x-prompt-context-engineering-1",
       "notes": null
     },
     {

@@ -421,7 +421,7 @@ def test_a_report_error_while_authorization_finalizes_stops_only_that_run_withou
     run_id = _running(factory)
     with factory() as session:
         intake = session.scalar(select(Step.id).where(Step.run_id == run_id))
-    monkeypatch.setattr(tasks, "build_request", lambda session, run, step: (_ for _ in ()).throw(BudgetDenied("finish_time_reserve")))
+    monkeypatch.setattr(tasks, "build_request", lambda session, run, step, **options: (_ for _ in ()).throw(BudgetDenied("finish_time_reserve")))
     monkeypatch.setattr(controller, "build_report", lambda run, steps, **options: (_ for _ in ()).throw(ValueError(PRIVATE)))
     registry = _registry()
     assert execute_step(intake, session_factory=factory, adapter_registry=registry) == {"status": "policy_blocked", "code": "finish_time_reserve"}

@@ -20,7 +20,9 @@ from pydantic import ValidationError
 
 from round_robin.schemas.common import Contract
 
-from .base import MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES, MAX_CONTRIBUTION_FOOTPRINT, OUTPUT_TOKENS, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, packet_ceilings, validate_output
+from .base import (MAX_CONTRIBUTION_FOOTPRINT, MAX_INITIAL_PACKET_BYTES, MAX_OUTPUT_TOKENS_CEILING, MAX_PACKET_BYTES, OUTPUT_TOKENS, REASONING_EFFORTS,
+                   REASONING_TOKENS, STAGE_REQUESTS, TRUNCATION_LADDER, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, default_effort,
+                   packet_ceilings, validate_output)
 from .transport import DeadlineHTTPTransport, preserve_primary_http_error
 
 
@@ -35,6 +37,20 @@ STAGE_INSTRUCTIONS = {
     "audit": "Independently inspect the latest synthesis, calculations, support and all open objections. Require a justified resolution for each material concern. audit_passed requires no unresolved critical defect. Attach your own citations to your assessments; an unsupported disagreement is unknown, not a demonstrated option failure.",
 }
 KEY_NAMES = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY"}
+#: Where each vendor takes the reasoning effort (prompt-context-engineering-1; docs/adr/0007). Sources, read 2026-12-14:
+#: OpenAI Responses `reasoning.effort` (developers.openai.com/api/docs/guides/reasoning); Anthropic Messages
+#: `output_config.effort` with `thinking: {"type": "adaptive"}` (platform.claude.com/docs/en/build-with-claude/effort and
+#: .../thinking); Gemini generateContent `generationConfig.thinkingConfig.thinkingLevel`, an enum sent by name
+#: (aistudio.google.com/api-reference/generate-content; googleapis/python-genai ThinkingLevel). Each caps reasoning
+#: and answer together (max_output_tokens, max_tokens, maxOutputTokens). A model that takes no such control (a
+#: non-reasoning OpenAI model, Gemini 2.5, Claude Haiku 4.5) is declared in the operator configuration with
+#: `reasoning_efforts: []`, and its requests carry none; Gemini's thinkingBudget is never sent.
+REASONING_CONTROLS = {"openai": "reasoning.effort", "anthropic": "output_config.effort + thinking.type=adaptive",
+                      "google": "generationConfig.thinkingConfig.thinkingLevel (LOW, MEDIUM, HIGH)"}
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value <= 2 ** 63 - 1 else None
 
 
 def _decimal(value: object) -> Decimal:
@@ -98,7 +114,15 @@ def request_contract(real_model_v0: bool = False) -> dict:
         "repair_policy": {"version": "sanitized-json-paths-v2", "maximum_diagnostics": 8,
             "complete_object_required": True, "intake_requires_confirmation": True},
         "correction": {"maximum_iterations": 1, "original_limits_retained": True,
-            "current_synthesis_required": True, "independent_audit_required": True}}
+            "current_synthesis_required": True, "independent_audit_required": True},
+        # Per-stage effort, caps sized for reasoning plus the answer, per-stage timeouts and the truncation ladder
+        # (prompt-context-engineering-1; docs/adr/0007). A run frozen before them keeps its legacy limits, or, when live,
+        # fails closed on this hash with frozen_request_contract_changed.
+        "stage_requests": {"version": "stage-requests-v1", "efforts": list(REASONING_EFFORTS), "reasoning_tokens": REASONING_TOKENS,
+            "max_output_tokens_ceiling": MAX_OUTPUT_TOKENS_CEILING,
+            "stages": {stage: {"effort": item.effort, "answer_tokens": item.answer_tokens, "timeout_seconds": item.timeout_seconds} for stage, item in STAGE_REQUESTS.items()},
+            "reasoning_controls": REASONING_CONTROLS, "cap_above_billable_bound": "clipped_to_bound"},
+        "truncation_ladder": TRUNCATION_LADDER}
     if real_model_v0:
         ceilings = packet_ceilings(True)
         contract.update(max_packet_bytes=ceilings.packet_bytes, max_initial_packet_bytes=ceilings.initial_packet_bytes, max_contribution_footprint=None,
@@ -134,6 +158,36 @@ class HTTPProvider:
         _decimal(self.pricing.get("input_usd_per_million"))
         _decimal(self.pricing.get("output_usd_per_million"))
 
+    def accepted_efforts(self) -> tuple[str, ...]:
+        """The reasoning efforts the pinned model accepts (operator capability ``reasoning_efforts``, by default all three);
+        empty when it takes no reasoning control, so its requests carry none."""
+        declared = self.configuration.get("capabilities", {}).get(self.provider, {}).get("reasoning_efforts")
+        declared = list(REASONING_EFFORTS) if declared is None else declared
+        if not isinstance(declared, list) or any(value not in REASONING_EFFORTS for value in declared) or len(set(declared)) != len(declared):
+            raise ProviderFailure("provider_configuration_invalid", may_have_sent=False)
+        return tuple(value for value in REASONING_EFFORTS if value in declared)
+
+    def reasoning_effort(self, request: ProviderRequest) -> str | None:
+        """The effort this request is sent with, or None when the pinned model takes no reasoning control."""
+        accepted = self.accepted_efforts()
+        if not accepted:
+            return None
+        effort = request.reasoning_effort or default_effort(request.stage)
+        if effort not in accepted:
+            raise ProviderFailure("reasoning_effort_unsupported", may_have_sent=False)
+        return effort
+
+    def output_token_limit(self) -> int:
+        """The operator's billable output bound, which no request's cap exceeds (reasoning and answer both count)."""
+        output_bound = self.pricing.get("billable_output_bound_tokens")
+        if type(output_bound) is not int or not 1 <= output_bound <= 200_000:
+            raise ProviderFailure("pricing_unavailable", may_have_sent=False)
+        return output_bound
+
+    def output_tokens(self, request: ProviderRequest) -> int:
+        """The cap sent: the request's, clipped to the operator's billable bound, which the reservation already covers."""
+        return min(request.max_output_tokens, self.output_token_limit())
+
     def _payload(self, request: ProviderRequest) -> tuple[str, dict, dict]:
         packet = json.dumps(request.packet(), ensure_ascii=False, separators=(",", ":"))
         schema = _wire_output_schema(self.provider)
@@ -143,26 +197,35 @@ class HTTPProvider:
             instructions += " Keep the response concise: downstream footprint is limited to 8,000 UTF-8 bytes, counted as three times canonical output bytes plus 640 bytes per claim, objection, dissent, critical defect or objection response. Preserve every material concern; use precise short statements."
         if request.repair:
             instructions += " Repair the previous invalid response using repair_diagnostics. Check JSON paths and permitted IDs. Return a complete corrected object; diagnostics grant no new evidence or permissions."
+        cap, effort = self.output_tokens(request), self.reasoning_effort(request)
         if self.provider == "openai":
-            return "https://api.openai.com/v1/responses", {"Authorization": f"Bearer {self.api_key}"}, {"model": self.model, "instructions": instructions, "input": [{"role": "user", "content": packet}], "max_output_tokens": request.max_output_tokens, "store": False, "text": {"format": {"type": "json_schema", "name": "round_robin_contribution", "strict": True, "schema": schema}}}
+            body = {"model": self.model, "instructions": instructions, "input": [{"role": "user", "content": packet}], "max_output_tokens": cap, "store": False, "text": {"format": {"type": "json_schema", "name": "round_robin_contribution", "strict": True, "schema": schema}}}
+            if effort is not None:
+                body["reasoning"] = {"effort": effort}
+            return "https://api.openai.com/v1/responses", {"Authorization": f"Bearer {self.api_key}"}, body
         if self.provider == "anthropic":
             version = self.configuration.get("anthropic_api_version")
             if not isinstance(version, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", version):
                 raise ProviderFailure("api_version_unconfigured", may_have_sent=False)
-            return "https://api.anthropic.com/v1/messages", {"x-api-key": self.api_key, "anthropic-version": version}, {"model": self.model, "system": instructions, "messages": [{"role": "user", "content": packet}], "max_tokens": request.max_output_tokens, "output_config": {"format": {"type": "json_schema", "schema": schema}}}
+            body = {"model": self.model, "system": instructions, "messages": [{"role": "user", "content": packet}], "max_tokens": cap, "output_config": {"format": {"type": "json_schema", "schema": schema}}}
+            if effort is not None:
+                body["thinking"] = {"type": "adaptive"}
+                body["output_config"]["effort"] = effort
+            return "https://api.anthropic.com/v1/messages", {"x-api-key": self.api_key, "anthropic-version": version}, body
         if "/" in self.model or ":" in self.model:
             raise ProviderFailure("provider_configuration_invalid", may_have_sent=False)
-        return f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent", {"x-goog-api-key": self.api_key}, {"systemInstruction": {"parts": [{"text": instructions}]}, "contents": [{"role": "user", "parts": [{"text": packet}]}], "generationConfig": {"maxOutputTokens": request.max_output_tokens, "responseMimeType": "application/json", "responseJsonSchema": schema}}
+        generation = {"maxOutputTokens": cap, "responseMimeType": "application/json", "responseJsonSchema": schema}
+        if effort is not None:
+            generation["thinkingConfig"] = {"thinkingLevel": effort.upper()}
+        return f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent", {"x-goog-api-key": self.api_key}, {"systemInstruction": {"parts": [{"text": instructions}]}, "contents": [{"role": "user", "parts": [{"text": packet}]}], "generationConfig": generation}
 
     def conservative_bound(self, request: ProviderRequest) -> Decimal:
         self._gate()
         _, _, payload = self._payload(request)
         # Byte count + protocol margin is deliberately conservative, not a
-        # tokenizer estimate. Operators explicitly bound billable reasoning.
+        # tokenizer estimate. Operators explicitly bound billable reasoning, and the cap sent never exceeds that bound.
         input_bound = len(json.dumps(payload, ensure_ascii=False).encode()) + 4096
-        output_bound = self.pricing.get("billable_output_bound_tokens")
-        if type(output_bound) is not int or output_bound < request.max_output_tokens or output_bound > 200_000:
-            raise ProviderFailure("pricing_unavailable", may_have_sent=False)
+        output_bound = self.output_token_limit()
         context_limit = self.configuration.get("capabilities", {}).get(self.provider, {}).get("context_window_tokens", 128000)
         if type(context_limit) is not int or input_bound + output_bound > context_limit:
             raise ProviderFailure("context_limit", may_have_sent=False)
@@ -172,6 +235,9 @@ class HTTPProvider:
     def generate(self, request: ProviderRequest) -> ProviderResult:
         self.conservative_bound(request)
         url, headers, payload = self._payload(request)
+        # What this request asks for, recorded with a truncation so the retry can differ (orchestration/policies.py).
+        shape = {"max_output_tokens": self.output_tokens(request), "output_token_limit": min(self.output_token_limit(), MAX_OUTPUT_TOKENS_CEILING),
+                 "reasoning_effort": self.reasoning_effort(request), "reasoning_efforts": list(self.accepted_efforts())}
         start = time.monotonic()
         request_identity = None
         public_text = None
@@ -219,6 +285,8 @@ class HTTPProvider:
             failure.raw_text = failure.raw_text or public_text
             if failure.cost_usd is None:
                 failure.cost_usd = reported_cost
+            if failure.truncation is not None:
+                failure.truncation = {**failure.truncation, **shape}
             raise
         except (ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:
             raise ProviderFailure("malformed_response", retryable=True, cost_usd=reported_cost, provider_request_id=request_identity, raw_text=public_text) from exc
@@ -230,6 +298,16 @@ class HTTPProvider:
                 return ProviderResult(output, reported_cost, usage, False, self.provider, self.model, request_identity, public_text)
             code = "connection_failure" if isinstance(exc, httpx.ConnectError) else "timeout" if isinstance(exc, httpx.TimeoutException) else "transport_failure"
             raise ProviderFailure(code, retryable=True, cost_usd=reported_cost, provider_request_id=request_identity, raw_text=public_text) from exc
+        except BaseException as exc:
+            # An interrupt after the request was sent, such as the worker's soft time limit (docs-eng-failure-ops-7), keeps
+            # the request identity the response headers gave, so the attempt can still be reconciled from the provider's
+            # receipt. The interrupt itself propagates unchanged.
+            if request_identity is not None:
+                try:
+                    exc.provider_request_id = request_identity
+                except (AttributeError, TypeError):
+                    pass
+            raise
 
     def _http_failure(self, response: httpx.Response) -> None:
         status = response.status_code
@@ -249,10 +327,31 @@ class HTTPProvider:
             raise ProviderFailure("transient", retryable=True)
         raise ProviderFailure("provider_rejected_request")
 
+    def _truncated(self, raw: dict, reason: object) -> ProviderFailure:
+        """A truncated answer, with the stop reason and the output and reasoning tokens the vendor reported (OpenAI
+        output_tokens_details.reasoning_tokens, Anthropic output_tokens_details.thinking_tokens, Gemini thoughtsTokenCount)."""
+        usage = self._usage(raw)
+        if self.provider == "google":
+            reasoning, answer = _count(usage.get("thoughtsTokenCount")), _count(usage.get("candidatesTokenCount"))
+            total, prompt = _count(usage.get("totalTokenCount")), _count(usage.get("promptTokenCount"))
+            if answer is not None:
+                output = answer + (reasoning or 0)
+            else:
+                # A stop while thinking can carry no candidate count; the output is then what the total adds to the prompt.
+                output = total - prompt if total is not None and prompt is not None and total >= prompt else reasoning
+        else:
+            details = usage.get("output_tokens_details")
+            details = details if isinstance(details, dict) else {}
+            reasoning = _count(details.get("reasoning_tokens" if self.provider == "openai" else "thinking_tokens"))
+            output = _count(usage.get("output_tokens"))
+        stop = str(reason)[:80] if isinstance(reason, str) and reason else None
+        return ProviderFailure("truncated", retryable=True, truncation={"reason": stop, "output_tokens": output, "reasoning_tokens": reasoning})
+
     def _extract(self, raw: dict) -> tuple[str, dict]:
         if self.provider == "openai":
             if raw.get("status") not in {None, "completed"}:
-                raise ProviderFailure("truncated", retryable=True)
+                details = raw.get("incomplete_details")
+                raise self._truncated(raw, details.get("reason") if isinstance(details, dict) else raw.get("status"))
             blocks = [block for item in raw.get("output", []) if item.get("type") == "message" for block in item.get("content", [])]
             if any(block.get("type") == "refusal" for block in blocks):
                 raise ProviderFailure("refusal")
@@ -261,7 +360,7 @@ class HTTPProvider:
             if raw.get("stop_reason") == "refusal":
                 raise ProviderFailure("refusal")
             if raw.get("stop_reason") not in {"end_turn", "stop_sequence"}:
-                raise ProviderFailure("truncated", retryable=True)
+                raise self._truncated(raw, raw.get("stop_reason"))
             text = "".join(block.get("text", "") for block in raw.get("content", []) if block.get("type") == "text")
         else:
             if raw.get("promptFeedback", {}).get("blockReason"):
@@ -273,7 +372,7 @@ class HTTPProvider:
             if reason in {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT"}:
                 raise ProviderFailure("refusal")
             if reason != "STOP":
-                raise ProviderFailure("truncated", retryable=True)
+                raise self._truncated(raw, reason)
             text = "".join(part.get("text", "") for part in candidates[0].get("content", {}).get("parts", []) if not part.get("thought"))
         if not text:
             raise ProviderFailure("empty", retryable=True)

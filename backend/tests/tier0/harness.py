@@ -89,6 +89,11 @@ class SimulatedClock:
 
 
 _ACTIVE_CLOCK: SimulatedClock | None = None
+#: The step whose call is in flight in this process, as (session factory, step id), so that the worker's heartbeat can beat
+#: in simulated time (simulated_heartbeat). None between calls.
+_ACTIVE_STEP: tuple | None = None
+#: Seconds between two beats of the worker's heartbeat (worker/tasks.py _heartbeat).
+HEARTBEAT_SECONDS = 10
 
 
 class _ClockDateTime(datetime):
@@ -241,6 +246,7 @@ def _aware(value: str) -> datetime:
 
 def drive(factory, registry, model, clock, ids: MeetingIds = DEFAULT_IDS) -> dict:
     """Advance the run and execute its steps in completion order until it settles."""
+    global _ACTIVE_STEP
     from round_robin.database.models import Run, Step
     from round_robin.orchestration.admission import TERMINAL, lock_work_run
     from round_robin.orchestration.controller import advance_run
@@ -284,7 +290,11 @@ def drive(factory, registry, model, clock, ids: MeetingIds = DEFAULT_IDS) -> dic
         _, _, _, step_id, start, key, plan = candidates[0]
         clock.set(start)
         model.current = Call(key, start, plan)
-        outcome = execute_step(step_id, session_factory=factory, adapter_registry=registry)
+        _ACTIVE_STEP = (factory, step_id)
+        try:
+            outcome = execute_step(step_id, session_factory=factory, adapter_registry=registry)
+        finally:
+            _ACTIVE_STEP = None
         called = model.current is None
         model.current = None
         with factory() as session:
@@ -302,6 +312,28 @@ def drive(factory, registry, model, clock, ids: MeetingIds = DEFAULT_IDS) -> dic
                 continue
         idle = 0
     return {"settled": False, "confirmations": confirmations}
+
+
+def simulated_heartbeat(started) -> bool:
+    """The beat the worker's heartbeat makes while a call is in flight, made in simulated time.
+
+    In production a thread extends the call's 150-second lease every 10 seconds of real time (worker/tasks.py
+    _heartbeat), so a call that takes longer than the lease keeps it. Tier 0's calls take no real time, only simulated
+    time, so that thread never beats; without this, a call whose simulated latency passed 150 seconds would lose its lease
+    and its answer. After any call whose simulated duration reached one heartbeat interval, the product's own beat
+    (``_extend_lease``) runs once, at the call's end, with the lease token the step holds. Returns whether it extended.
+    """
+    if _ACTIVE_STEP is None or _ACTIVE_CLOCK is None or started is None:
+        return False
+    if (_ACTIVE_CLOCK.now - started).total_seconds() < HEARTBEAT_SECONDS:
+        return False
+    from round_robin.database.models import Step
+    from round_robin.worker import tasks
+    factory, step_id = _ACTIVE_STEP
+    with factory() as session:
+        token = session.scalar(select(Step.lease_owner).where(Step.id == step_id, Step.status == "authorized"))
+    # The beat returns True, False, or None for a beat that could not prove authority (worker/tasks.py _extend_lease).
+    return bool(token) and tasks._extend_lease(step_id, token, factory) is True
 
 
 # ----------------------------------------------------------------------------- what the adapters sent
@@ -386,6 +418,7 @@ class WireLog:
             finally:
                 event = model.log[-1].get("event") if len(model.log) > logged else None
                 self.calls.append((logical, provider, digest, event))
+                simulated_heartbeat(call.start if call is not None else None)
         return handle
 
     def identical_body_retries(self) -> tuple[int, dict]:

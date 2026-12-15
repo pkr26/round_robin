@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "entry": "docs-eng-failure-ops-7",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_a_late_task_shortens_or_yields_its_call_and_an_interrupted_call_keeps_its_request_id",
+  "legacy_check": null,
+  "closed_by": "x-prompt-context-engineering-1",
+  "inputs": {
+    "sha256": "353c3ecf4ca5e33bcb4626789674164b223529c0d2e09aaefb8a0541b9618da1",
+    "files": 1202
+  },
+  "recorded_at": "2026-12-15T05:07:38+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_a_late_task_shortens_or_yields_its_call_and_an_interrupted_call_keeps_its_request_id"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:06:58+00:00",
+      "seconds": 1.578,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_a_late_task_shortens_or_yields_its_call_and_an_interrupted_call_keeps_its_request_id": "passed"
+      },
+      "files": {},
+      "output_sha256": "05a719b4f21bde3575c23528401dfd46eff25c630211c02ff991fe237646bbdb",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (53 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 13 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 2 (2 requires-live-conformance); legacy checks 0\n1 passed in 1.30s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "B) [soft_limit] execute_step -> persisted; attempt status=unknown certainty=unknown provider_request_id='req_seen_in_headers'",
+        "--require",
+        "C) [soft_limit] provider-receipt reconcile -> {",
+        "--forbid",
+        "provider_request_id=None",
+        "--forbid",
+        "reconcile refused",
+        "<kit>/probes/audit/verify/batch-docs-eng-failure-ops-6/probes/verify_f7_deadline_identity.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:07:00+00:00",
+      "seconds": 13.412,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "642627557403f501e003781e6243c12a366bb05c43b6fc07581aef0c852bbf54",
+        "<kit>/probes/audit/verify/batch-docs-eng-failure-ops-6/probes/verify_f7_deadline_identity.py": "5bbfb4a6eef7ff53ab96bb112671f9cbe416c536c0e28895ff915d2e5c82c77e"
+      },
+      "output_sha256": "59687ec8074a2a11402632471b7e6aa3cae6dc6e964611335cb96c17c20d6fa7",
+      "output_tail": "run_kit_probe: the probe itself exited 0\ncelery soft/hard limits: 420 450\nA) pre-call delay 0s -> timeout handed to provider = 120.0; FH:166 spec bound would be <= 90s; result=persisted\nA) pre-call delay 4s -> timeout handed to provider = 120.0; FH:166 spec bound would be <= 86s; result=persisted\nB) [soft_limit] execute_step -> persisted; attempt status=unknown certainty=unknown provider_request_id='req_seen_in_headers'; ledger=unknown reserved=0.136356; response={'error_code': 'unclassified_provider_failure'}\nC) [soft_limit] provider-receipt reconcile -> {'operation_id': 'attempt_3dd8208e1b8449a38bbe437b5a530971', 'status': 'settled', 'uncertainty_released': True}\nB) [control_read_timeout] execute_step -> persisted; attempt status=unknown certainty=unknown provider_request_id='req_seen_in_headers'; ledger=unknown reserved=0.136416; response={'error_code': 'timeout'}\nC) [control_read_timeout] provider-receipt reconcile -> {'operation_id': 'attempt_7078d5fc1c54463881ee784e80eeb494', 'status': 'settled', 'uncertainty_released': True}"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_task_deadline.py",
+        "backend/tests/test_run_isolation.py",
+        "backend/tests/test_exhaustive_runtime_workers.py",
+        "backend/tests/test_worker_deadline_mutation_regressions.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:07:13+00:00",
+      "seconds": 16.566,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "dcceb5337e026a5d35fafa7426678c2b39ae2a5c4406c000df5d970e46ad07e2",
+      "output_tail": "........................................................................ [ 36%]\n........................................................................ [ 73%]\n....................................................                     [100%]\n=============================== warnings summary ===============================\nbackend/tests/test_exhaustive_runtime_workers.py::test_dispatcher_module_entrypoint_handles_immediate_stop_without_connecting\n  <frozen runpy>:128: RuntimeWarning: 'round_robin.dispatcher.service' found in sys.modules after import of package 'round_robin.dispatcher', but prior to execution of 'round_robin.dispatcher.service'; this may result in unpredictable behaviour\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (53 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 13 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 2 (2 requires-live-conformance); legacy checks 0\n196 passed, 1 warning in 15.93s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "env",
+        "ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/integration/test_audit_runtime_postgres.py::test_a_worker_claim_stalled_on_a_lock_gives_up_within_its_lock_timeout_without_sending_on_postgres"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:07:30+00:00",
+      "seconds": 7.734,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "29ef12696e13fd117c369c6b0b8ddadc4c03aa80a7a1297cb262270aff119399",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (53 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 13 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 2 (2 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 7.40s"
+    }
+  ]
+}

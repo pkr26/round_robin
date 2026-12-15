@@ -31,7 +31,7 @@ def test_nonpositive_or_nonfinite_provider_price_fails_closed(value):
     ({'evidence': [{'text': 'x' * 2001}]}, 'context_limit'),
     ({'evidence': [{}] * 25}, 'context_limit'),
     ({'max_output_tokens': 0}, 'invalid_request_limits'),
-    ({'max_output_tokens': 9999}, 'invalid_request_limits'),
+    ({'max_output_tokens': 24577}, 'invalid_request_limits'),
     ({'timeout_seconds': 0}, 'invalid_request_limits'),
     ({'timeout_seconds': float('nan')}, 'invalid_request_limits'),
 ])

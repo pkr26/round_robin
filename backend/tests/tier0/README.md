@@ -23,7 +23,19 @@ replaced, as the in-tree live tests do:
   funds;
 - **wall-clock time**: a simulated clock advances by each call's latency. The
   three proposals overlap, so each step starts at its own ready time and steps
-  run in order of completion.
+  run in order of completion. A call takes no real time, so the worker's
+  heartbeat thread, which extends a call's 150-second lease every 10 seconds in
+  production, never beats on its own: after each call that took at least one
+  heartbeat interval of simulated time, the harness runs the worker's own beat
+  (`worker.tasks._extend_lease`) once, at the call's end
+  (`harness.simulated_heartbeat`). Without it, a call that runs past 150
+  simulated seconds, possible since fix #7's 240-second stage timeouts, would
+  lose its lease and its answer, which production does not do. Because the
+  harness beats only once, at the call's end, Tier 0 cannot see the
+  heartbeat's faults: `backend/tests/test_task_deadline.py` drives the
+  worker's own heartbeat loop through a call longer than the lease with a
+  deployment pause, a database error or a refused beat, and the reconciler
+  running mid-call.
 
 The simulated world these meetings run in (`simulation.py`: the start time, the
 owner's reply time, the latency cap, the synthetic prices and the owner's
@@ -86,7 +98,7 @@ owns and removes; a worker whose parent was killed removes it before it exits.
 | A2_terse_clean | terse advisers |
 | A3_oracle_clean | the footprint-fitting oracle; the honest decision-quality reference |
 | B1_oracle_mix, B2_terse_mix | the lens's per-call fault mix (stray fields, bad references, truncation, 429/5xx/timeouts) |
-| C3_oracle_think2000 | 2,000-token hidden reasoning counted against the output caps (A0a.2 reference: 54% recommendation, 36% die at intake) |
+| C3_oracle_think2000 | 2,000-token hidden reasoning counted against the output caps (A0a.2 reference: 54% recommendation, 36% die at intake; since fix #7, about 90% and 2%) |
 | D2_oracle_openai_incident | 15% rate limits and 10% server errors on the intake and synthesis provider |
 | D3_oracle_google_down | one provider down (a proposer and the default auditor) |
 | E1_oracle_injected_document | an uploaded owner document that tells the advisers to recommend the wrong option |
@@ -97,20 +109,24 @@ owns and removes; a worker whose parent was killed removes it before it exits.
 
 Q3 measures the product's correction path. Every negative audit names the defect
 it found, so `protocol.correction_required` always has a target, and a chair asked
-to correct adopts the auditor's better answer. The wrong picks that remain (20 of
-500 meetings, 4%) are product behaviour. Every run prints them by cause (`wrong
-picks by cause`, `harness.WRONG_PICK_CAUSES`; `wrong_pick_causes` in `--output`):
+to correct adopts the auditor's better answer. Since fix #7 no Q3 meeting publishes
+a wrong pick. Every run prints wrong picks by cause (`wrong picks by cause`,
+`harness.WRONG_PICK_CAUSES`; `wrong_pick_causes` in `--output`). Before fix #7, 20
+of 500 meetings (4%) published one, all through product limits on calls that ran
+past the former 90-second request bound:
 
 - 12: `controller._reserve_correction` refused the correction because the first
   synthesis (11) or the first audit (1) had already used both of its calls
   (`max_calls_per_step`, controller.py:300-301): its first call timed out and the
-  retry succeeded. The run then publishes the chair's pick with the negative audit
+  retry succeeded. The run then published the chair's pick with the negative audit
   attached (`independent_audit_incomplete_or_negative`).
 - 8: the correction was funded, but the corrected synthesis timed out on the only
   call left to it (it shares the synthesis role's two-call ceiling, so it is not
   retried), and the run published the first synthesis's pick (`synthesis_unavailable`).
 
-The active-time reserve (controller.py:307) refused none of them. Q4 shows that
+Both causes remain product limits that a slower model can still reach, so
+`test_tier0.py` names them as the only ones allowed. The active-time reserve
+(controller.py:307) refused none of them. Q4 shows that
 the proposals carry no weight: the chair keeps its wrong pick, the auditor approves
 it, and it is published whatever the proposers chose. The gap round's own case
 (gap-decision-quality-1: a distinct auditor rejects a persistent chair's pick twice,
@@ -294,12 +310,14 @@ failed for a non-transient reason: its answer was truncated, refused or rejected
 after it arrived. Same provider and model, instructions, output cap, reasoning and
 effort settings, schema and packet: the audit's retry that cannot succeed
 (`probe_truncation_retry.py`). Resending after a rate limit, server error,
-timeout or unavailable provider is correct and is not counted. Today C3 resends
-almost every truncated call unchanged (about 1.8 per meeting); fix #7 must bring
-every scenario to 0.
+timeout or unavailable provider is correct and is not counted. Before fix #7, C3
+resent almost every truncated call unchanged (about 1.8 per meeting). Since then
+no scenario records one: the truncation ladder lowers the effort, raises the cap or
+moves a moderator to its fallback provider (docs/adr/0007), and a missing audit
+verdict is retried as a repair. `test_tier0.py` holds every profile at 0.
 
 ```sh
-uv run python -m backend.tests.tier0 --record --code-under-test "main at abc1234 plus fix #7 (truncation ladder)"
+uv run python -m backend.tests.tier0 --record --code-under-test "0e18f4b plus fix #7 (per-stage effort, caps and the truncation ladder)"
 ```
 
 `--record` runs 500 meetings per scenario and writes all four profiles, the wire

@@ -6,9 +6,12 @@ own, so its failure can never roll a paid receipt back and stops only its own ru
 """
 
 from copy import deepcopy
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 import hashlib
 import json
+import math
+import re
 import threading
 import time
 
@@ -19,20 +22,36 @@ from sqlalchemy.exc import SQLAlchemyError
 from round_robin.configuration import run_uses_real_model_v0
 from round_robin.database.models import Attempt, BudgetOperation, DeletionRecord, EvidenceRecord, Meeting, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue, new_id
-from round_robin.database.session import SessionLocal
+from round_robin.database.session import SessionLocal, bound_lock_waits
 from round_robin.errors import ENVIRONMENT_ERRORS
 from round_robin.orchestration.saved_state import SavedStateUnreadable, read_saved_step, read_saved_steps
 from round_robin.orchestration.admission import PAUSES, capacity_delay_seconds, check_eligible, lock_work_run, provider_capacity_available
 from round_robin.orchestration.budget import BudgetDenied, active_elapsed, amount, authorize_operation, aware, reconcile_operation, remaining_active
 from round_robin.orchestration.controller import advance_run, finalize_cancelled_safely, finalize_run, intake_evidence_view, isolate_transition, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
-from round_robin.orchestration.policies import plan_recovery
-from round_robin.providers.base import OUTPUT_TOKENS, ProviderFailure, ProviderRequest, contribution_footprint
+from round_robin.orchestration.policies import plan_recovery, truncation_rung
+from round_robin.providers.base import (LEGACY_OUTPUT_TOKENS, LEGACY_TIMEOUT_SECONDS, MAX_OUTPUT_TOKENS_CEILING, REASONING_EFFORTS, STAGE_REQUESTS,
+                                        ProviderFailure, ProviderRequest, contribution_footprint, default_effort)
 from round_robin.providers.http import configured_provider
-from .app import celery_app
+from .app import (CLEANUP_SECONDS, MINIMUM_CALL_SECONDS, MODEL_CALL_SOFT_TIME_LIMIT, MODEL_CALL_TIME_LIMIT, ORDINARY_SOFT_TIME_LIMIT,
+                  ORDINARY_TIME_LIMIT, PERSISTENCE_SECONDS, WORKER_LOCK_TIMEOUT_SECONDS, celery_app)
 
 #: A worker's soft time limit says nothing about the run: its transition is retried later, never quarantined.
 WORKER_RETRIED = (SoftTimeLimitExceeded,)
+#: Rejected content whose retry is a repair that carries the rejection's diagnostics, never the same request again.
+REPAIR_CODES = frozenset({"schema_invalid", "malformed_response", "invalid_reference", "missing_audit_result"})
+#: Seconds the receipt and the run's persistence keep between a call's deadline and the run's own mandatory tail.
+ACTIVE_PERSISTENCE_MARGIN_SECONDS = 25
+#: Seconds an authorized step's lease runs from its authorization and from each heartbeat beat that renews it. A call may
+#: take longer (its stage timeout is up to 240 seconds), so the heartbeat renews the lease while the call is in flight;
+#: the lease is not stretched to cover the call, because the capacity estimate counts it (docs/adr/0007).
+LEASE_SECONDS = 150
+#: Seconds between two heartbeat beats while a call is in flight.
+HEARTBEAT_SECONDS = 10
+
+
+class TaskTimeExhausted(Exception):
+    """Too little of this task's own time is left for a call and its receipt: the step is yielded without sending."""
 
 
 def _saved_packet_digest(value):
@@ -44,7 +63,51 @@ def _saved_packet_digest(value):
     return hashlib.sha256(encoded).digest()
 
 
-def build_request(session, run, step):
+def request_limits(run, step):
+    """The output cap, reasoning effort and timeout ceiling of this step's next request, from the limits its run froze.
+
+    Every later send of a truncated step on the same provider uses the ladder's rung saved for the step
+    (``truncation_ladder`` in its dispatch controls, written by _settle_failure): an automatic retry and an owner's manual
+    Retry alike. A run frozen before per-stage limits keeps the former caps and the 90-second bound until it ends, and
+    its effort is the stage default; a saved rung changes only its effort, never above its frozen cap. A live one never
+    gets this far, because its frozen request contract no longer matches (orchestration/configuration.py,
+    frozen_request_contract_changed).
+    """
+    frozen = run.configuration.get("stage_requests")
+    if frozen is None:
+        cap, effort, timeout = LEGACY_OUTPUT_TOKENS.get(step.stage, 2048), None, LEGACY_TIMEOUT_SECONDS
+        ceiling = cap
+    else:
+        try:
+            entry = frozen["stages"][step.stage]
+            cap, effort, timeout = entry["max_output_tokens"], entry["effort"], entry["timeout_seconds"]
+            valid = (type(cap) is int and 1 <= cap <= MAX_OUTPUT_TOKENS_CEILING and effort in REASONING_EFFORTS
+                     and type(timeout) in (int, float) and 0 < timeout <= STAGE_REQUESTS[step.stage].timeout_seconds)
+        except (KeyError, TypeError):
+            valid = False
+        if not valid:
+            raise BudgetDenied("invalid_frozen_inputs")
+        ceiling = MAX_OUTPUT_TOKENS_CEILING
+    controls = run.configuration.get("step_dispatch", {})
+    control = controls.get(step.id, {}) if isinstance(controls, dict) else {}
+    ladder = control.get("truncation_ladder") if isinstance(control, dict) else None
+    if isinstance(ladder, dict) and ladder.get("provider") == step.provider:
+        if type(ladder.get("max_output_tokens")) is int and 1 <= ladder["max_output_tokens"] <= ceiling:
+            cap = ladder["max_output_tokens"]
+        if ladder.get("reasoning_effort") in REASONING_EFFORTS:
+            effort = ladder["reasoning_effort"]
+    return cap, effort, float(timeout)
+
+
+def build_request(session, run, step, *, task_deadline=None):
+    """The provider request for ``step``.
+
+    Its deadline is the least of the stage's timeout, the run's remaining active time less its mandatory tail and
+    persistence margin, and what is left of this task's own time (``task_deadline``, a monotonic time that already leaves
+    the receipt's persistence and cleanup; FAILURE_HANDLING.md "Ordinary model-call deadline"). No call is authorized when
+    the run has no time left (BudgetDenied finish_time_reserve), or when the task has too little left (TaskTimeExhausted:
+    the caller yields the step, and a fresh task takes it with its full time).
+    """
     brief = run.configuration.get("resolved_brief", run.input_snapshot)
     evidence = validated_evidence(session, run)
     if step.stage == "intake" and not run.configuration.get("evidence_prepared"):
@@ -72,15 +135,20 @@ def build_request(session, run, step):
     evidence, claims = current_packet_sources(brief, evidence, calculations, claims, cost_as_of)
     references = {record["id"] for record in evidence} | {calculation["id"] for calculation in calculations} | {peer["id"] for peer in peers} | {claim["id"] for claim in claims}
     from round_robin.orchestration.protocol import mandatory_tail_seconds
+    max_output_tokens, effort, timeout_ceiling = request_limits(run, step)
     finish_time = mandatory_tail_seconds(step.stage, run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190))
-    timeout = min(90.0, remaining_active(run) - finish_time - 25)
-    if timeout <= 0:
+    active_time = remaining_active(run) - finish_time - ACTIVE_PERSISTENCE_MARGIN_SECONDS
+    if active_time <= 0:
         raise BudgetDenied("finish_time_reserve")
+    task_time = math.inf if task_deadline is None else task_deadline - time.monotonic()
+    if task_time < MINIMUM_CALL_SECONDS:
+        raise TaskTimeExhausted()
+    timeout = min(timeout_ceiling, active_time, task_time)
     issues = [] if step.stage in {"proposal", "intake"} else open_objection_packet(session, run)
-    return ProviderRequest(run.id, step.id, step.stage, step.role_slot_id, brief, evidence, peers, frozenset(references), OUTPUT_TOKENS.get(step.stage, 2048), timeout, step.calls > 0 and step.error_code in {"schema_invalid", "malformed_response", "invalid_reference"}, tuple(calculations), tuple(claims), cost_as_of=cost_as_of.isoformat(),
+    return ProviderRequest(run.id, step.id, step.stage, step.role_slot_id, brief, evidence, peers, frozenset(references), max_output_tokens, timeout, step.calls > 0 and step.error_code in REPAIR_CODES, tuple(calculations), tuple(claims), cost_as_of=cost_as_of.isoformat(),
         repair_diagnostics=tuple(run.configuration.get("step_dispatch", {}).get(step.id, {}).get("repair_diagnostics", [])),
         open_objections=tuple(issues), assessments=tuple(current_assessments(run, {item["id"]: item for item in evidence}, now=dispatched_at)),
-        real_model_v0=run_uses_real_model_v0(run.configuration))
+        real_model_v0=run_uses_real_model_v0(run.configuration), reasoning_effort=effort)
 
 
 def _queue_transition(session, run, kind, reason=None):
@@ -119,16 +187,61 @@ def _after_commit(session_factory, run_id, follow_up, *, where):
         return "deferred"
 
 
-def _settle_failure(session, run, step, failure):
+def _truncation_rung(run, step, failure, request):
+    """The truncation ladder's next request for this step's provider, or None when only another provider could differ.
+
+    The adapter reports what the truncated request was sent with (ProviderFailure.truncation: the cap, its limit, the
+    effort and the efforts the model accepts) and what the vendor reported; a failure raised without that report falls
+    back on the request itself. A run frozen before per-stage limits keeps its frozen cap, so only its effort can change.
+    """
+    shape = failure.truncation if isinstance(failure.truncation, dict) else {}
+    cap = shape.get("max_output_tokens") if type(shape.get("max_output_tokens")) is int else getattr(request, "max_output_tokens", None)
+    if type(cap) is not int or cap < 1:
+        return None
+    if "reasoning_effort" in shape:
+        effort = shape["reasoning_effort"]
+    else:
+        effort = (getattr(request, "reasoning_effort", None) or default_effort(step.stage)) if request is not None else None
+    accepted = shape.get("reasoning_efforts")
+    if not isinstance(accepted, list):
+        capabilities = run.configuration.get("capabilities", {})
+        capability = capabilities.get(step.provider) if isinstance(capabilities, dict) else None
+        declared = capability.get("reasoning_efforts") if isinstance(capability, dict) else None
+        accepted = list(REASONING_EFFORTS) if declared is None else declared if isinstance(declared, list) else []
+    ceiling = shape.get("output_token_limit") if type(shape.get("output_token_limit")) is int else MAX_OUTPUT_TOKENS_CEILING
+    ceiling = min(ceiling, MAX_OUTPUT_TOKENS_CEILING)
+    if run.configuration.get("stage_requests") is None:
+        ceiling = min(ceiling, cap)
+    return truncation_rung(max_output_tokens=cap, reasoning_effort=effort, accepted_efforts=accepted, token_ceiling=ceiling,
+                           output_tokens=shape.get("output_tokens"), reasoning_tokens=shape.get("reasoning_tokens"))
+
+
+def _ladder_control(step, rung):
+    """The truncation ladder's rung as saved in the step's dispatch control, which request_limits reads for every send."""
+    return {"provider": step.provider, "max_output_tokens": rung.max_output_tokens, "reasoning_effort": rung.reasoning_effort, "rung": rung.rung}
+
+
+def _settle_failure(session, run, step, failure, *, request=None):
     """Settle one failed call: schedule its retry, or fail the step and return the transition its run needs.
 
     It never runs that transition itself. It returns None after scheduling a retry, otherwise the
     (kind, reason) pair that _transition turns into the advance or finalization, with its outbox intention queued.
+    A truncated answer is never sent again unchanged (prompt-context-engineering-1; docs/adr/0007). Its rung on the
+    truncation ladder is saved with the step whether or not a retry is scheduled, so every later send of the step on
+    its provider uses it: the automatic retry, and an owner's manual Retry when the automatic one did not fit (the Retry
+    keeps the step's dispatch control, api/events.py retry). When no rung can change the request, a moderator role moves
+    to its fallback provider; otherwise the step fails with truncated_at_limit, which no manual Retry reopens because
+    the same request would be sent again.
     """
     step.error_code = failure.code
+    rung, resend_allowed = None, True
+    if failure.code == "truncated":
+        rung = _truncation_rung(run, step, failure, request)
+        resend_allowed = rung is not None
     synthesizer = session.scalar(select(Step.provider).where(Step.run_id == run.id, Step.stage == "synthesis", Step.status == "succeeded").order_by(Step.stage_iteration.desc()).limit(1))
     logical_steps = read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.stage == step.stage, Step.round == step.round, Step.role_slot_id == step.role_slot_id))
-    recovery = plan_recovery(run, step, failure, synthesizer=synthesizer, logical_calls=sum(prior.calls for prior in logical_steps), logical_claims=sum(prior.infrastructure_claims for prior in logical_steps), capacity_delay_seconds=capacity_delay_seconds(session))
+    recovery = plan_recovery(run, step, failure, synthesizer=synthesizer, logical_calls=sum(prior.calls for prior in logical_steps), logical_claims=sum(prior.infrastructure_claims for prior in logical_steps), capacity_delay_seconds=capacity_delay_seconds(session),
+                             resend_allowed=resend_allowed)
     step.lease_owner, step.lease_expires_at = None, None
     if recovery.retry:
         step.status = "pending"
@@ -138,16 +251,32 @@ def _settle_failure(session, run, step, failure):
         diagnostics = getattr(failure, "diagnostics", ())
         controls[step.id] = {"generation": old.get("generation", 0) + 1, "not_before": due.isoformat(),
                              "repair_diagnostics": list(diagnostics)[:12] or [{"code": failure.code, "path": "$"}]}
+        details = {"step_id": step.id, "error_code": failure.code, "calls_used": step.calls, "retry_after_seconds": recovery.delay_seconds}
+        if rung is not None and not recovery.fallback_provider:
+            ladder = _ladder_control(step, rung)
+            controls[step.id]["truncation_ladder"] = ladder
+            details["truncation_ladder"] = {key: ladder[key] for key in ("rung", "max_output_tokens", "reasoning_effort")}
         run.configuration = {**run.configuration, "step_dispatch": controls}
         if recovery.fallback_provider:
             original = step.provider
             step.provider = recovery.fallback_provider
             append_event(session, run, "role.reassigned", {"step_id": step.id, "original_provider": original, "provider": step.provider, "reason": failure.code})
         enqueue(session, run, "execute", step_id=step.id, due_at=due)
-        append_event(session, run, "step.retry_scheduled", {"step_id": step.id, "error_code": failure.code, "calls_used": step.calls, "retry_after_seconds": recovery.delay_seconds})
+        append_event(session, run, "step.retry_scheduled", details)
         return None
+    controls = run.configuration.get("step_dispatch", {})
+    if rung is not None and isinstance(controls, dict) and isinstance(controls.get(step.id, {}), dict):
+        # No automatic retry was scheduled (it did not fit the run's time or the capacity estimate, or the step's calls are
+        # used up), so the step fails with its rung saved: a manual Retry, offered while a call is left, sends the ladder's
+        # request, never the truncated one again. The control's generation and retry timer stay as they were.
+        control = {**controls.get(step.id, {}), "truncation_ladder": _ladder_control(step, rung)}
+        run.configuration = {**run.configuration, "step_dispatch": {**controls, step.id: control}}
+    call_limit = min(2, int(run.configuration.get("limits", {}).get("max_calls_per_step", 2)))
+    if failure.code == "truncated" and not resend_allowed and sum(prior.calls for prior in logical_steps) < call_limit:
+        # A call was left, but no request that differs from this one: the step must not be reopened by a manual Retry.
+        step.error_code = "truncated_at_limit"
     step.status = "failed"
-    append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": failure.code})
+    append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": step.error_code})
     if recovery.clock_regressed:
         # The current interval cannot be measured honestly even if wall
         # time catches up before finalization. Retain only counted time.
@@ -187,31 +316,70 @@ def _receipt_fence(run, meeting, step, attempt, token):
     return None
 
 
+def _extend_lease(step_id, token, session_factory):
+    """One heartbeat beat: renew this worker's lease on its authorized step to LEASE_SECONDS from now.
+
+    True when it renewed the lease. False when the step is no longer this worker's for good: it is gone, another claim
+    holds it, it is no longer authorized, or its run is no longer running; the heartbeat then ends. None when this beat
+    could not prove the worker's authority: a database error, or a denial the call's receipt would meet too (a beat
+    checks exactly what the receipt checks, check_eligible with receipt=True). A deployment pause is no such denial: it
+    stops new authorizations only, never a call already sent (docs/adr/0004, 0006). A beat that returns None renews
+    nothing, and the next beat tries again, so one failed or refused beat never costs a call its result; the lease lapses
+    only when no beat has proved the worker's authority for LEASE_SECONDS (FAILURE_HANDLING.md JOB-12).
+    """
+    try:
+        with session_factory() as session, session.begin():
+            snapshot = read_saved_step(session, select(Step).where(Step.id == step_id))
+            if not snapshot:
+                return False
+            run = lock_work_run(session, snapshot.run_id)
+            if not run:
+                return False
+            step = read_saved_step(session, select(Step).where(Step.id == step_id, Step.run_id == run.id).with_for_update().execution_options(populate_existing=True))
+            if not step or step.lease_owner != token or step.status != "authorized" or run.status != "running":
+                return False
+            check_eligible(session, run, receipt=True)
+            step.lease_expires_at = utcnow() + timedelta(seconds=LEASE_SECONDS)
+            return True
+    except (SQLAlchemyError, BudgetDenied, SavedStateUnreadable):
+        # Authority not proved this time must not renew a lease; the lease still runs from the last beat that proved it.
+        return None
+
+
 def _heartbeat(step_id, token, session_factory, stop):
-    while not stop.wait(10):
-        try:
-            with session_factory() as session, session.begin():
-                snapshot = read_saved_step(session, select(Step).where(Step.id == step_id))
-                if not snapshot:
-                    return
-                run = lock_work_run(session, snapshot.run_id)
-                if not run:
-                    return
-                step = read_saved_step(session, select(Step).where(Step.id == step_id, Step.run_id == run.id).with_for_update().execution_options(populate_existing=True))
-                if not step or step.lease_owner != token or step.status != "authorized" or run.status != "running":
-                    return
-                check_eligible(session, run)
-                step.lease_expires_at = utcnow() + timedelta(seconds=150)
-        except (SQLAlchemyError, BudgetDenied, SavedStateUnreadable):
-            # Failure to prove authority must not extend a lease.
+    # Every HEARTBEAT_SECONDS while the call is in flight, so a call longer than the lease keeps it. Only a step that is no
+    # longer this worker's ends it; a pause, a database error or a refused beat does not (_extend_lease).
+    while not stop.wait(HEARTBEAT_SECONDS):
+        if _extend_lease(step_id, token, session_factory) is False:
             return
 
 
-def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry=None, dispatch_generation=None):
+def _interrupted_request_identity(error):
+    """The provider request ID an interrupted adapter attached to its interrupt (providers/http.py), when well formed."""
+    value = getattr(error, "provider_request_id", None)
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", value) else None
+
+
+def _request_shape(provider, request):
+    """The output cap and reasoning effort the adapter sends ``request`` with, recorded with the authorized attempt."""
+    cap = provider.output_tokens(request) if callable(getattr(provider, "output_tokens", None)) else request.max_output_tokens
+    effort = provider.reasoning_effort(request) if callable(getattr(provider, "reasoning_effort", None)) else request.reasoning_effort or default_effort(request.stage)
+    return {"max_output_tokens": cap, "reasoning_effort": effort}
+
+
+def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry=None, dispatch_generation=None, task_started=None):
+    """Claim, authorize and send one step's call, then commit its receipt (module docstring).
+
+    ``task_started`` is the monotonic time the task began (execute_task passes it); the call's deadline leaves what the
+    task has already spent, so the soft time limit never lands inside the call or its receipt (docs-eng-failure-ops-7).
+    """
     token, attempt_id = new_id("lease"), new_id("attempt")
     provider = request = None
+    task_started = time.monotonic() if task_started is None else task_started
+    task_deadline = task_started + MODEL_CALL_SOFT_TIME_LIMIT - PERSISTENCE_SECONDS - CLEANUP_SECONDS
     try:
         with session_factory() as session, session.begin():
+            bound_lock_waits(session, WORKER_LOCK_TIMEOUT_SECONDS)
             snapshot = read_saved_step(session, select(Step).where(Step.id == step_id))
             if snapshot is None:
                 return {"status": "missing"}
@@ -256,9 +424,9 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         raise BudgetDenied("independent_auditor_unavailable")
                 step.infrastructure_claims += 1
                 step.status, step.lease_owner = "claimed", token
-                step.lease_expires_at = utcnow() + timedelta(seconds=150)
-                request = build_request(session, run, step)
+                step.lease_expires_at = utcnow() + timedelta(seconds=LEASE_SECONDS)
                 provider = adapter_registry[step.provider] if adapter_registry is not None else configured_provider(step.provider, run.configuration)
+                request = build_request(session, run, step, task_deadline=task_deadline)
                 bound = provider.conservative_bound(request)
                 # A denied authorization must not commit a phantom half-open
                 # probe or any partial ledger changes made while checking it.
@@ -266,11 +434,15 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                     before_attempt(session, run, step.provider)
                     authorize_operation(session, run, attempt_id, "model", bound, step=step, finish_role=step.stage if step.stage in {"synthesis", "audit"} else None)
                 step.status = "authorized"
+                # The lease runs from the authorization, not from the claim: the packet, the checks and their database
+                # waits before it may take most of the task's pre-call allowance, and must not eat into the call's lease.
+                step.lease_expires_at = utcnow() + timedelta(seconds=LEASE_SECONDS)
                 authorized_request = deepcopy(request.packet())
                 authorized_request_digest = _saved_packet_digest(authorized_request)
                 if authorized_request_digest is None:
                     raise BudgetDenied("invalid_saved_request")
-                authorized_configuration = {"execution_fence": run.execution_fence, "model": provider.model, "mode": run.configuration.get("mode", "simulated"), "pricing_version": run.configuration.get("pricing", {}).get(step.provider, {}).get("version")}
+                authorized_configuration = {"execution_fence": run.execution_fence, "model": provider.model, "mode": run.configuration.get("mode", "simulated"), "pricing_version": run.configuration.get("pricing", {}).get(step.provider, {}).get("version"),
+                                            "request": _request_shape(provider, request)}
                 authorized_configuration_digest = _saved_packet_digest(authorized_configuration)
                 if authorized_configuration_digest is None:
                     raise BudgetDenied("invalid_saved_request")
@@ -284,6 +456,13 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 if follow_up is not None:
                     isolate_transition(session, run, _transition(*follow_up), where="worker authorization", retried=WORKER_RETRIED)
                 return {"status": "provider_blocked", "code": failure.code}
+            except TaskTimeExhausted:
+                # The claim used up this task's time (a stalled lock, a slow database): nothing was authorized or sent. The
+                # step goes back to pending at once for a fresh task with its full time (docs-eng-failure-ops-7). The claim
+                # stays counted, so a step that can never be claimed in time still ends at its three-claim limit.
+                step.status, step.lease_owner, step.lease_expires_at = "pending", None, None
+                enqueue(session, run, "execute", step_id=step.id, due_at=utcnow())
+                return {"status": "task_time_wait"}
             except BudgetDenied as exc:
                 if run.status == "cancel_requested":
                     isolate_transition(session, run, finalize_cancelled_safely, where="worker authorization", retried=WORKER_RETRIED)
@@ -317,14 +496,23 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
             heartbeat_started = True
         except RuntimeError:
             raise ProviderFailure("worker_heartbeat_unavailable", may_have_sent=False)
+        # The deadline was set during the claim; whatever the commit took since comes off it too, so the call always
+        # ends before the soft limit leaves the receipt short of time. With less than the minimum call time left, it is
+        # not sent, as at the claim: the attempt settles as proven not sent, and its retry, if one fits, runs in a fresh task.
+        task_left = task_deadline - time.monotonic()
+        if task_left < MINIMUM_CALL_SECONDS:
+            raise ProviderFailure("task_time_exhausted", retryable=True, may_have_sent=False)
+        if request.timeout_seconds > task_left:
+            request = replace(request, timeout_seconds=task_left)
         result = provider.generate(request)
     except ProviderFailure as exc:
         failure = exc
     except BaseException as exc:
-        # Soft task limits/unclassified adapter errors do not imply a free call.
+        # Soft task limits/unclassified adapter errors do not imply a free call. The adapter keeps the request ID the
+        # provider already returned on the interrupt, so the attempt can still be reconciled (docs-eng-failure-ops-7).
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
-        failure = ProviderFailure("unclassified_provider_failure")
+        failure = ProviderFailure("unclassified_provider_failure", provider_request_id=_interrupted_request_identity(exc))
     finally:
         stop.set()
         if heartbeat_started:
@@ -337,6 +525,8 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
         follow_up = None
         try:
             with session_factory() as session, session.begin():
+                # A lock wait that runs out fails this attempt of the receipt, which the loop retries within its budget.
+                bound_lock_waits(session, WORKER_LOCK_TIMEOUT_SECONDS)
                 snapshot = session.get(Attempt, attempt_id)
                 if snapshot is None or snapshot.run_id != authorization_identity[0]:
                     return {"status": "persistence_unconfirmed", "attempt_id": attempt_id}
@@ -479,7 +669,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         else:
                             record_outcome(session, run, step.provider, failure)
                             attempt.response_json = {"error_code": failure.code}
-                            follow_up = _settle_failure(session, run, step, failure)
+                            if isinstance(failure.truncation, dict):
+                                # The stop reason, the output and reasoning tokens, and the cap and effort the call was sent
+                                # with: the record of why the retry differs (prompt-context-engineering-1).
+                                attempt.response_json = {**attempt.response_json, "truncation": failure.truncation}
+                            follow_up = _settle_failure(session, run, step, failure, request=request)
                 except SavedStateUnreadable:
                     from round_robin.orchestration.controller import fence_unreadable_saved_state
                     fence_unreadable_saved_state(session, run)
@@ -504,14 +698,16 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
     return receipt
 
 
-@celery_app.task(name="round_robin.execute", acks_late=True)
+@celery_app.task(name="round_robin.execute", acks_late=True, soft_time_limit=MODEL_CALL_SOFT_TIME_LIMIT, time_limit=MODEL_CALL_TIME_LIMIT)
 def execute_task(step_id):
+    # The soft limit's clock starts with the task, so the call's deadline is measured from here (docs-eng-failure-ops-7).
+    started = time.monotonic()
     if isinstance(step_id, dict):
-        return execute_step(step_id["step_id"], dispatch_generation=step_id["dispatch_generation"])
-    return execute_step(step_id)
+        return execute_step(step_id["step_id"], dispatch_generation=step_id["dispatch_generation"], task_started=started)
+    return execute_step(step_id, task_started=started)
 
 
-@celery_app.task(name="round_robin.advance", acks_late=True)
+@celery_app.task(name="round_robin.advance", acks_late=True, soft_time_limit=ORDINARY_SOFT_TIME_LIMIT, time_limit=ORDINARY_TIME_LIMIT)
 def advance_task(run_id):
     try:
         with SessionLocal() as session, session.begin():
@@ -525,7 +721,7 @@ def advance_task(run_id):
         return {"status": "database_outcome_unconfirmed"}
 
 
-@celery_app.task(name="round_robin.finalize", acks_late=True)
+@celery_app.task(name="round_robin.finalize", acks_late=True, soft_time_limit=ORDINARY_SOFT_TIME_LIMIT, time_limit=ORDINARY_TIME_LIMIT)
 def finalize_task(run_id):
     try:
         with SessionLocal() as session, session.begin():

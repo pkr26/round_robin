@@ -418,3 +418,44 @@ def test_the_durability_gate_pauses_two_live_meetings_until_the_operator_recover
     assert gate.state(factory, meetings.a) == gate.state(factory, meetings.b) == ("completed", "protocol_complete")
     assert gate.sent(meetings.registry, step_id=meetings.fenced["step"]) == 1
     assert gate.sent(meetings.registry, run_id=meetings.a) == gate.sent(meetings.registry, run_id=meetings.b) == gate.SOLO_CALLS
+
+
+def test_a_worker_claim_stalled_on_a_lock_gives_up_within_its_lock_timeout_without_sending_on_postgres(postgres_app):
+    """docs-eng-failure-ops-7: the worker's claim and receipt bound each lock wait (SET LOCAL lock_timeout), so a lock held
+    elsewhere makes the claim give up without authorizing or sending, instead of using up the task's time; the step then
+    runs normally once the lock is free."""
+    import time
+    from round_robin.database.models import Attempt
+    from round_robin.database.session import bound_lock_waits
+    from round_robin.worker.app import WORKER_LOCK_TIMEOUT_SECONDS
+    factory = postgres_app.state.session_factory
+    with factory() as session, session.begin():
+        bound_lock_waits(session, WORKER_LOCK_TIMEOUT_SECONDS)
+        assert session.execute(text("SHOW lock_timeout")).scalar() == f"{WORKER_LOCK_TIMEOUT_SECONDS}s"
+    with factory() as session:
+        # SET LOCAL ends with its transaction: the API's sessions and the next transaction keep the server default.
+        assert session.execute(text("SHOW lock_timeout")).scalar() == "0"
+    run_id = seed(factory, suffix="lock_timeout")
+    with factory.begin() as session:
+        advance_run(session, lock_work_run(session, run_id))
+    with factory() as session:
+        step_id = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "intake"))
+    adviser = SimulatedProvider("openai")
+    registry = {"openai": adviser, "anthropic": SimulatedProvider("anthropic"), "google": SimulatedProvider("google")}
+    holder = factory()
+    holder.begin()
+    holder.execute(select(Step).where(Step.id == step_id).with_for_update())
+    try:
+        started = time.monotonic()
+        outcome = execute_step(step_id, session_factory=factory, adapter_registry=registry)
+        waited = time.monotonic() - started
+    finally:
+        holder.rollback()
+        holder.close()
+    assert outcome == {"status": "authorization_unconfirmed"} and WORKER_LOCK_TIMEOUT_SECONDS - 1 <= waited < WORKER_LOCK_TIMEOUT_SECONDS + 10
+    with factory() as session:
+        step = session.get(Step, step_id)
+        assert (step.status, step.calls, step.infrastructure_claims) == ("pending", 0, 0)
+        assert session.scalar(select(func.count()).select_from(Attempt).where(Attempt.run_id == run_id)) == 0
+    assert adviser.calls == 0
+    assert execute_step(step_id, session_factory=factory, adapter_registry=registry)["status"] == "persisted" and adviser.calls == 1

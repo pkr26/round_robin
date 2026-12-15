@@ -1,0 +1,229 @@
+{
+  "schema_version": 1,
+  "entry": "prompt-context-engineering-1",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_providers.py::test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged",
+  "legacy_check": null,
+  "closed_by": "x-prompt-context-engineering-1",
+  "inputs": {
+    "sha256": "353c3ecf4ca5e33bcb4626789674164b223529c0d2e09aaefb8a0541b9618da1",
+    "files": 1202
+  },
+  "recorded_at": "2026-12-15T05:06:58+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_providers.py::test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:06:04+00:00",
+      "seconds": 5.791,
+      "nodes": {
+        "backend/tests/register/test_register_providers.py::test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged": "passed"
+      },
+      "files": {},
+      "output_sha256": "767b96984fa0f807bb21636b228a1229e06c59b3cca49f375063eed604ed894f",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\nbackend/tests/register/test_register_providers.py::test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/register/test_register_providers.py::test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (53 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 13 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 2 (2 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 5.47s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "openai   : reasoning/thinking control sent=True",
+        "--require",
+        "anthropic: reasoning/thinking control sent=True",
+        "--require",
+        "google   : reasoning/thinking control sent=True",
+        "--require",
+        "synthesis attempts (max_output_tokens, repair flag, diagnostics): [(16384, False, []), (24576, False,",
+        "--forbid",
+        "control sent=False",
+        "<kit>/probes/audit/lenses/prompt-context-engineering/probe_reasoning_budget.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:06:10+00:00",
+      "seconds": 1.059,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "642627557403f501e003781e6243c12a366bb05c43b6fc07581aef0c852bbf54",
+        "<kit>/probes/audit/lenses/prompt-context-engineering/probe_reasoning_budget.py": "5080b514764d95e277e50b07fa224d2fc8700ecaaf79ff655ea03ec6c4a0e307"
+      },
+      "output_sha256": "83210ce0c557985a264b36d328e465b94e1f0f4b07c325938c991c36078d2b68",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nOUTPUT_TOKENS per stage: {'intake': 6144, 'proposal': 16384, 'critique': 14336, 'evidence_review': 6144, 'revision': 14336, 'synthesis': 16384, 'audit': 16384}\nopenai   : reasoning/thinking control sent=True  cap=2048  -> failure=truncated retryable=True billed=$0.04272  identical retry body=True\nanthropic: reasoning/thinking control sent=True  cap=2048  -> failure=truncated retryable=True billed=$0.04272  identical retry body=True\ngoogle   : reasoning/thinking control sent=True  cap=2048  -> failure=truncated retryable=True billed=$0.04272  identical retry body=True\n\n--- worker path: what does the retry of a truncated synthesis look like? ---\nsynthesis attempts (max_output_tokens, repair flag, diagnostics): [(16384, False, []), (24576, False, [{'code': 'truncated', 'path': '$'}])]\nrun: completed_with_limitations synthesis_unavailable\n   intake    openai    succeeded calls=1 error=None\n   proposal  openai    succeeded calls=1 error=None\n   proposal  anthropic succeeded calls=1 error=None\n   proposal  google    succeeded calls=1 error=None\n   synthesis openai    failed    calls=2 error=truncated"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "intake          openai: cap=6144 controls={'reasoning': {'effort': 'low'}}",
+        "--require",
+        "google: cap=8192 controls={'thinkingConfig': {'thinkingLevel': 'MEDIUM'}}",
+        "--require",
+        "R= 2000: run=completed/protocol_complete",
+        "--require",
+        "R= 5000: run=completed/protocol_complete",
+        "--forbid",
+        "controls=none",
+        "--forbid",
+        "intake_unavailable",
+        "--forbid",
+        "synthesis_unavailable",
+        "<kit>/probes/audit/verify/prompt-context-engineering-1/probe_refute.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:06:11+00:00",
+      "seconds": 2.177,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "642627557403f501e003781e6243c12a366bb05c43b6fc07581aef0c852bbf54",
+        "<kit>/probes/audit/verify/prompt-context-engineering-1/probe_refute.py": "dedeae01873f721eafd49f2cf0bc740b7fa4d4616a6c4dc71e3ab504345eb4e9"
+      },
+      "output_sha256": "ceeae6d28264c5226979a67654fa2b38aa0571309ad13858f262d0bb9bfdd9af",
+      "output_tail": "           ('synthesis', 'openai', 'succeeded', None, 1)\n           ('audit', 'anthropic', 'succeeded', None, 1)\n  R= 2800: run=completed/protocol_complete readiness=insufficient_evidence sends=6 truncated=0 vendor_billed=$0.25795 wasted_on_truncation=$0\n           ('intake', 'openai', 'succeeded', None, 1)\n           ('proposal', 'openai', 'succeeded', None, 1)\n           ('proposal', 'anthropic', 'succeeded', None, 1)\n           ('proposal', 'google', 'succeeded', None, 1)\n           ('synthesis', 'openai', 'succeeded', None, 1)\n           ('audit', 'anthropic', 'succeeded', None, 1)\n  R= 3600: run=completed/protocol_complete readiness=insufficient_evidence sends=6 truncated=0 vendor_billed=$0.30595 wasted_on_truncation=$0\n           ('intake', 'openai', 'succeeded', None, 1)\n           ('proposal', 'openai', 'succeeded', None, 1)\n           ('proposal', 'anthropic', 'succeeded', None, 1)\n           ('proposal', 'google', 'succeeded', None, 1)\n           ('synthesis', 'openai', 'succeeded', None, 1)\n           ('audit', 'anthropic', 'succeeded', None, 1)\n  R= 5000: run=completed/protocol_complete readiness=insufficient_evidence sends=6 truncated=0 vendor_billed=$0.38995 wasted_on_truncation=$0\n           ('intake', 'openai', 'succeeded', None, 1)\n           ('proposal', 'openai', 'succeeded', None, 1)\n           ('proposal', 'anthropic', 'succeeded', None, 1)\n           ('proposal', 'google', 'succeeded', None, 1)\n           ('synthesis', 'openai', 'succeeded', None, 1)\n           ('audit', 'anthropic', 'succeeded', None, 1)\n\n=== C2. What actually changes between the two sends of a doubly-truncated step ==="
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "S1 synthesis over cap",
+        "--require",
+        "S3 two proposals over cap",
+        "--forbid",
+        "synthesis_unavailable",
+        "--forbid",
+        "independent_audit_incomplete_or_negative",
+        "--forbid",
+        "insufficient_independent_proposals",
+        "<kit>/probes/audit/verify/prompt-context-engineering-1/probe_stage_paths.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:06:14+00:00",
+      "seconds": 2.703,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "642627557403f501e003781e6243c12a366bb05c43b6fc07581aef0c852bbf54",
+        "<kit>/probes/audit/verify/prompt-context-engineering-1/probe_stage_paths.py": "6c6e7676286641df74bd71ec533a0fc8f010cbeab0b6e3bab493682a37233ccc"
+      },
+      "output_sha256": "84beca357d3db73e56fb7416928ac5390809628aeb6f93389062f33a0795b9e0",
+      "output_tail": "ecision_insights', 'dissent', 'dissent_overflow_count', 'essential_dependencies', 'event_cutoff', 'evidence_assessments', 'evidence_ids', 'evidence_valid_through', 'execution_status', 'fictional', 'hard_requirement_ids', 'id']\nS2 audit over cap {'intake': 500, 'proposal': 1500, 'synthesis': 2500, 'audit': 1800}\n   run=completed/protocol_complete readiness=insufficient_evidence sends=6 vendor_billed=$0.18295 wasted=$0\n      ('intake', 'openai', 'succeeded', None, 1)\n      ('proposal', 'openai', 'succeeded', None, 1)\n      ('proposal', 'anthropic', 'succeeded', None, 1)\n      ('proposal', 'google', 'succeeded', None, 1)\n      ('synthesis', 'openai', 'succeeded', None, 1)\n      ('audit', 'anthropic', 'succeeded', None, 1)\n   report keys: ['algorithm_policy_version', 'assessment', 'calculations', 'change_summary', 'claim_ids', 'comparison', 'contribution_ids', 'coverage', 'decision_insights', 'dissent', 'dissent_overflow_count', 'essential_dependencies', 'event_cutoff', 'evidence_assessments', 'evidence_ids', 'evidence_valid_through', 'execution_status', 'fictional', 'hard_requirement_ids', 'id']\nS3 two proposals over cap {'intake': 500, 'proposal': 2900, 'synthesis': 2500, 'audit': 1000}\n   run=completed/protocol_complete readiness=insufficient_evidence sends=6 vendor_billed=$0.21695 wasted=$0\n      ('intake', 'openai', 'succeeded', None, 1)\n      ('proposal', 'openai', 'succeeded', None, 1)\n      ('proposal', 'anthropic', 'succeeded', None, 1)\n      ('proposal', 'google', 'succeeded', None, 1)\n      ('synthesis', 'openai', 'succeeded', None, 1)\n      ('audit', 'anthropic', 'succeeded', None, 1)\n   report keys: ['algorithm_policy_version', 'assessment', 'calculations', 'change_summary', 'claim_ids', 'comparison', 'contribution_ids', 'coverage', 'decision_insights', 'dissent', 'dissent_overflow_count', 'essential_dependencies', 'event_cutoff', 'evidence_assessments', 'evidence_ids', 'evidence_valid_through', 'execution_status', 'fictional', 'hard_requirement_ids', 'id']"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "=== scenario intake_reasons_1900",
+        "--require",
+        "ProviderRequest synthesis max_output_tokens=16384 timeout=60: accepted",
+        "--forbid",
+        "stop_reason=intake_unavailable",
+        "--forbid",
+        "stop_reason=synthesis_unavailable",
+        "--forbid",
+        "stop_reason=independent_audit_incomplete_or_negative",
+        "<kit>/probes/audit/verify/prompt-context-engineering-1/probe_live_reasoning_truncation.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:06:16+00:00",
+      "seconds": 2.818,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "642627557403f501e003781e6243c12a366bb05c43b6fc07581aef0c852bbf54",
+        "<kit>/probes/audit/verify/prompt-context-engineering-1/probe_live_reasoning_truncation.py": "88c62adf7c91a3a904299c2509850e775073098542396c7341248d838818cfdf"
+      },
+      "output_sha256": "e3dbf8089983f3c3b2f0046a83e294711edfdccefdcb1aa3df2e604e18d44eb4",
+      "output_tail": "_money_reserve\n   step intake    openai    succeeded calls=1 error=None\n   step proposal  openai    succeeded calls=1 error=None\n   step proposal  anthropic succeeded calls=1 error=None\n   step proposal  google    succeeded calls=1 error=None\n   step synthesis openai    failed    calls=0 error=finish_money_reserve\n   ledger intake    openai    attempt=succeeded reserved=  0.694594 settled=0.01348 certainty=reported ledger_status=settled\n   ledger proposal  openai    attempt=succeeded reserved=   0.69447 settled=0.013458 certainty=reported ledger_status=settled\n   ledger proposal  anthropic attempt=succeeded reserved=  0.698726 settled=0.014552 certainty=reported ledger_status=settled\n   ledger proposal  google    attempt=succeeded reserved=  0.694424 settled=0.01345 certainty=reported ledger_status=settled\n   total settled USD=0.054940  settled on failed (no usable answer) USD=0\n   report keys sample: {'readiness': None, 'recommendation': None, 'stop_reason': 'finish_money_reserve'}\n   wire#1  openai    intake    cap=6144  reasoning_control_sent=True visible~220  hidden=0     -> ok billed_out=220 repair=False repair_diagnostics=[]\n   wire#2  openai    proposal  cap=16384 reasoning_control_sent=True visible~221  hidden=0     -> ok billed_out=221 repair=False repair_diagnostics=[]\n   wire#3  anthropic proposal  cap=16384 reasoning_control_sent=True visible~221  hidden=0     -> ok billed_out=221 repair=False repair_diagnostics=[]\n   wire#4  google    proposal  cap=16384 reasoning_control_sent=True visible~221  hidden=0     -> ok billed_out=221 repair=False repair_diagnostics=[]\n   wire caps sent with billable_output_bound_tokens=64000: [('intake', 6144), ('proposal', 16384)]\n   ProviderRequest synthesis max_output_tokens=16384 timeout=60: accepted\n   ProviderRequest synthesis max_output_tokens=4096 timeout=120: accepted\n\nOUTPUT_TOKENS = {'intake': 6144, 'proposal': 16384, 'critique': 14336, 'evidence_review': 6144, 'revision': 14336, 'synthesis': 16384, 'audit': 16384}"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "<kit>/probes/audit/verify/prompt-context-engineering-1/probe_evidence_diff.py"
+      ],
+      "expect": "non-zero exit",
+      "exit_status": 1,
+      "started_at": "2026-12-15T05:06:19+00:00",
+      "seconds": 2.353,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "642627557403f501e003781e6243c12a366bb05c43b6fc07581aef0c852bbf54",
+        "<kit>/probes/audit/verify/prompt-context-engineering-1/probe_evidence_diff.py": "e1d3912c6376cdadcbc87a3ce7b85a09bdfc1f67ae457d3224278416805a3ae5"
+      },
+      "output_sha256": "26a5bea3afb0da2d9d64ab50f0802f0270b178a6add14a462ba9c0a6f354d395",
+      "output_tail": "           ('intake', 'openai', 'succeeded', None, 1)\n           ('proposal', 'openai', 'succeeded', None, 1)\n           ('proposal', 'anthropic', 'succeeded', None, 1)\n           ('proposal', 'google', 'succeeded', None, 1)\n           ('synthesis', 'openai', 'succeeded', None, 1)\n           ('audit', 'anthropic', 'succeeded', None, 1)\n  R= 5000: run=completed/protocol_complete readiness=insufficient_evidence sends=6 truncated=0 vendor_billed=$0.38995 wasted_on_truncation=$0\n           ('intake', 'openai', 'succeeded', None, 1)\n           ('proposal', 'openai', 'succeeded', None, 1)\n           ('proposal', 'anthropic', 'succeeded', None, 1)\n           ('proposal', 'google', 'succeeded', None, 1)\n           ('synthesis', 'openai', 'succeeded', None, 1)\n           ('audit', 'anthropic', 'succeeded', None, 1)\n\n=== C2. What actually changes between the two sends of a doubly-truncated step ===\nTraceback (most recent call last):\n  File \"<repo>/.rr-probes/run_kit_probe.py\", line 150, in <module>\n    runpy.run_path(str(probe), run_name=\"__main__\")\n  File \"<frozen runpy>\", line 287, in run_path\n  File \"<frozen runpy>\", line 98, in _run_module_code\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-3t1xo4ew/probe_evidence_diff.py\", line 5, in <module>\n    a, b = [e for e in log if e[\"stage\"] == \"intake\"][:2]\n    ^^^^\nValueError: not enough values to unpack (expected 2, got 1)"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_reasoning_budget.py",
+        "backend/tests/test_packet_request_limits_regressions.py",
+        "backend/tests/test_worker_deadline_mutation_regressions.py",
+        "backend/tests/test_exhaustive_runtime_provider_boundaries.py",
+        "backend/tests/test_real_model_v0_flag.py",
+        "backend/tests/test_provider_configuration.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:06:21+00:00",
+      "seconds": 13.463,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "3e2a41876e51dcfed4d58bb85352b4be47eda52aef25d7e959981608a3f2c972",
+      "output_tail": "........................................................................ [ 40%]\n........................................................................ [ 81%]\n.................................                                        [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (53 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 13 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 2 (2 requires-live-conformance); legacy checks 0\n177 passed, 2 warnings in 12.96s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100",
+        "--scenarios",
+        "C3_oracle_think2000,A1_natural_clean,B1_oracle_mix,B2_terse_mix,Q3_wrong_chair_caught"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T05:06:35+00:00",
+      "seconds": 23.438,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "7341d00423fee2dd07b04caad89ddfac05d18629f658e5983f980a897e794fb0",
+      "output_tail": "': 3, 'synthesis:invalid_reference': 3}\n   wrong picks by cause {'correction refused: a stage had used its call ceiling': 2, 'the first audit approved it': 1, 'the corrected synthesis kept a wrong pick': 1, 'no successful first audit': 1, 'the corrected synthesis was unavailable': 1}\n== B2_terse_mix (n=100): with_recommendation_pct=8.0, full_completed_pct=2.0, failed_pct=71.0, intake_unavailable_pct=8.0, correct_pick_pct=8.0, wrong_pick_pct=0.0, missed_pct=88.0, proposal_correct_pct=78.18, correction_pct=0.0, mean_calls=6.75, mean_repairs=2.42, mean_identical_body_retries=0, over_footprint_first_attempt_pct=80.21, median_first_footprint=12001\n   status {'failed': 71, 'completed_with_limitations': 27, 'completed': 2}; stops {'insufficient_independent_proposals': 74, 'synthesis_unavailable': 9, 'intake_unavailable': 8, 'independent_audit_incomplete_or_negative': 5, 'protocol_complete': 4}; step failures {'proposal:schema_invalid': 193, 'proposal:rate_limit': 9, 'proposal:transient': 8, 'synthesis:schema_invalid': 6, 'proposal:truncated': 4, 'intake:invalid_reference': 3, 'proposal:invalid_reference': 2, 'audit:schema_invalid': 2, 'proposal:unexpected_clarification': 2, 'intake:rate_limit': 2}\n== Q3_wrong_chair_caught (n=100): with_recommendation_pct=96.0, full_completed_pct=39.0, failed_pct=0.0, intake_unavailable_pct=0.0, correct_pick_pct=96.0, wrong_pick_pct=0.0, missed_pct=0.0, proposal_correct_pct=83.0, correction_pct=100.0, mean_calls=8, mean_repairs=0, mean_identical_body_retries=0, over_footprint_first_attempt_pct=0.0, median_first_footprint=7120\n   status {'completed_with_limitations': 61, 'completed': 39}; stops {'independent_audit_incomplete_or_negative': 61, 'protocol_complete': 39}; step failures {}\nTIER 0 GATE PASSED: 5 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 0 chaos scenario(s) passed.\nTier 0: 5 scenarios x 100 meetings and 0 chaos scenario(s) in 23.1s on 8 worker processes."
+    }
+  ]
+}

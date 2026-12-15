@@ -12,7 +12,80 @@ from round_robin.schemas.contributions import Claim, DiscussionObjection, Object
 
 
 PROVIDERS = ("openai", "anthropic", "google")
-OUTPUT_TOKENS = {"intake": 2048, "proposal": 3072, "critique": 1536, "evidence_review": 2048, "revision": 2048, "synthesis": 4096, "audit": 2048}
+
+# Per-stage request limits (prompt-context-engineering-1, the audit's fix #7; docs/adr/0007). Current OpenAI, Anthropic
+# and Gemini models reason by default, and that reasoning counts against the same output cap as the answer, so each
+# stage's cap holds its visible answer budget plus a reasoning allowance for its effort. Preflight freezes the resolved
+# table into each run ("stage_requests"); these are its defaults, bound into the request contract hash.
+#: The effort levels a stage may use, lowest first. Every current flagship accepts these three: OpenAI reasoning.effort,
+#: Anthropic output_config.effort, and Gemini thinkingConfig.thinkingLevel (sent as LOW, MEDIUM, HIGH).
+REASONING_EFFORTS = ("low", "medium", "high")
+#: Initial priors for the reasoning tokens each effort may spend, recalibrated from telemetry later (IMPROVEMENT_PLAN 4.3).
+REASONING_TOKENS = {"low": 4_096, "medium": 12_288, "high": 24_576}
+#: The largest cap any request carries, including a raised cap after a truncation. Requests are not streamed, so a
+#: larger cap could not finish within the longest stage timeout (Anthropic's SDKs require streaming above 21,333).
+MAX_OUTPUT_TOKENS_CEILING = 24_576
+
+
+@dataclass(frozen=True)
+class StageRequest:
+    effort: str
+    answer_tokens: int
+    timeout_seconds: float
+
+
+#: Each stage's default effort, visible answer budget and request timeout ceiling. The timeouts replace the former fixed
+#: 90 seconds; the deadline each call gets is still clipped by the run's active time and the task's own time
+#: (worker/tasks.py build_request), and the model-call task's Celery limits are derived from the largest (worker/app.py).
+STAGE_REQUESTS = {
+    "intake": StageRequest("low", 2_048, 120.0),
+    "proposal": StageRequest("medium", 4_096, 240.0),
+    "critique": StageRequest("medium", 2_048, 240.0),
+    "evidence_review": StageRequest("low", 2_048, 150.0),
+    "revision": StageRequest("medium", 2_048, 240.0),
+    "synthesis": StageRequest("medium", 4_096, 240.0),
+    "audit": StageRequest("medium", 4_096, 240.0),
+}
+MAX_STAGE_TIMEOUT_SECONDS = max(item.timeout_seconds for item in STAGE_REQUESTS.values())
+
+
+def output_cap(stage: str, effort: str) -> int:
+    """The cap a stage's request carries at an effort: its answer budget plus that effort's reasoning allowance."""
+    return min(MAX_OUTPUT_TOKENS_CEILING, STAGE_REQUESTS[stage].answer_tokens + REASONING_TOKENS[effort])
+
+
+#: The default cap of each stage, at its default effort.
+OUTPUT_TOKENS = {stage: output_cap(stage, item.effort) for stage, item in STAGE_REQUESTS.items()}
+#: The limits a run frozen before per-stage request limits existed keeps until it ends (worker/tasks.py request_limits):
+#: the former caps and the former 90-second request bound.
+LEGACY_OUTPUT_TOKENS = {"intake": 2048, "proposal": 3072, "critique": 1536, "evidence_review": 2048, "revision": 2048, "synthesis": 4096, "audit": 2048}
+LEGACY_TIMEOUT_SECONDS = 90.0
+
+
+#: The truncation ladder (orchestration/policies.py truncation_rung; IMPROVEMENT_PLAN 4.3): a truncated answer is never sent
+#: again unchanged. If reasoning took at least 60% of the output, the retry lowers the effort one accepted level;
+#: otherwise it raises the cap by half, up to the ceiling and the operator's billable bound; if it can do neither, it
+#: tries the role's fallback provider, and failing that it makes no second call.
+TRUNCATION_LADDER = {"version": "truncation-ladder-v1", "lower_effort_when_reasoning_share_at_least": 0.6, "cap_growth": 1.5,
+                     "order": ["lower_effort", "raise_cap", "fallback_provider", "no_second_call"], "identical_body_resent": False}
+
+
+def default_effort(stage: str) -> str:
+    return STAGE_REQUESTS[stage].effort if stage in STAGE_REQUESTS else "medium"
+
+
+def stage_requests(stage_efforts: dict | None = None) -> dict:
+    """The per-stage request limits preflight freezes into a run: each stage's effort, cap and timeout ceiling.
+
+    ``stage_efforts`` are the operator's per-stage efforts (ProviderConfiguration.stage_efforts); a stage it does not
+    name keeps its default effort, and its cap follows the effort.
+    """
+    efforts = {**{stage: item.effort for stage, item in STAGE_REQUESTS.items()}, **(stage_efforts or {})}
+    return {"version": "stage-requests-v1",
+            "stages": {stage: {"effort": efforts[stage], "max_output_tokens": output_cap(stage, efforts[stage]), "timeout_seconds": item.timeout_seconds}
+                       for stage, item in STAGE_REQUESTS.items()}}
+
+
 MAX_PACKET_BYTES = 128_000
 MAX_INITIAL_PACKET_BYTES = 48_000
 MAX_CONTRIBUTION_FOOTPRINT = 8_000
@@ -105,6 +178,9 @@ class ProviderRequest:
     assessments: tuple[dict, ...] = ()
     # The run's frozen ROUND_ROBIN_REAL_MODEL_V0 value (worker/tasks.py build_request); never sent to the model.
     real_model_v0: bool = False
+    # The reasoning effort the adapter sends with this request (REASONING_EFFORTS); None means the stage's default effort.
+    # A request setting, like the cap and the timeout: it is never part of the packet the model reads.
+    reasoning_effort: str | None = None
 
     def packet(self) -> dict:
         if self.stage == "proposal" and self.peer_outputs:
@@ -147,7 +223,11 @@ class ProviderRequest:
             raise ProviderFailure("context_limit", retryable=False, may_have_sent=False)
         if self.stage in {"intake", "proposal"} and len(raw.encode()) > ceilings.initial_packet_bytes:
             raise ProviderFailure("context_limit", retryable=False, may_have_sent=False)
-        if not 1 <= self.max_output_tokens <= OUTPUT_TOKENS.get(self.stage, 4096) or not 0 < self.timeout_seconds <= 90:
+        token_ceiling = MAX_OUTPUT_TOKENS_CEILING if self.stage in STAGE_REQUESTS else 4096
+        timeout_ceiling = STAGE_REQUESTS[self.stage].timeout_seconds if self.stage in STAGE_REQUESTS else LEGACY_TIMEOUT_SECONDS
+        if (type(self.max_output_tokens) is not int or not 1 <= self.max_output_tokens <= token_ceiling
+                or not 0 < self.timeout_seconds <= timeout_ceiling
+                or self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORTS):
             raise ProviderFailure("invalid_request_limits", retryable=False, may_have_sent=False)
         return result
 
@@ -165,7 +245,7 @@ class ProviderResult:
 
 
 class ProviderFailure(RuntimeError):
-    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = ()):
+    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = (), truncation: dict | None = None):
         # Exception text is deliberately content/credential free.
         super().__init__(code)
         self.code = code
@@ -176,6 +256,9 @@ class ProviderFailure(RuntimeError):
         self.provider_request_id = provider_request_id
         self.raw_text = raw_text
         self.diagnostics = diagnostics
+        # For a truncated answer: the vendor's stop reason, the output and reasoning tokens it reported, and the cap,
+        # effort and cap limit the request was sent with (providers/http.py), which the truncation ladder reads.
+        self.truncation = truncation
 
 
 def validate_output(output: ProviderOutput, request: ProviderRequest) -> ProviderOutput:
@@ -254,5 +337,7 @@ def validate_output(output: ProviderOutput, request: ProviderRequest) -> Provide
     if request.stage in {"proposal", "synthesis"} and not output.constraints and not output.reference_ids and output.recommendation_option_id is None:
         raise ProviderFailure("substantive_content_unavailable", retryable=False)
     if request.stage == "audit" and output.audit_passed is None:
-        raise ProviderFailure("missing_audit_result", retryable=True)
+        # A content defect like any schema rejection: the retry is a repair that names the missing field, never the same
+        # request sent again (worker/tasks.py REPAIR_CODES).
+        raise ProviderFailure("missing_audit_result", retryable=True, diagnostics=({"code": "missing_audit_result", "path": "audit_passed", "instruction": "Set audit_passed to true or false."},))
     return output

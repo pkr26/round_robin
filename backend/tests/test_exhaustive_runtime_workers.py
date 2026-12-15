@@ -104,24 +104,28 @@ def test_provider_boundary_and_result_persistence_faults_never_resend(factory,mo
     assert adapter.calls==1
 
 
-@pytest.mark.parametrize('case',['missing','wrong_token','eligible','policy_failure','database_failure'])
+@pytest.mark.parametrize('case',['missing','wrong_token','eligible','paused','policy_failure','database_failure'])
 def test_heartbeat_extends_only_current_eligible_authority(factory,case,monkeypatch):
     run_id,step_id=prepared(factory)
     original=utcnow()+timedelta(seconds=1)
     with factory.begin() as session:
         step=session.get(Step,step_id);step.status='authorized';step.lease_owner='token';step.lease_expires_at=original
+        if case=='paused':
+            # A deployment pause stops new authorizations only: the call in flight keeps its lease (docs/adr/0004, 0006).
+            policy=session.scalar(select(PolicyBucket).where(PolicyBucket.key=='deployment'));policy.metadata_json={**policy.metadata_json,'dispatch_locked':True}
     class Stop:
         count=0
         def wait(self,seconds):self.count+=1;return self.count>1
     if case=='policy_failure':
-        def deny(*a):raise BudgetDenied('dispatch_paused')
+        # A denial the call's receipt would meet too: the beat renews nothing.
+        def deny(*a,**kw):raise BudgetDenied('execution_epoch_changed')
         monkeypatch.setattr(tasks,'check_eligible',deny)
     @contextmanager
     def broken():raise SQLAlchemyError('private SQL');yield
     tasks._heartbeat('missing' if case=='missing' else step_id,'wrong' if case=='wrong_token' else 'token',broken if case=='database_failure' else factory,Stop())
     with factory() as session:
         expires=session.get(Step,step_id).lease_expires_at
-        assert (expires.replace(tzinfo=original.tzinfo)>original)==(case=='eligible')
+        assert (expires.replace(tzinfo=original.tzinfo)>original)==(case in {'eligible','paused'})
 
 
 @pytest.mark.parametrize('task_name', ['advance_task','finalize_task','research_task','execute_task'])
@@ -134,8 +138,8 @@ def test_celery_entrypoints_have_safe_result_contracts(factory,monkeypatch,task_
         monkeypatch.setattr(research_tasks,'execute_research',fail)
         assert research_tasks.research_task('run_safe')['status']=='storage_unavailable'
     elif task_name=='execute_task':
-        monkeypatch.setattr(tasks,'execute_step',lambda step_id:{'status':step_id})
-        assert tasks.execute_task('step_safe')=={'status':'step_safe'}
+        monkeypatch.setattr(tasks,'execute_step',lambda step_id,**options:{'status':step_id,'clock':type(options.get('task_started')).__name__})
+        assert tasks.execute_task('step_safe')=={'status':'step_safe','clock':'float'}
     else:
         monkeypatch.setattr(tasks,'SessionLocal',factory)
         function=getattr(tasks,task_name)

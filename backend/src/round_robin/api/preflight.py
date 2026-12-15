@@ -40,6 +40,10 @@ def run_configuration(settings, mode: str) -> dict:
     real_model_v0 = getattr(settings, "real_model_v0", False) is True
     if real_model_v0:
         configuration[REAL_MODEL_V0_KEY] = True
+    # Freeze each stage's effort, output cap and timeout ceiling, with the operator's per-stage efforts for a live run
+    # (prompt-context-engineering-1; worker/tasks.py request_limits). A run frozen before this key keeps legacy limits.
+    from round_robin.providers.base import stage_requests
+    configuration["stage_requests"] = stage_requests(configuration.get("stage_efforts"))
     from round_robin.providers.http import request_contract_hash
     configuration["request_contract_hash"] = request_contract_hash(real_model_v0)
     from round_robin.orchestration.protocol import policy_descriptor

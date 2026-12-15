@@ -16,6 +16,7 @@ import threading
 import time
 from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy import func, select, text, update
 
@@ -461,6 +462,106 @@ def test_an_unrelated_storage_error_never_fails_meetings_or_the_deployment(facto
                      f"Between storage-check --clear and spend-lock --unlock the meetings ended or made {calls_between} call(s): {between}")
     assert_corrected(set(final.values()) == {("completed", "protocol_complete")} and sends == 1,
                      f"After recovery the meetings ended {final} and the in-flight step was sent {sends} time(s), not resumed and completed")
+
+
+class DeadlineRecorder(SimulatedProvider):
+    """Records the deadline each request is handed (the kit's probes/audit/units/docs-eng-failure-ops/probes/probe_task_deadline.py)."""
+
+    def __init__(self, provider):
+        super().__init__(provider)
+        self.timeouts = []
+
+    def generate(self, request):
+        self.timeouts.append(request.timeout_seconds)
+        return super().generate(request)
+
+
+class InterruptedBody(httpx.SyncByteStream):
+    """A response whose headers arrived and whose body is then interrupted (the verifier's verify_f7_deadline_identity.py)."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def __iter__(self):
+        yield b'{"id": "resp_partial", "output": ['
+        raise self.error
+
+
+@finding("docs-eng-failure-ops-7")
+def test_a_late_task_shortens_or_yields_its_call_and_an_interrupted_call_keeps_its_request_id(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from celery.exceptions import SoftTimeLimitExceeded
+    from round_robin.providers.http import HTTPProvider
+    from round_robin.worker import tasks
+    from round_robin.worker.app import celery_app
+    # The model-call task's soft time limit (its own, or the app's default), and the receipt's persistence and cleanup
+    # (FAILURE_HANDLING.md "Ordinary model-call deadline": the task's remaining soft time minus 20 s and 5 s).
+    soft = getattr(tasks.execute_task, "soft_time_limit", None) or celery_app.conf.task_soft_time_limit
+    margin = 25
+    # A monotonic clock the check moves: the claim's eligibility check advances it, as a lock wait on the deployment row would.
+    clock, delays = [1_000.0], []
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep))
+    real_check = tasks.check_eligible
+
+    def slow_claim(session, run, **options):
+        if not options.get("receipt") and delays:
+            clock[0] += delays.pop()
+        return real_check(session, run, **options)
+
+    monkeypatch.setattr(tasks, "check_eligible", slow_claim)
+
+    def intake(suffix, config=None, funded=False):
+        """A meeting of its own, in a database of its own, at its intake step."""
+        factory = make_factory(tmp_path / suffix)
+        run_id = seed(factory, suffix=suffix, config=config)
+        if funded:
+            fund(factory)
+        with factory.begin() as session:
+            advance_run(session, lock_work_run(session, run_id))
+        with factory() as session:
+            step_id = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "intake"))
+        assert step_id is not None
+        return factory, run_id, step_id
+
+    # A claim that used all but 60 s of the task's own time (30 s against the audited 115-second soft limit).
+    factory, _, step_id = intake("late")
+    delays.append(soft - margin - 60)
+    registry = {provider: DeadlineRecorder(provider) for provider in PROVIDERS}
+    execute_step(step_id, session_factory=factory, adapter_registry=registry)
+    handed = registry["openai"].timeouts
+    assert len(handed) == 1
+    assert_corrected(handed[0] <= 60, f"After a {soft - margin - 60:g} s claim the provider is handed {handed[0]:g} s: the {soft} s soft limit "
+                                      "lands inside the call, and the receipt loses its persistence time")
+    # A claim that left 10 s: nothing is authorized or sent, and the step waits for a fresh task.
+    factory, run_id, step_id = intake("too_late")
+    delays.append(soft - margin - 10)
+    registry = {provider: DeadlineRecorder(provider) for provider in PROVIDERS}
+    outcome = execute_step(step_id, session_factory=factory, adapter_registry=registry)
+    with factory() as session:
+        attempts = session.scalar(select(func.count()).select_from(Attempt).where(Attempt.run_id == run_id))
+        step = session.get(Step, step_id)
+    assert_corrected(not registry["openai"].timeouts and attempts == 0 and (step.status, step.calls) == ("pending", 0),
+                     f"With 10 s of the task left the call is still authorized and sent: {outcome}, {attempts} attempt(s), step {step.status}")
+    # Celery's soft limit fires inside the real adapter after the response headers arrived.
+    allow_live_configuration(monkeypatch)
+    factory, _, step_id = intake("interrupted", config=live_configuration(), funded=True)
+    adapter_configuration = {"mode": "live", "funded": True, "anthropic_api_version": "2026-10-21",
+                             "models": {provider: "operator-pinned" for provider in PROVIDERS},
+                             "capabilities": {provider: {"structured_text": True, "context_window_tokens": 400000} for provider in PROVIDERS},
+                             "pricing": {provider: {"version": "synthetic-prices", "input_usd_per_million": "2", "output_usd_per_million": "10",
+                                                    "billable_output_bound_tokens": 8192, "reasoning_exposure_bounded": True} for provider in PROVIDERS}}
+
+    def interrupted(request):
+        return httpx.Response(200, headers={"x-request-id": "req_seen_in_headers"}, stream=InterruptedBody(SoftTimeLimitExceeded()))
+
+    registry = {provider: HTTPProvider(provider, adapter_configuration, transport=httpx.MockTransport(interrupted), api_key="synthetic-key") for provider in PROVIDERS}
+    execute_step(step_id, session_factory=factory, adapter_registry=registry)
+    with factory() as session:
+        attempt = session.scalar(select(Attempt).where(Attempt.step_id == step_id))
+    assert attempt is not None and attempt.status == "unknown"
+    assert_corrected(attempt.provider_request_id == "req_seen_in_headers",
+                     f"A soft-limit interrupt inside generate() drops the request ID the headers gave (provider_request_id={attempt.provider_request_id!r}), "
+                     "so the unknown exposure cannot be reconciled from the provider's receipt")
 
 
 @finding("orchestration-control-2")

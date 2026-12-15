@@ -87,7 +87,44 @@ class Recovery:
     clock_regressed: bool = False
 
 
-def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, logical_claims=None, capacity_delay_seconds=0):
+@dataclass(frozen=True)
+class TruncationRung:
+    """The request a truncated answer is retried with on the same provider: a lower effort or a larger cap, never the same."""
+    max_output_tokens: int
+    reasoning_effort: str | None
+    rung: str
+
+
+def truncation_rung(*, max_output_tokens, reasoning_effort, accepted_efforts, token_ceiling, output_tokens=None, reasoning_tokens=None):
+    """The truncation ladder (IMPROVEMENT_PLAN 4.3; providers/base.py TRUNCATION_LADDER; docs/adr/0007).
+
+    ``max_output_tokens`` and ``reasoning_effort`` are what the truncated request was sent with (the effort is None when
+    the model takes no reasoning control, so changing it would change nothing that is sent); ``accepted_efforts`` are the
+    model's; ``token_ceiling`` is the largest cap the provider may be sent, the lower of the ceiling and the operator's
+    billable bound. When the vendor reported that reasoning took at least 60% of the output, the effort drops one
+    accepted level; otherwise the cap grows by half up to the ceiling; if the preferred change is impossible the other is
+    tried. Returns None when neither can change the request: then only another provider can (plan_recovery).
+    """
+    from round_robin.providers.base import REASONING_EFFORTS, TRUNCATION_LADDER
+    lower = None
+    if reasoning_effort in REASONING_EFFORTS:
+        below = [value for value in REASONING_EFFORTS[:REASONING_EFFORTS.index(reasoning_effort)] if value in accepted_efforts]
+        lower = below[-1] if below else None
+    raised = min(token_ceiling, math.ceil(max_output_tokens * TRUNCATION_LADDER["cap_growth"]))
+    raise_cap = TruncationRung(raised, reasoning_effort, "raise_cap") if raised > max_output_tokens else None
+    lower_effort = TruncationRung(max_output_tokens, lower, "lower_effort") if lower else None
+    reasoning_heavy = (type(output_tokens) is int and type(reasoning_tokens) is int and output_tokens > 0
+                       and reasoning_tokens / output_tokens >= TRUNCATION_LADDER["lower_effort_when_reasoning_share_at_least"])
+    preferred = (lower_effort, raise_cap) if reasoning_heavy else (raise_cap, lower_effort)
+    return next((rung for rung in preferred if rung is not None), None)
+
+
+def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, logical_claims=None, capacity_delay_seconds=0, resend_allowed=True):
+    """The recovery for one failed call: a retry on the same provider, a moderator fallback, or none.
+
+    ``resend_allowed`` is False when the same request may not be sent again (a truncated answer whose ladder can change
+    nothing, worker/tasks.py): a moderator role then moves to its next fallback provider, and any other role stops.
+    """
     calls = step.calls if logical_calls is None else logical_calls
     claims = step.infrastructure_claims if logical_claims is None else logical_claims
     call_limit = min(2, int(run.configuration.get("limits", {}).get("max_calls_per_step", 2)))
@@ -106,11 +143,12 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
                              reserved_finish_seconds=run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190),
                              capacity_delay_seconds=capacity_delay_seconds)
 
-    if not failure.retryable:
+    if not failure.retryable or not resend_allowed:
         # Moderator transport/config unavailability can use only the existing
-        # second call. Refusal never falls back to evade refusal.
+        # second call. Refusal never falls back to evade refusal. A truncated answer that its own provider could only be
+        # sent unchanged again moves to another provider instead, whose request differs.
         permanent_unavailable = failure.code in {"authentication", "credit_exhausted", "model_unavailable", "capability_unverified", "provider_configuration_invalid", "circuit_open"}
-        if step.stage in {"intake", "synthesis", "audit"} and permanent_unavailable:
+        if step.stage in {"intake", "synthesis", "audit"} and (permanent_unavailable or failure.retryable and not resend_allowed):
             options = run.configuration.get("fallbacks", {}).get(step.stage, [])
             for provider in options:
                 if provider != step.provider and provider in {"openai", "anthropic", "google"} and (step.stage != "audit" or provider != synthesizer):

@@ -251,10 +251,11 @@ def test_the_baseline_records_every_scenario_and_gated_metric_in_every_profile()
     for profile in baseline["profiles"].values():
         assert set(profile) == set(SCENARIOS)
         assert all(set(metrics) == set(GATED) for metrics in profile.values())
-    # Today's baseline records the identical-body retries that fix #7 must remove: C3's truncated calls are resent unchanged.
-    profile = baseline["profiles"]["100"]
-    assert profile["C3_oracle_think2000"]["mean_identical_body_retries"] > 1 and profile["A3_oracle_clean"]["mean_identical_body_retries"] == 0
-    assert all(metrics["crash_pct"] == 0 for metrics in profile.values())
+    # Fix #7's truncation ladder never resends a truncated answer unchanged, and a content rejection is retried as a repair:
+    # no scenario in any profile records an identical-body retry (C3 recorded about 1.8 per meeting before it).
+    for profile in baseline["profiles"].values():
+        assert all(metrics["mean_identical_body_retries"] == 0 for metrics in profile.values())
+        assert all(metrics["crash_pct"] == 0 for metrics in profile.values())
 
 
 @pytest.mark.parametrize("family", ["standard", "large", "injection"])
@@ -473,6 +474,64 @@ def test_identical_body_retries_count_resends_after_non_transient_failures_only(
     assert log.identical_body_retries() == (2, {"length": 2})
 
 
+def test_the_worker_heartbeat_beats_in_simulated_time_after_a_long_call(tmp_path):
+    """A Tier 0 call takes no real time, so the worker's heartbeat thread never beats; the harness runs the worker's own
+    beat once after a call that took at least one heartbeat interval of simulated time, so a call longer than the
+    150-second lease keeps it, as production's 10-second heartbeat does (fix #7's 240-second stage timeouts)."""
+    from datetime import timedelta
+    from sqlalchemy import select
+    from round_robin.database.models import Run, Step
+    from round_robin.orchestration.admission import lock_work_run
+    from round_robin.orchestration.controller import advance_run
+    from . import harness
+    harness.install_process_patches()
+    engine, factory = make_database(tmp_path)
+    saved = harness._ACTIVE_CLOCK, harness._ACTIVE_STEP
+    try:
+        clock = harness._ACTIVE_CLOCK = harness.SimulatedClock()
+        harness.seed(factory, make_brief("standard", 0), harness.live_configuration())
+        with factory.begin() as session:
+            advance_run(session, lock_work_run(session, harness.RUN))
+        start = clock.now
+        with factory.begin() as session:
+            step = session.scalar(select(Step).where(Step.run_id == harness.RUN, Step.stage == "intake"))
+            step.status, step.lease_owner, step.lease_expires_at = "authorized", "lease_tier0_probe", start + timedelta(seconds=150)
+            step_id = step.id
+        harness._ACTIVE_STEP = (factory, step_id)
+        clock.advance(harness.HEARTBEAT_SECONDS - 1)
+        assert harness.simulated_heartbeat(start) is False
+        clock.set(start + timedelta(seconds=200))
+        assert harness.simulated_heartbeat(start) is True
+        with factory() as session:
+            assert harness._aware(session.get(Step, step_id).lease_expires_at.isoformat()) == clock.now + timedelta(seconds=150)
+            assert session.get(Run, harness.RUN).status == "running"
+        # The wire log beats after every call it carries: a 200-second call keeps its lease.
+        import httpx
+        from types import SimpleNamespace
+        from .model import Call
+        clock.set(start)
+        with factory.begin() as session:
+            session.get(Step, step_id).lease_expires_at = start + timedelta(seconds=150)
+        model = SimpleNamespace(current=Call(("openai", "intake", "intake", 0, 0), start, None), log=[])
+
+        def slow_call(request):
+            clock.set(start + timedelta(seconds=200))
+            model.log.append({"event": "ok"})
+            return httpx.Response(200, json={})
+
+        body = {"instructions": "Instructions.", "input": [{"role": "user", "content": json.dumps({"stage": "intake", "role": "intake"})}], "max_output_tokens": 1}
+        WireLog().wrap("openai", slow_call, model)(httpx.Request("POST", "https://api.openai.com/v1/responses", json=body))
+        with factory() as session:
+            assert harness._aware(session.get(Step, step_id).lease_expires_at.isoformat()) == start + timedelta(seconds=350)
+        # A step no longer authorized for the call gets no beat, exactly as the product's heartbeat refuses it.
+        with factory.begin() as session:
+            session.get(Step, step_id).status = "pending"
+        assert harness.simulated_heartbeat(start) is False
+    finally:
+        harness._ACTIVE_CLOCK, harness._ACTIVE_STEP = saved
+        engine.dispose()
+
+
 def test_meeting_databases_run_without_fsync(tmp_path):
     engine, factory = make_database(tmp_path)
     try:
@@ -559,17 +618,20 @@ Q3_DOCUMENTED_CAUSES = {"correction refused: a stage had used its call ceiling",
 
 
 def test_q3_publishes_wrong_picks_only_through_the_product_limits_the_readme_names():
-    """Every negative audit names the defect it found, so Q3's remaining wrong picks come from the product's correction path.
+    """Every negative audit names the defect it found, so Q3's wrong picks could come only from the product's correction path.
 
-    Meetings 0 to 54 include one of each documented cause (meeting 5: the first synthesis retried a timeout, so no correction
-    could be reserved; meeting 37: the corrected synthesis timed out). A change that removes a cause updates the README with it.
-    In meeting 53 no option meets every hard requirement: the corrected chair withdraws its wrong pick, as the auditor said.
+    Before fix #7, meetings 0 to 54 included one of each documented cause (meeting 5: the first synthesis retried a timeout,
+    so no correction could be reserved; meeting 37: the corrected synthesis timed out). Both were calls that ran past the
+    former 90-second request bound; with the per-stage timeouts no Q3 meeting publishes a wrong pick (README.md). A change
+    that brings a cause back must name it there. In meeting 53 no option meets every hard requirement: the corrected chair
+    withdraws its wrong pick, as the auditor said.
     """
     rows = run(["Q3_wrong_chair_caught"], 55, workers=2)["rows"]["Q3_wrong_chair_caught"]
     metrics = summarize(rows)
     assert metrics["negative_audits_without_defect"] == 0
-    assert set(metrics["wrong_pick_causes"]) == Q3_DOCUMENTED_CAUSES, metrics["wrong_pick_causes"]
-    assert all(row["audits"][0][1:] == ("succeeded", False, 1) for row in rows if row["choice"] == "wrong")
+    assert set(metrics["wrong_pick_causes"]) <= Q3_DOCUMENTED_CAUSES and not metrics["wrong_pick_causes"], metrics["wrong_pick_causes"]
+    # Every chair picked wrong first, a distinct auditor named the defect, and one correction followed.
+    assert all(row["audits"][0][1:] == ("succeeded", False, 1) and row["stage_iteration"] == 1 for row in rows)
     unclear = rows[53]
     assert (unclear["index"], unclear["clear_answer"], unclear["choice"], unclear["stage_iteration"], unclear["recommendation"]) == (53, False, "abstain_ok", 1, None)
 

@@ -10,13 +10,14 @@ from __future__ import annotations
 from decimal import Decimal
 import json
 import re
+from uuid import uuid4
 
 import httpx
 from pydantic import ValidationError
 from sqlalchemy import select
 
 from audit_register import assert_corrected, finding
-from register_support import ScriptedAdviser, drain, factory, meeting_brief, ref_for, run_live, seed  # noqa: F401
+from register_support import ScriptedAdviser, api_client, drain, factory, meeting_brief, ref_for, run_live, seed  # noqa: F401
 from round_robin.database.models import Run, Step
 from round_robin.fixtures import sample_brief
 from round_robin.orchestration.admission import lock_work_run
@@ -85,7 +86,7 @@ def reasoning_control(provider: str, body: dict) -> bool:
 
 
 @finding("prompt-context-engineering-1")
-def test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged(factory):
+def test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged(factory, monkeypatch, tmp_path):
     missing = []
     for provider, response in EXHAUSTED.items():
         adapter, sent = capture(provider, response)
@@ -109,6 +110,36 @@ def test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged(fa
     drain(factory, {"openai": Truncating("openai"), "anthropic": SimulatedProvider("anthropic"), "google": SimulatedProvider("google")})
     assert len(seen) == 2
     assert_corrected(seen[1] > seen[0], f"A truncated synthesis is retried with the same {seen[0]}-token cap, so both paid calls fail the same way")
+
+    # The owner's manual Retry is the other path that sends a truncated step again: when the automatic retry did not
+    # fit, the Retry must not send the truncated request either.
+    sent = []
+
+    class TruncatingAudit(SimulatedProvider):
+        def generate(self, request):
+            if request.stage == "audit":
+                sent.append((request.max_output_tokens, request.reasoning_effort))
+                if len(sent) == 1:
+                    request.packet()
+                    raise ProviderFailure("truncated", retryable=True, cost_usd=None)
+            return super().generate(request)
+
+    from round_robin.worker import tasks
+    registry = {provider: TruncatingAudit(provider) for provider in ("openai", "anthropic", "google")}
+    with monkeypatch.context() as patch:
+        # Every provider slot looks held for longer than the run has left, so the automatic retry does not fit.
+        patch.setattr(tasks, "capacity_delay_seconds", lambda session: 10_000.0)
+        run_id = seed(factory, suffix="pce1_manual")
+        drain(factory, registry)
+    with factory() as session:
+        version = session.get(Run, run_id).version
+    assert len(sent) == 1
+    with api_client(factory, tmp_path) as client:
+        retried = client.post(f"/api/runs/{run_id}/retries", json={"command_id": str(uuid4()), "expected_run_version": version, "stage": "audit"})
+    assert retried.status_code == 200, retried.text
+    drain(factory, registry)
+    assert len(sent) == 2
+    assert_corrected(sent[1] != sent[0], f"A manual Retry after a truncated audit resends the same request ({sent[0]}), so both paid calls fail the same way")
 
 
 @finding("prompt-context-engineering-12")
