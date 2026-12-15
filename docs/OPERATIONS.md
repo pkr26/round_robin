@@ -161,11 +161,16 @@ The apply command reapplies the independent manifest and runs bounded retention 
 
 ## Storage or backup failure
 
-A filesystem write failure or failed backup records a persistent durability
-gate: `/ready` returns 503, new application writes and dispatch stop, and spending
-is locked. Existing readable reports remain available, and Stop may still
-commit its cancellation fence when the database is healthy. An export with failed
-storage never becomes ready. Alerts contain fixed failure codes rather than
+An artifact write that fails with a durability errno (`ENOSPC`, `EDQUOT`, `EIO`
+or `EROFS`: a full disk or quota, an I/O error, a read-only file system), or a
+failed backup, records a persistent durability gate: `/ready` returns 503, new
+application writes and dispatch stop, and spending is locked. Any other storage
+error fails only its own export or request and changes nothing else: for example
+`EMFILE` or `ENFILE` when a process runs out of file descriptors (macOS's default
+limit is low), a permission error, or an error while an export is rendered. Retry
+that export once the cause has passed. Existing readable reports remain available,
+and Stop may still commit its cancellation fence when the database is healthy. An
+export with failed storage never becomes ready. Alerts contain fixed failure codes rather than
 private file paths or report content. Before attempting the database gate, the
 service atomically writes and fsyncs a private marker containing only a fixed
 failure code and timestamp. Its default directory is `durability-control` beside
@@ -177,6 +182,17 @@ Never remove marker files manually. If both the database and independent control
 storage cannot persist the failure, external operator quarantine is required:
 stop dispatch/workers and close writes until both stores are checked. Software
 cannot promise persistence when every available persistence store has failed.
+
+The gate pauses meetings; it never ends them. While it holds, nothing new is
+authorized: a queued meeting stays queued, a running meeting waits at its next
+step, and a provider call already in flight keeps its paid result, which its
+receipt saves to the database. Meetings awaiting the owner's input are not
+affected. A paused meeting's active time keeps running, as any admitted time does
+([FAILURE_HANDLING.md](FAILURE_HANDLING.md) OPS-02), so a meeting still waiting
+when its active limit passes ends with `active_deadline_exceeded`, keeping its
+saved contributions and freeing the admission slot. A queued meeting whose
+30-minute admission ticket passes during the gate ends with `admission_expired`
+when the meetings resume, with nothing sent.
 
 Restore capacity, inspect the underlying storage and preserve the original
 history. Then run the operator probe, which requires at least 64 MiB free, fsyncs
@@ -200,15 +216,17 @@ remove a dispatch lock that existed before the storage failure. Inspect those
 controls separately. A corrupt retained artifact prevents clearing the gate;
 recover it or explicitly apply the relevant deletion/retention policy first.
 
-When the marker itself cannot be written, only the database's dispatch lock
-records the failure. That lock pauses meetings: it stops new authorizations only,
-so a provider call already in flight keeps its result and its meeting waits.
-After `storage-check --clear` and `spend-lock --unlock` the meeting resumes
-without repeating that call. A meeting still waiting at the end of its active
-time ends with `active_deadline_exceeded`, which frees the admission slot for
-the next queued meeting. While a marker is present, a meeting that reaches its
-next step still ends `durability_compromised`
-([ADR 0004](adr/0004-every-receipt-settles-its-step.md)).
+Then run `spend-lock --unlock --owner ...` as for any funded deployment (see
+'Enable a bounded live text comparison'). The paused meetings resume where they
+stopped, without repeating a call that was in flight. Simulated meetings resume
+as soon as the gate is cleared. Live meetings stay paused until the unlock: the
+gate's own spending lock (`durability_spending_locked` in the deployment policy)
+pauses them, so the time between the two commands cannot fail them. `spend-lock`
+on its own remains the kill switch: it removes that mark, and a live meeting whose
+next paid call it refuses ends with `spending_locked`. The marker and the database
+flags each pause meetings on their own, so a gate recorded in only one of them,
+because the other could not be written, behaves the same way
+([ADR 0006](adr/0006-the-durability-gate-is-a-pause.md); [ADR 0004](adr/0004-every-receipt-settles-its-step.md)).
 
 ## Backup and synthetic restoration
 

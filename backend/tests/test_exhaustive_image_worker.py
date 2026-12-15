@@ -1,5 +1,6 @@
 """Independent image-worker accounting, lease and no-send adversarial review."""
 from contextlib import contextmanager
+import errno
 from dataclasses import asdict
 from datetime import timedelta
 from decimal import Decimal
@@ -302,7 +303,7 @@ def test_image_reconciler_releases_only_unused_closed_session_pool(image_factory
         assert pool.status=='released' and Decimal(pool.reserved_usd)==0
 
 
-@pytest.mark.parametrize('case',['filesystem_error','invalid_state','late_without_state'])
+@pytest.mark.parametrize('case',['filesystem_error','descriptor_exhaustion','invalid_state','late_without_state'])
 def test_image_post_send_storage_failures_preserve_authorization(image_factory,image_configuration,tmp_path,monkeypatch,case):
     design_id,operation_id=seed_image(image_factory,image_configuration)
     class Adapter(FakeImageAdapter):
@@ -313,8 +314,10 @@ def test_image_post_send_storage_failures_preserve_authorization(image_factory,i
                     operation=session.get(DesignOperation,operation_id);operation.payload={**operation.payload,'status':'unknown'}
                     design=session.get(DesignSession,design_id);design.state={**design.state,'operations':{},'request_count':0,'submission_count':0,'step_calls':{}}
             return {'status':'completed','image_bytes':pixels(),'actual_usd':'0.03'}
-    if case=='filesystem_error':
-        def failed(*a,**kw):raise OSError('private path')
+    if case in {'filesystem_error','descriptor_exhaustion'}:
+        # A full disk trips the deployment's durability gate; EMFILE fails only this commit (docs-eng-failure-ops-2).
+        code=errno.ENOSPC if case=='filesystem_error' else errno.EMFILE
+        def failed(*a,**kw):raise OSError(code,'private path')
         monkeypatch.setattr(worker,'commit_version',failed)
         import round_robin.operations.durability as durability
         markers=[];monkeypatch.setattr(durability,'mark_failure',lambda *a,**kw:markers.append(a[1]))
@@ -324,9 +327,10 @@ def test_image_post_send_storage_failures_preserve_authorization(image_factory,i
         monkeypatch.setattr(worker,'reconcile_operation',invalid)
     adapter=Adapter('openai',image_configuration,image_factory)
     result=worker.execute_image_operation(operation_id,session_factory=image_factory,provider_registry={'openai':adapter},artifact_directory=tmp_path)
-    assert result['status']=={'filesystem_error':'persistence_unconfirmed','invalid_state':'invalid_result_not_published','late_without_state':'late_usage_reconciled'}[case]
+    assert result['status']=={'filesystem_error':'persistence_unconfirmed','descriptor_exhaustion':'persistence_unconfirmed','invalid_state':'invalid_result_not_published','late_without_state':'late_usage_reconciled'}[case]
     assert adapter.calls==1
     if case=='filesystem_error':assert markers==['artifact_storage_failed']*3
+    if case=='descriptor_exhaustion':assert markers==[]
     with image_factory() as session:
         assert session.get(BudgetOperation,operation_id).status==('settled' if case=='late_without_state' else 'reserved')
         assert session.scalar(select(DesignVersion)) is None

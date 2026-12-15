@@ -253,12 +253,19 @@ def create_export(run_id: str, body: ExportRequest, request: Request, owner=Depe
         meeting_id, accepted_fence = run.meeting_id, run.execution_fence
     artifact_key = None
     error = None
+    writing = False
     try:
         content, _ = render_saved_report(report_payload, body.format, title=title, sources=source_records)
+        writing = True
         artifact_key, digest = store.put(content)
-    except OSError:
-        from round_robin.operations.durability import mark_failure
-        mark_failure(request.app.state.session_factory, "artifact_storage_failed", artifact_directory=request.app.state.settings.artifact_directory, control_directory=request.app.state.settings.durability_control_directory)
+    except OSError as failure:
+        # Only this export fails, and its owner can retry it (FAILURE_HANDLING.md). The deployment-wide durability gate,
+        # which pauses every meeting, is tripped only when the artifact write itself fails with a durability errno; a
+        # render error or EMFILE/ENFILE never trips it (docs-eng-failure-ops-2).
+        if writing:
+            from round_robin.operations.durability import record_storage_failure
+            record_storage_failure(request.app.state.session_factory, failure, artifact_directory=request.app.state.settings.artifact_directory,
+                                   control_directory=request.app.state.settings.durability_control_directory)
         error = "export_storage_failed"
     except UnsupportedPdfText:
         error = "pdf_font_unsupported"

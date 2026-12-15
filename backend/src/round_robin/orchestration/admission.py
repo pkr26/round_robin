@@ -8,6 +8,13 @@ from .budget import BudgetDenied, active_elapsed, aware, checked_finish_hold, va
 
 
 TERMINAL = {"completed", "completed_with_limitations", "failed", "cancelled"}
+#: The denials that pause a run instead of ending it: the deployment's dispatch pause (``dispatch_paused``: the dispatch
+#: lock, a restore quarantine, or the spending lock the durability gate set, for a live run) and its durability gate
+#: (``durability_compromised``: a durability marker is present). They stop new authorizations only. An advance or a worker
+#: that meets one leaves the run waiting, never finalizes it; a call already sent keeps its result
+#: (``check_eligible(receipt=True)``); and the run resumes when the operator clears the gate, or ends at its own active
+#: deadline (docs-eng-failure-ops-2; docs/adr/0004, 0006).
+PAUSES = frozenset({"dispatch_paused", "durability_compromised"})
 # Text admission and provider capacity read text calls only. An optional subsystem's work (the visual workspace's
 # image and critique calls, quarantined under D2) never holds or delays text capacity, whatever its saved state, and
 # waits for text calls instead (worker/image_tasks.py _capacity). So a deleted design's tombstone, or an image call in
@@ -37,18 +44,19 @@ def lock_work_run(session, run_id):
 def check_eligible(session, run, *, receipt=False):
     """Raise BudgetDenied with the reason ``run`` may not go on; return when it may.
 
-    ``receipt`` is the check of a call that was already sent, before its result is committed. A deployment pause
-    (dispatch_locked or restore_quarantine, both ``dispatch_paused``) stops new authorizations only, so it never denies a
-    receipt: the identity-verified result is kept and its step settles (concurrency-durability-1; docs/adr/0004). Every
-    other check still applies.
+    ``receipt`` is the check of a call that was already sent, before its result is committed. A pause (``PAUSES``: the
+    dispatch lock, a restore quarantine, the durability gate's marker or its spending lock) stops new authorizations only,
+    so it never denies a receipt: the identity-verified result is kept, because the receipt commits it to a healthy
+    database, and its step settles (concurrency-durability-1, docs-eng-failure-ops-2; docs/adr/0004, 0006). Every other
+    check still applies.
     """
     checked_finish_hold(session, run, lock=True)
     validate_run_ledger(list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id))), simulated=run.configuration.get("mode", "simulated") == "simulated")
     from .protocol import verify_policy
     if not verify_policy(run.configuration):
         raise BudgetDenied("discussion_policy_incompatible")
-    from round_robin.operations.durability import marker_pending
-    if marker_pending(session=session):
+    from round_robin.operations.durability import gate_spending_pause, marker_pending
+    if not receipt and marker_pending(session=session):
         raise BudgetDenied("durability_compromised")
     from .configuration import verify_frozen_briefs, verify_frozen_configuration, verify_saved_discussion
     verify_frozen_briefs(run)
@@ -58,7 +66,8 @@ def check_eligible(session, run, *, receipt=False):
     if not meeting or meeting.deleted_at:
         raise BudgetDenied("meeting_deleted")
     deployment, _ = lock_policies(session, run.owner_id)
-    if not receipt and (deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine")):
+    if not receipt and (deployment.metadata_json.get("dispatch_locked") or deployment.metadata_json.get("restore_quarantine")
+                        or gate_spending_pause(run, deployment)):
         raise BudgetDenied("dispatch_paused")
     if deployment.metadata_json.get("deployment_epoch", run.deployment_epoch) != run.deployment_epoch:
         raise BudgetDenied("execution_epoch_changed")

@@ -1,4 +1,14 @@
-"""Persist a closed write/dispatch gate after storage or backup failure."""
+"""Persist a closed write/dispatch gate after storage or backup failure.
+
+The gate is a pause, never an ending (docs-eng-failure-ops-2; docs/adr/0006). It records an independent marker, the
+database flag ``durability_compromised``, the dispatch lock and the spending lock. Each of them stops new
+authorizations only: a queued or running meeting waits, a provider call already sent keeps its result, and the meetings
+resume once the operator has run ``storage-check --clear`` and then ``spend-lock --unlock``. The spending lock that the
+gate sets (``durability_spending_locked``) pauses live meetings until that unlock, so the few seconds between the two
+commands cannot fail them. Only an artifact write that fails with a durability errno trips the gate
+(``record_storage_failure``); a failed backup always does.
+"""
+import errno
 import logging
 import json
 from contextlib import contextmanager
@@ -16,6 +26,40 @@ from sqlalchemy.exc import SQLAlchemyError
 from round_robin.database.models import ExportRecord, utcnow
 from round_robin.database.services import lock_policies
 from round_robin.reports.storage import ArtifactStore
+
+#: The errnos of a failed artifact write that put durability itself in doubt: the disk or quota is full, the device
+#: reported an I/O error, or the file system went read-only. Every other OSError (EMFILE and ENFILE descriptor
+#: exhaustion, which macOS's low default limit makes realistic for a local owner, a permission error, an OSError without
+#: an errno) fails only the operation that met it (docs-eng-failure-ops-2).
+DURABILITY_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EROFS})
+
+
+def durability_error(error: BaseException) -> bool:
+    """Whether ``error`` is an artifact-write failure that must trip the deployment's durability gate."""
+    return isinstance(error, OSError) and error.errno in DURABILITY_ERRNOS
+
+
+def record_storage_failure(factory, error: BaseException, *, artifact_directory: Path, control_directory: Path | None = None) -> bool:
+    """Trip the durability gate for an artifact write that failed with a durability errno; return whether it did.
+
+    Every artifact writer calls this with the error it met (the export route, the API's last-resort OSError handler and
+    the image commit), so one transient local fault such as EMFILE fails only its own operation and never locks the
+    deployment.
+    """
+    if not durability_error(error):
+        return False
+    mark_failure(factory, "artifact_storage_failed", artifact_directory=artifact_directory, control_directory=control_directory)
+    return True
+
+
+def gate_spending_pause(run, deployment) -> bool:
+    """Whether the spending lock that the durability gate set still pauses this live run (until ``spend-lock --unlock``).
+
+    An operator's own ``spend-lock`` is the kill switch and is not covered: it drops the gate's mark, so a live run's next
+    paid authorization is still refused with spending_locked. A simulated run never needs spending.
+    """
+    return bool(deployment.spending_locked and deployment.metadata_json.get("durability_spending_locked")
+                and run.configuration.get("mode", "simulated") != "simulated")
 
 
 def control_path(artifact_directory: Path, control_directory: Path | None = None) -> Path:
@@ -117,7 +161,8 @@ def mark_failure(factory, code, *, artifact_directory: Path, control_directory: 
             data = policy.metadata_json
             prior = data.get("durability_prior_dispatch_locked", False) if data.get("durability_compromised") else data.get("dispatch_locked", False)
             policy.spending_locked = True
-            policy.metadata_json = {**data, "durability_compromised": True, "dispatch_locked": True, "durability_prior_dispatch_locked": prior, "durability_failure_code": code, "durability_failed_at": utcnow().isoformat(), "backup_failure_unresolved": code == "backup_failed" or data.get("backup_failure_unresolved", False)}
+            # durability_spending_locked: this spending lock is the gate's, so it pauses live meetings until spend-lock --unlock.
+            policy.metadata_json = {**data, "durability_compromised": True, "dispatch_locked": True, "durability_prior_dispatch_locked": prior, "durability_spending_locked": True, "durability_failure_code": code, "durability_failed_at": utcnow().isoformat(), "backup_failure_unresolved": code == "backup_failed" or data.get("backup_failure_unresolved", False)}
             policy.version += 1
     except SQLAlchemyError:
         # The independent marker survives DB recovery. If neither store can
@@ -183,7 +228,9 @@ def _storage_check(factory, artifact_directory: Path, *, clear, directory):
             checked += 1
         data = policy.metadata_json
         if markers:
+            # The gate's own spending lock, as mark_failure sets it: it pauses live meetings until spend-lock --unlock.
             policy.spending_locked = True
+            data = {**data, "durability_spending_locked": True}
         if clear:
             if data.get("restore_quarantine"):
                 raise ValueError("Storage checks cannot clear restoration quarantine")

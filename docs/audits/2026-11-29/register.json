@@ -2070,7 +2070,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 6,
-      "status": "expected-failure",
+      "status": "passing",
       "test": "backend/tests/register/test_register_runtime.py::test_an_unrelated_storage_error_never_fails_meetings_or_the_deployment",
       "legacy_check": null,
       "probes": [
@@ -2093,10 +2093,10 @@
       "location": "backend/src/round_robin/orchestration/controller.py:571",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 86dce4b. The registered check fails there with DefectStillPresent: One export hitting EMFILE trips the deployment-wide durability gate (/ready 503) (python -m pytest --runxfail backend/tests/register/test_register_runtime.py::test_an_unrelated_storage_error_never_fails_meetings_or_the_deployment); in the same arrangement the in-flight paid result was saved as {'content_discarded': True} and the running and queued meetings both ended failed (durability_compromised). The check is extended for this item, keeping its name, its three assertions and their messages: another owner's write after the EMFILE export must succeed, and the operator then recovers with storage-check --clear and, three dispatcher passes later, the spending unlock; between the two the live meetings must stay paused with no call made, and afterwards both must complete with the in-flight step sent once. At 86dce4b the kit probes reproduce their recorded outputs: probe_gate_paths fails both meetings in cases A, C, D and E and pauses them only in B; probe_paid_receipt discards the paid content; probe_real_emfile's transient case fails both meetings; probe_export_emfile, probe_storage_blast_radius, probe_durability_kills_runs and probe_exports show the deployment-wide lock and the failed meetings. probe_fix_trial no longer runs as written: its two-argument check_eligible has no receipt keyword, which concurrency-durability-1 added; its scenario is covered by the tests below. Fixed by x-docs-eng-failure-ops-2 (docs/adr/0006-the-durability-gate-is-a-pause.md). Every artifact writer (the export route, the API's last-resort OSError handler and the image commit) passes the error it met to operations/durability.py record_storage_failure, which trips the gate only for ENOSPC, EDQUOT, EIO or EROFS; a render error, EMFILE, ENFILE or a permission error fails only its own export or request, and a failed backup still trips the gate. durability_compromised is a pause like dispatch_paused in advance_run and in the worker's pre-send path, check_eligible(receipt=True) no longer reads the marker, so a call in flight keeps its result, and the gate marks its own spending lock (durability_spending_locked), so live meetings stay paused, not failed, between storage-check --clear and spend-lock --unlock; the operator's own spend-lock remains the kill switch. The same check passes, and every kit probe except probe_fix_trial now prints the corrected state (run through .rr-probes/run_kit_probe.py with --require and --forbid, bound in the receipt). Tier 0's new chaos_3_storage_errors (an EMFILE and then an ENOSPC artifact write while meeting A's first proposal is in flight, with the two recovery commands on separate dispatcher ticks) fails at 86dce4b with A and B failed (durability_compromised) and passes now; without the spending pause both ended spending_locked in the tick between the commands. backend/tests/test_durability_pause.py adds acceptance (1) and (2) end to end through the API, the dispatcher, the worker and the operator CLI (with a failed backup as well), a property over every errno, and a property over each lock of the gate at each point of a live meeting; backend/tests/test_exhaustive_runtime_workers.py now raises the reconciler's denial through a real marker instead of lock_work_run; backend/tests/integration/test_audit_runtime_postgres.py runs acceptance (2) on PostgreSQL, where it fails the same way at 86dce4b.",
       "live_check": null,
       "item_key": "x-docs-eng-failure-ops-2",
-      "closed_by": null,
+      "closed_by": "x-docs-eng-failure-ops-2",
       "notes": null
     },
     {

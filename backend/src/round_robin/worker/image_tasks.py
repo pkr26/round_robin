@@ -553,8 +553,9 @@ def execute_image_operation(operation_id, *, session_factory=SessionLocal, provi
             return {"status": "persisted"}
         except (SQLAlchemyError, OSError) as error:
             if isinstance(error, OSError):
-                from round_robin.operations.durability import mark_failure
-                mark_failure(session_factory, "artifact_storage_failed", artifact_directory=artifact_directory, control_directory=settings.durability_control_directory)
+                # Only a durability errno on the image commit trips the deployment's gate (docs-eng-failure-ops-2).
+                from round_robin.operations.durability import record_storage_failure
+                record_storage_failure(session_factory, error, artifact_directory=artifact_directory, control_directory=settings.durability_control_directory)
             if attempt == 2:
                 return {"status": "persistence_unconfirmed"}
             time.sleep(.25 * (attempt + 1))

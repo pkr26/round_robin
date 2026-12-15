@@ -1,0 +1,312 @@
+{
+  "schema_version": 1,
+  "entry": "docs-eng-failure-ops-2",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_an_unrelated_storage_error_never_fails_meetings_or_the_deployment",
+  "legacy_check": null,
+  "closed_by": "x-docs-eng-failure-ops-2",
+  "inputs": {
+    "sha256": "4b62dd4c7aa75092af355efbb5c6d54ee1e0dac8441b305c8d01b4c05389a0d0",
+    "files": 1199
+  },
+  "recorded_at": "2026-12-15T01:00:18+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_an_unrelated_storage_error_never_fails_meetings_or_the_deployment"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T00:59:34+00:00",
+      "seconds": 4.104,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_an_unrelated_storage_error_never_fails_meetings_or_the_deployment": "passed"
+      },
+      "files": {},
+      "output_sha256": "ec7e4ccdb8fa03f4968da5f8959ddba4c879d1413340808b9e6ccfc216a15180",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\nbackend/tests/register/test_register_runtime.py::test_an_unrelated_storage_error_never_fails_meetings_or_the_deployment\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/register/test_register_runtime.py::test_an_unrelated_storage_error_never_fails_meetings_or_the_deployment\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (54 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 11 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 3.81s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "after 1 reconcile pass run_a_running: status=running",
+        "--require",
+        "after 1 reconcile pass run_a_queued: status=queued",
+        "--require",
+        "run_a_running: status=running stop_reason=None retryable_steps=[]",
+        "--require",
+        "after 1 reconcile pass run_c_running: status=running",
+        "--require",
+        "after 1 reconcile pass run_c_queued: status=queued",
+        "--require",
+        "execute_step: {'status': 'dispatch_paused', 'code': 'durability_compromised'}",
+        "--require",
+        "after worker run_e_running: status=running",
+        "--forbid",
+        "status=failed",
+        "<kit>/probes/audit/verify/docs-eng-failure-ops-2/probe_gate_paths.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T00:59:39+00:00",
+      "seconds": 1.286,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "1f90e87e100fe6fbcaadc2e478a8a0b590b3b1e365bb48bedf7605cf40807cae",
+        "<kit>/probes/audit/verify/docs-eng-failure-ops-2/probe_gate_paths.py": "1adeac3ca9cda3013c2d0b4eb6afec127e0cf6989c22f4e96d5f0a738879b291"
+      },
+      "output_sha256": "5679827e15d1f92be8c70ed04d50d683b91a8e8ed7a4312b31f1910500ef1e55",
+      "output_tail": "ty_compromised': True, 'dispatch_locked': True}\n  dispatch_once published: 0 (dispatch treats the gate as a pause)\n  after 1 reconcile pass run_a_running: status=running stage=intake stop_reason=None steps=[('intake', 'openai', 'pending', None)]\n  after 1 reconcile pass run_a_queued: status=queued stage=intake stop_reason=None steps=[]\n\n== D: operator recovery after A (storage-check --clear)\n  storage_check: {'status': 'storage_checked', 'retained_artifacts_verified': 0, 'durability_gate_cleared': True, 'spending_unlocked': False, 'provider_requests': 0}\n  marker_pending: False | flags: {'spending_locked': True, 'durability_compromised': False, 'dispatch_locked': False}\n  run_a_running: status=running stop_reason=None retryable_steps=[]\n  run_a_queued: status=queued stop_reason=None retryable_steps=[]\n\n== B: DB-only path (marker could not be written; control dir read-only)\n  mark_failure returned True | marker files: [] | marker_pending: False | flags: {'spending_locked': True, 'durability_compromised': True, 'dispatch_locked': True}\n  after 1 reconcile pass run_b_running: status=running stage=intake stop_reason=None steps=[('intake', 'openai', 'pending', None)]\n  after 1 reconcile pass run_b_queued: status=queued stage=intake stop_reason=None steps=[]\n\n== C: a failed backup (destination parent not writable) during two active meetings\n  backup raised: PermissionError\n  marker_pending: True | flags: {'spending_locked': True, 'durability_compromised': True, 'dispatch_locked': True}\n  after 1 reconcile pass run_c_running: status=running stage=intake stop_reason=None steps=[('intake', 'openai', 'pending', None)]\n  after 1 reconcile pass run_c_queued: status=queued stage=intake stop_reason=None steps=[]\n\n== E: worker pre-send path (execute message published before the gate)\n  execute_step: {'status': 'dispatch_paused', 'code': 'durability_compromised'}\n  after worker run_e_running: status=running stage=intake stop_reason=None steps=[('intake', 'openai', 'pending', None)]"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[after 1 reconcile pass] attempt.response_json keys=['actual_model', 'actual_provider', 'attempt_id', 'output', 'simulated', 'usage'] content_discarded=None",
+        "--require",
+        "[after 1 reconcile pass] run_gate_running: status=running",
+        "--require",
+        "[after 1 reconcile pass] run_gate_queued: status=queued",
+        "--forbid",
+        "content_discarded=True",
+        "--forbid",
+        "status=failed",
+        "<kit>/probes/audit/verify/docs-eng-failure-ops-2/probe_paid_receipt.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T00:59:40+00:00",
+      "seconds": 0.936,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "1f90e87e100fe6fbcaadc2e478a8a0b590b3b1e365bb48bedf7605cf40807cae",
+        "<kit>/probes/audit/verify/docs-eng-failure-ops-2/probe_paid_receipt.py": "3c785c8337c325da3a89cecb699fb6d4c965bac518f459d67a635d1661abbb5b"
+      },
+      "output_sha256": "c7e04a87ef3d30e782c9eb509de17d07f76841f7ccd01076277223ca62173843",
+      "output_tail": "run_kit_probe: the probe itself exited 0\n== control: same paid call, no storage failure\n  execute_step: {'status': 'persisted', 'attempt_id': 'attempt_723141b4c8c042acbbf0f896bbb45ac7'}\n  [control] attempt status=succeeded settled_usd=0.0123 certainty=reported ledger=settled/0.0123\n  [control] attempt.response_json keys=['actual_model', 'actual_provider', 'attempt_id', 'output', 'simulated', 'usage'] content_discarded=None\n  [control] run_ctl_running: status=running stop_reason=None steps=[('intake', 'openai', 'succeeded', None), ('proposal', 'openai', 'pending', None), ('proposal', 'anthropic', 'pending', None), ('proposal', 'google', 'pending', None)]\n\n== gate set while the paid call is in flight (unrelated export storage failure)\n  execute_step: {'status': 'persisted', 'attempt_id': 'attempt_416004c8531f499c8c422890d1382488'}\n  [receipt] attempt status=succeeded settled_usd=0.0123 certainty=reported ledger=settled/0.0123\n  [receipt] attempt.response_json keys=['actual_model', 'actual_provider', 'attempt_id', 'output', 'simulated', 'usage'] content_discarded=None\n  [receipt] run_gate_running: status=running stop_reason=None steps=[('intake', 'openai', 'succeeded', None)]\n  [receipt] run_gate_queued: status=queued stop_reason=None steps=[]\n  [after 1 reconcile pass] attempt status=succeeded settled_usd=0.0123 certainty=reported ledger=settled/0.0123\n  [after 1 reconcile pass] attempt.response_json keys=['actual_model', 'actual_provider', 'attempt_id', 'output', 'simulated', 'usage'] content_discarded=None\n  [after 1 reconcile pass] run_gate_running: status=running stop_reason=None steps=[('intake', 'openai', 'succeeded', None)]\n  [after 1 reconcile pass] run_gate_queued: status=queued stop_reason=None steps=[]"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[transient] export put -> OSError errno=EMFILE",
+        "--require",
+        "[transient] after 1 reconcile pass run_transient_running: running / None",
+        "--require",
+        "[transient] after 1 reconcile pass run_transient_queued: queued / None",
+        "--forbid",
+        "failed / durability_compromised",
+        "<kit>/probes/audit/verify/docs-eng-failure-ops-2/probe_real_emfile.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T00:59:41+00:00",
+      "seconds": 0.914,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "1f90e87e100fe6fbcaadc2e478a8a0b590b3b1e365bb48bedf7605cf40807cae",
+        "<kit>/probes/audit/verify/docs-eng-failure-ops-2/probe_real_emfile.py": "7f6dc6d8c9e946035e8e25fed4f8bdcd3463ad9765794e5b1d7da10d73988ce9"
+      },
+      "output_sha256": "71b2bd108cb2d1f8f852b8eff42f555eb9a6eb7186b240a01b7e8d68c68d905a",
+      "output_tail": "run_kit_probe: the probe itself exited 0\n== steady EMFILE (0 descriptors freed before mark_failure)\n  [steady] export put -> OSError errno=EMFILE\n  [steady] mark_failure returned True; marker files=0; DB flags={'spending_locked': True, 'durability_compromised': True, 'dispatch_locked': True}\n  [steady] after 1 reconcile pass run_steady_running: running / None\n  [steady] after 1 reconcile pass run_steady_queued: queued / None\n\n== transient EMFILE (4 descriptors freed before mark_failure)\n  [transient] export put -> OSError errno=EMFILE\n  [transient] mark_failure returned True; marker files=1; DB flags={'spending_locked': True, 'durability_compromised': True, 'dispatch_locked': True}\n  [transient] after 1 reconcile pass run_transient_running: running / None\n  [transient] after 1 reconcile pass run_transient_queued: queued / None"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "export response: 200 {'status': 'failed', 'error': 'export_storage_failed'}",
+        "--require",
+        "durability marker pending: False | /ready: 200",
+        "--require",
+        "any other user's write now: 201",
+        "--require",
+        "run B after the reconciler's next pass: running / None",
+        "--forbid",
+        "durability_compromised",
+        "<kit>/probes/audit/units/docs-eng-failure-ops/probes/probe_export_emfile.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T00:59:42+00:00",
+      "seconds": 1.363,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "1f90e87e100fe6fbcaadc2e478a8a0b590b3b1e365bb48bedf7605cf40807cae",
+        "<kit>/probes/audit/units/docs-eng-failure-ops/probes/probe_export_emfile.py": "82ab7910154143c53bd008854b5476c278edeeb4e066a47270806f85cf9f8bd7"
+      },
+      "output_sha256": "9bb15ad55a8839f915b44064b11dda3500cfa73b647405cdbc636948ba34a618",
+      "output_tail": "/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-xzfhe2sh/probe_export_emfile.py:13: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient\n<repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\nrun_kit_probe: the probe itself exited 0\nrun A: completed | run B: running intake\nexport response: 200 {'status': 'failed', 'error': 'export_storage_failed'}\ndurability marker pending: False | /ready: 200 {'status': 'ready', 'schema_version': '1'}\nany other user's write now: 201\nrun B after the reconciler's next pass: running / None"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "in-flight call result: {'status': 'persisted'",
+        "--require",
+        "after reconciler: run_alpha: running / None",
+        "--require",
+        "after reconciler: run_beta: queued / None",
+        "--forbid",
+        "content_discarded",
+        "--forbid",
+        "failed / durability_compromised",
+        "<kit>/probes/audit/units/docs-eng-failure-ops/probes/probe_storage_blast_radius.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T00:59:43+00:00",
+      "seconds": 0.885,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "1f90e87e100fe6fbcaadc2e478a8a0b590b3b1e365bb48bedf7605cf40807cae",
+        "<kit>/probes/audit/units/docs-eng-failure-ops/probes/probe_storage_blast_radius.py": "8f6668fa006986e210d0096eca95a42c024310f3aad60a916f1d8905d7c3bb1a"
+      },
+      "output_sha256": "8acdee03202eb8c1aae04671a3e46c67254d3d02adcb65f3b00ede36cf5cee1e",
+      "output_tail": "Durability compromised; writes and dispatch locked pending operator storage check\nrun_kit_probe: the probe itself exited 0\nbefore: {'run_alpha': 'running', 'run_beta': 'queued'}\nin-flight call result: {'status': 'persisted', 'attempt_id': 'attempt_1235af8373834647803b2b35e532b48b'}\n  attempt: succeeded response_json: {'output': {'summary': 'Simulated intake for ‘Choose a workshop label system’. The supplied costs and hard-requirement results do not establish a preferred option.', 'recommendation_option_id': None, 'reference_ids': ['calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4', 'calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c', 'calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91', 'evidence_5d0f9c91eb9da424240516b646ef0906bfd59497', 'evidence_6c227705c9537d50a278cb3016fbad2a5aae06b5', 'evidence_8f8284a3ae5cf1c1d4bdf0ca6fe298e7383bf570'], 'questions': [], 'assumptions': ['Deterministic simulation; no provider independently reviewed the facts or recommendation.'], 'constraints': [], 'audit_passed': None, 'critical_defects': [], 'dissent': [], 'claims': [], 'proposed_changes': [], 'objections': [], 'objection_responses': []}, 'usage': {'input_tokens': 0, 'output_tokens': 0}, 'simulated': True, 'actual_provider': 'openai', 'actual_model': 'simulated-openai-v1', 'attempt_id': 'attempt_1235af8373834647803b2b35e532b48b'}\nafter reconciler: run_alpha: running / None\nafter reconciler: run_beta: queued / None"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[marker] after one dispatcher pass: run_running status=running stop_reason=None report_version=0",
+        "--require",
+        "[marker] after one dispatcher pass: run_queued status=queued stop_reason=None report_version=0",
+        "--forbid",
+        "status=failed",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_durability_kills_runs.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T00:59:44+00:00",
+      "seconds": 0.958,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "1f90e87e100fe6fbcaadc2e478a8a0b590b3b1e365bb48bedf7605cf40807cae",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_durability_kills_runs.py": "cc9c7b1e7ff823ff3379f237374cf1e6ab67cfdba314c0c7052ec4c971f9714c"
+      },
+      "output_sha256": "de60b570fa991dba5f3f743325e2ad5f620eaf60a2ec5faca43413bae3219346",
+      "output_tail": "Durability compromised; writes and dispatch locked pending operator storage check\nrun_kit_probe: the probe itself exited 0\n[marker] before: run_running=running/proposals, run_queued=queued/intake\n[marker] marker_pending: True\n[marker] after one dispatcher pass: run_running status=running stop_reason=None report_version=0\n[marker] after one dispatcher pass: run_queued status=queued stop_reason=None report_version=0\n[pause] before: run_running=running/proposals, run_queued=queued/intake\n[pause] after one dispatcher pass: run_running status=running stop_reason=None\n[pause] after one dispatcher pass: run_queued status=queued stop_reason=None"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[B] export during transient EMFILE -> HTTP 200 status=failed error=export_storage_failed",
+        "--require",
+        "[B] afterwards, an unrelated write (create meeting) -> HTTP 201",
+        "--require",
+        "[B] afterwards, GET /ready -> HTTP 200",
+        "--require",
+        "[B] afterwards, draft autosave -> HTTP 200",
+        "--forbid",
+        "durability_compromised",
+        "<kit>/probes/audit/side/units/api-meetings-events/probe_exports.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T00:59:45+00:00",
+      "seconds": 1.407,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "1f90e87e100fe6fbcaadc2e478a8a0b590b3b1e365bb48bedf7605cf40807cae",
+        "<kit>/probes/audit/side/units/api-meetings-events/probe_exports.py": "cac1e1b0a0be41967a0be0356ca5e929a217fc17466d246919b8911e8ba345cf"
+      },
+      "output_sha256": "b68f32751a3353a60c99c6dc75554ca4d8306c2e5cf703c03415aaa763b3596b",
+      "output_tail": "<repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\n<repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\nrun_kit_probe: the probe itself exited 0\n[A] json: full download HTTP 200, 33,032 bytes, sha256 bdefea5a574c\n[A] json: download with mid-stream session expiry -> HTTP 200, 16,384 of 33,032 bytes, content-length header=None, ok=True\n[A] pdf: full download HTTP 200, 57,085 bytes, sha256 5fd5caf6b776\n[A] pdf: download with mid-stream session expiry -> HTTP 200, 16,384 of 57,085 bytes, content-length header=None, ok=True\n[B] export during transient EMFILE -> HTTP 200 status=failed error=export_storage_failed\n[B] afterwards, an unrelated write (create meeting) -> HTTP 201 None\n[B] afterwards, GET /ready -> HTTP 200 {'status': 'ready', 'schema_version': '1'}\n[B] afterwards, draft autosave -> HTTP 200 None"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_durability_pause.py",
+        "backend/tests/test_exhaustive_runtime_workers.py",
+        "backend/tests/test_exhaustive_image_worker.py",
+        "backend/tests/test_durability.py",
+        "backend/tests/test_run_liveness.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T00:59:46+00:00",
+      "seconds": 25.026,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "d002ef0bc38d460297fedd796c2567e71fc8b5383d42a95ac40b4680c0239676",
+      "output_tail": "........................................................................ [ 24%]\n........................................................................ [ 48%]\n........................................................................ [ 72%]\n........................................................................ [ 97%]\n........                                                                 [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\nbackend/tests/test_exhaustive_runtime_workers.py::test_dispatcher_module_entrypoint_handles_immediate_stop_without_connecting\n  <frozen runpy>:128: RuntimeWarning: 'round_robin.dispatcher.service' found in sys.modules after import of package 'round_robin.dispatcher', but prior to execution of 'round_robin.dispatcher.service'; this may result in unpredictable behaviour\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (54 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 11 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n296 passed, 3 warnings in 24.13s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "env",
+        "ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/integration/test_audit_runtime_postgres.py::test_the_durability_gate_pauses_two_live_meetings_until_the_operator_recovers_on_postgres"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T01:00:11+00:00",
+      "seconds": 3.744,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "581a29404e551b148616e7405e034f7c00ac1ae420fb194232b4abb9acdf01f0",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (54 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 11 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 3.42s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--scenarios",
+        "chaos_0_no_fault,chaos_3_storage_errors,chaos_9_pause_lands_mid_call"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T01:00:15+00:00",
+      "seconds": 3.02,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "a645c7fa58b47dc67130797eac93d2f95824d81f061adb29142279df8370dfca",
+      "output_tail": "Independent durability marker unavailable; external operator quarantine is required if database recording also fails\nDurability compromised; writes and dispatch locked pending operator storage check\nDurability compromised; writes and dispatch locked pending operator storage check\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\nTIER 0 GATE PASSED: wire prompts 65ea172b023e unchanged, 3 chaos scenario(s) passed.\nTier 0: 0 scenarios x 100 meetings and 3 chaos scenario(s) in 2.7s on 3 worker processes."
+    }
+  ]
+}

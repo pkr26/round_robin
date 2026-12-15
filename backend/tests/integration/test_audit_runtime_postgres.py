@@ -374,3 +374,47 @@ def test_a_purge_tombstone_never_touches_text_admission_and_frees_image_capacity
         run = session.get(Run, run_id)
         proposals = [step.status for step in session.scalars(select(Step).where(Step.run_id == run_id, Step.stage == "proposal"))]
         assert (run.status, run.stop_reason, proposals) == ("completed", "protocol_complete", ["succeeded"] * 3)
+
+
+def test_the_durability_gate_pauses_two_live_meetings_until_the_operator_recovers_on_postgres(postgres_app, monkeypatch):
+    """docs-eng-failure-ops-2 on PostgreSQL, whose policy rows are locked FOR UPDATE. While meeting A's paid proposal is in
+    flight and another owner's meeting B waits, an export hits ENOSPC on its artifact write: the gate engages with its
+    marker, both meetings pause instead of failing, and the in-flight result is kept. The operator runs storage-check
+    --clear and, a few dispatcher passes later, spend-lock --unlock (the real CLI); the meetings stay paused in between,
+    then complete with the in-flight step sent once. Before fix #6 both meetings ended failed (durability_compromised)."""
+    import errno
+    from pathlib import Path
+
+    from backend.tests import test_durability_pause as gate
+    from backend.tests.register import register_support as live
+    from round_robin.api.auth import require_owner
+    from round_robin.operations.durability import control_path, marker_pending
+
+    factory = postgres_app.state.session_factory
+    artifacts = Path(factory.kw["info"]["artifact_directory"])
+    control = control_path(artifacts, factory.kw["info"]["durability_control_directory"])
+    done = live.run_simulated(factory, suffix="done").run_id
+    postgres_app.dependency_overrides[require_owner] = lambda: live.OWNER
+    observed = {}
+    with TestClient(postgres_app) as client:
+        def during():
+            observed["export"] = gate.export_failing(client, done, where="write", code=errno.ENOSPC)
+            observed["marker"] = marker_pending(artifacts, control_directory=control)
+
+        meetings = gate.Meetings(factory, monkeypatch, during)
+        live.dispatcher_pass(factory, meetings.registry, passes=3)
+        assert meetings.fenced, "the export must fail while one of meeting A's paid proposals is in flight"
+        paused = gate.attempts(factory, meetings.a)
+        gate.drive(factory, meetings.registry, rounds=2)
+        assert (gate.state(factory, meetings.a), gate.state(factory, meetings.b)) == (("running", None), ("queued", None))
+        assert gate.attempts(factory, meetings.a) == paused and gate.kept(factory, meetings.fenced["step"])
+        assert gate.operator(monkeypatch, factory, "storage-check", "--clear")[0] == 0
+        gate.drive(factory, meetings.registry, rounds=2)
+        assert (gate.state(factory, meetings.a), gate.state(factory, meetings.b)) == (("running", None), ("queued", None))
+        assert gate.attempts(factory, meetings.a) == paused
+        assert gate.operator(monkeypatch, factory, "spend-lock", "--unlock", "--owner", live.OWNER)[0] == 0
+        gate.drive(factory, meetings.registry)
+    assert (observed["export"]["status"], observed["export"]["error"], observed["marker"]) == ("failed", "export_storage_failed", True)
+    assert gate.state(factory, meetings.a) == gate.state(factory, meetings.b) == ("completed", "protocol_complete")
+    assert gate.sent(meetings.registry, step_id=meetings.fenced["step"]) == 1
+    assert gate.sent(meetings.registry, run_id=meetings.a) == gate.sent(meetings.registry, run_id=meetings.b) == gate.SOLO_CALLS

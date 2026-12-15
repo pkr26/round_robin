@@ -59,6 +59,8 @@ def set_policy_flag(factory, *, name: str, value: bool):
             if not value and deployment.metadata_json.get("restore_quarantine"):
                 raise OperationError("Restoration quarantine must be independently reconciled before paid authorization")
             deployment.spending_locked = value
+            # The operator's own lock is the kill switch: it no longer pauses live meetings as the durability gate's does.
+            deployment.metadata_json = {key: item for key, item in deployment.metadata_json.items() if key != "durability_spending_locked"}
         else:
             deployment.metadata_json = {**deployment.metadata_json, name: value}
         deployment.version += 1
@@ -113,7 +115,10 @@ def main(argv=None):
                         policy.limit_usd = funding[f"{prefix}_daily_usd"]
                         policy.spending_locked = False
                         policy.version += 1
-                        policy.metadata_json = {**policy.metadata_json, "daily_usd": funding[f"{prefix}_daily_usd"], "monthly_usd": funding[f"{prefix}_monthly_usd"], "deployment_epoch": settings.deployment_epoch, "funding_configuration_versions": configuration["versions"], "operator_authorized_at": utcnow().isoformat()}
+                        # Unlocking also releases the durability gate's spending pause (durability_spending_locked), so live
+                        # meetings that waited through the gate resume (docs-eng-failure-ops-2).
+                        kept = {key: item for key, item in policy.metadata_json.items() if key != "durability_spending_locked"}
+                        policy.metadata_json = {**kept, "daily_usd": funding[f"{prefix}_daily_usd"], "monthly_usd": funding[f"{prefix}_monthly_usd"], "deployment_epoch": settings.deployment_epoch, "funding_configuration_versions": configuration["versions"], "operator_authorized_at": utcnow().isoformat()}
                 result = {"spending_locked": False, "owner_id": args.owner, "funding_configuration_versions": configuration["versions"], "provider_requests": 0}
             else:
                 result = set_policy_flag(factory, name="spending_locked", value=True)

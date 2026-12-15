@@ -16,7 +16,7 @@ from round_robin.errors import ENVIRONMENT_ERRORS
 from round_robin.providers.base import PROVIDERS
 from round_robin.reports.read_adapters import read_stored_evidence
 from round_robin.schemas.briefs import DraftBrief, deadline_requirement_description
-from .admission import TERMINAL, admit_run, capacity_delay_seconds, check_eligible
+from .admission import PAUSES, TERMINAL, admit_run, capacity_delay_seconds, check_eligible
 from .budget import BudgetDenied, _exact_money, _policy_checks, amount, aware, checked_finish_hold, freeze_active, validate_run_ledger, operations_exposure, release_unused_finish, remaining_active
 from .reporting import build_invalid_brief_report, build_report
 from .protocol import correction_required, next_stage, optional_cutoff_reached
@@ -700,6 +700,9 @@ def advance_run(session, run):
         if code == "clock_regression":
             run.active_started_at = None
             run.configuration = {**run.configuration, "active_clock_invalid": True}
-        if code == "dispatch_paused":
+        if code in PAUSES:
+            # A pause (the dispatch lock, a restore quarantine or the durability gate) stops new work only: the run waits,
+            # queued or running, and resumes when the operator clears it, or ends at its own deadline. It is never
+            # finalized by the gate (docs-eng-failure-ops-2; docs/adr/0006). Every pause is checked before a barrier closes.
             return
         finalize_run(session, run, reason=code)

@@ -5,9 +5,9 @@ scenarios to ``CHAOS``, each in the change that makes it pass: fix #3
 (x-complexity-metrics-1, a report ValueError and a poisoned saved dispatch
 state), fix #4 (x-concurrency-durability-1, chaos 7, a worker killed after
 authorization, and chaos 9, a pause that lands mid-call), fix #5
-(x-budget-admission-2, chaos 2, a purge tombstone), fix #6 (ENOSPC and EMFILE),
-fix #17 (a rule change while saved reports exist) and fix #19 (an oversized
-backup). A scenario injects its fault
+(x-budget-admission-2, chaos 2, a purge tombstone), fix #6
+(x-docs-eng-failure-ops-2, chaos 3, ENOSPC and EMFILE), fix #17 (a rule change
+while saved reports exist) and fix #19 (an oversized backup). A scenario injects its fault
 into meeting A only (``ChaosContext.patch`` replaces a product function for the
 run and checks ``ChaosContext.a`` itself) and may state what A must show. An
 operator's recovery runs before a dispatcher tick (``ChaosContext.operator``),
@@ -214,6 +214,95 @@ def purge_tombstone(context: ChaosContext) -> None:
         context.problems.append(f"the purge did not leave the three tombstones without kind or lease: {left}")
 
 
+#: The funding file the chaos operator's ``ops spend-lock --unlock`` applies: the solo runs' own policy (simulation.OWNER_POLICY).
+CHAOS_FUNDING = {"versions": ["tier0-chaos-funding"], "caps": {"deployment_daily_usd": "10", "deployment_monthly_usd": "50",
+                                                               "owner_daily_usd": "10", "owner_monthly_usd": "50"}}
+
+
+def operator_command(context: ChaosContext, *argv: str) -> None:
+    """Run one operator command (``python -m round_robin.ops ...``) against the shared database, as the operator would.
+
+    The command's settings name the shared database and its artifact and control directories; its funding file is
+    CHAOS_FUNDING. A command that does not exit 0 is a problem of the scenario."""
+    import contextlib
+    from dataclasses import replace
+    import io
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from round_robin import ops
+    from round_robin.configuration import Settings
+    info = context.factory.kw["info"]
+    url = str(context.factory.kw["bind"].url)
+    settings = replace(Settings(), database_url=url, artifact_directory=Path(info["artifact_directory"]),
+                       durability_control_directory=Path(info["durability_control_directory"]))
+    originals = {name: getattr(ops, name) for name in ("Settings", "configure_database", "funding_configuration")}
+    ops.Settings = lambda: settings
+    ops.configure_database = lambda actual: (lambda engine: (engine, sessionmaker(engine, expire_on_commit=False, info=dict(info))))(create_engine(actual))
+    ops.funding_configuration = lambda actual: CHAOS_FUNDING
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            status = ops.main(list(argv))
+    finally:
+        for name, original in originals.items():
+            setattr(ops, name, original)
+    if status != 0:
+        context.problems.append(f"ops {' '.join(argv)} exited {status}: {output.getvalue().strip()[:200]}")
+
+
+def storage_errors(context: ChaosContext) -> None:
+    """Chaos 3 (fix #6, docs-eng-failure-ops-2): two artifact writes fail while meeting A's first proposal is in flight.
+
+    The first fails with EMFILE (the process ran out of file descriptors, which macOS's low default limit makes realistic
+    for a local owner): only that write fails, and the deployment's durability gate must stay open. The second fails
+    with ENOSPC (a full disk), which trips the gate with its independent marker, so the deployment pauses: nothing may be
+    sent, A keeps the paid proposal that was in flight and B stays queued. Each failure reaches the gate through
+    ``record_storage_failure``, which every artifact writer calls with the error it met (the export route, the API's
+    OSError handler and the image commit). One dispatcher tick later the operator runs ``ops storage-check --clear``,
+    and only on the tick after that ``ops spend-lock --unlock``, so one whole tick runs under the gate's own spending lock,
+    which must still pause A rather than fail it."""
+    import errno
+    from round_robin.database.services import lock_policies
+    from round_robin.operations.durability import marker_pending, record_storage_failure
+    from round_robin.providers.http import HTTPProvider
+    info = context.factory.kw["info"]
+    artifacts, control = Path(info["artifact_directory"]), Path(info["durability_control_directory"])
+    real, state = HTTPProvider.generate, {"fired": False, "paused": False, "ticks": 0}
+
+    def write_fails(code: int) -> bool:
+        return record_storage_failure(context.factory, OSError(code, os.strerror(code)), artifact_directory=artifacts, control_directory=control)
+
+    def deployment_flags() -> tuple:
+        with context.factory.begin() as session:
+            deployment, _ = lock_policies(session, "owner_operator")
+            data = deployment.metadata_json
+            return bool(data.get("durability_compromised")), bool(data.get("dispatch_locked")), deployment.spending_locked
+
+    def generate(self, request):
+        if state["paused"] and state["ticks"] < 3:
+            context.problems.append(f"a {request.stage} call was sent while the deployment was paused")
+        result = real(self, request)
+        if request.run_id == context.a.run and request.stage == "proposal" and not state["fired"]:
+            state["fired"] = True
+            if write_fails(errno.EMFILE) or marker_pending(artifacts, control_directory=control) or deployment_flags() != (False, False, False):
+                context.problems.append(f"an EMFILE artifact write tripped the durability gate: {deployment_flags()}")
+            if not write_fails(errno.ENOSPC) or not marker_pending(artifacts, control_directory=control) or deployment_flags() != (True, True, True):
+                context.problems.append(f"an ENOSPC artifact write did not trip the durability gate: {deployment_flags()}")
+            state["paused"] = True
+        return result
+
+    def operator():
+        if not state["paused"]:
+            return
+        state["ticks"] += 1
+        if state["ticks"] == 2:
+            operator_command(context, "storage-check", "--clear")
+        elif state["ticks"] == 3:
+            operator_command(context, "spend-lock", "--unlock", "--owner", context.a.owner)
+
+    context.patch(HTTPProvider, "generate", generate)
+    context.operator.append(operator)
+
+
 class WorkerKilled(SystemExit):
     """A worker process killed outright (SIGKILL): execute_step lets SystemExit through, so no receipt is written."""
 
@@ -336,6 +425,12 @@ CHAOS = {scenario.name: scenario for scenario in (
                   "flight, after a lost image worker left both of its critiques unknown, so purge leaves three tombstones without a kind "
                   "or lease, one for each provider, with their money still in the ledger. Text admission never reads them: A ends exactly "
                   "as alone, and B completes.", "x-budget-admission-2", inject=purge_tombstone, expect_a=same_as_alone),
+    ChaosScenario("chaos_3_storage_errors", "While meeting A's first proposal is in flight, one artifact write fails with EMFILE, "
+                  "which fails only that write, and another with ENOSPC, which trips the durability gate with its marker, so the "
+                  "deployment pauses. A keeps the paid proposal, nothing is sent while paused (one tick under the marker and one "
+                  "more under the gate's own spending lock, between ops storage-check --clear and ops spend-lock --unlock), and "
+                  "A then resumes and ends exactly as alone. B completes.", "x-docs-eng-failure-ops-2", inject=storage_errors,
+                  expect_a=paused_and_resumed),
     ChaosScenario("chaos_7_worker_killed_after_authorization", "The worker running meeting A's first proposal is killed after the call "
                   "was authorized and sent, before its receipt, and Celery delivers the task again. The redelivery sends nothing; once the "
                   "150-second lease lapses the proposal fails with worker_lost_after_authorization, its outcome stays unknown, A ends on its "

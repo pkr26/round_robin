@@ -392,20 +392,30 @@ class PaidFake(SimulatedProvider):
         return ProviderResult(base.output, Decimal("0.0123"), {"input_tokens": 3000, "output_tokens": 900}, False, self.provider, "operator-model", provider_request_id="req_paid_1")
 
 
+def elapse_republication(factory) -> None:
+    """Let the dispatcher's 15-second republication delay pass for work that was delivered but not executed."""
+    with factory.begin() as session:
+        for item in session.scalars(select(Outbox).where(Outbox.status == "published")):
+            item.published_at = utcnow() - timedelta(seconds=16)
+
+
 @finding("docs-eng-failure-ops-2")
 def test_an_unrelated_storage_error_never_fails_meetings_or_the_deployment(factory, monkeypatch, tmp_path):
     from round_robin.reports.storage import ArtifactStore
 
-    # 1. One export hits the per-process file-descriptor limit (EMFILE).
+    # 1. One export hits the per-process file-descriptor limit (EMFILE); then another owner writes.
     exports = make_factory(tmp_path / "exports")
     finished = run_simulated(exports, suffix="deo2_export")
     with api_client(exports, tmp_path / "export_app") as client, monkeypatch.context() as patch:
         report = client.get(f"/api/runs/{finished.run_id}/report").json()
         patch.setattr(ArtifactStore, "put", lambda self, content: (_ for _ in ()).throw(OSError(errno.EMFILE, "Too many open files")))
-        client.post(f"/api/runs/{finished.run_id}/exports", json={"command_id": str(uuid4()), "report_id": report["id"], "format": "markdown"})
+        export = client.post(f"/api/runs/{finished.run_id}/exports", json={"command_id": str(uuid4()), "report_id": report["id"], "format": "markdown"})
         ready = client.get("/ready")
+    with api_client(exports, tmp_path / "export_app", owner="owner_other") as other:
+        written = other.post("/api/meetings", json={"command_id": str(uuid4()), "brief": meeting_brief().model_dump(mode="json")}).status_code
     gate_tripped = bool(deployment_flags(exports).get("durability_compromised"))
     exports.kw["bind"].dispose()
+    assert (export.status_code, export.json()["status"], export.json()["error"]) == (200, "failed", "export_storage_failed")
 
     # 2. A storage failure lands while a paid live call is in flight.
     allow_live_configuration(monkeypatch)
@@ -426,11 +436,31 @@ def test_an_unrelated_storage_error_never_fails_meetings_or_the_deployment(facto
         attempt = session.scalar(select(Attempt).where(Attempt.step_id == step_id))
         outcomes = {run_id: (session.get(Run, run_id).status, session.get(Run, run_id).stop_reason) for run_id in (running, queued)}
 
+    # 3. The operator recovers: storage-check --clear and, three dispatcher passes later, unlocks spending (fund stands in
+    # for spend-lock --unlock; backend/tests/test_durability_pause.py runs the real operator commands).
+    storage_check(factory, artifacts, clear=True, control_directory=factory.kw["info"]["durability_control_directory"])
+    registry = {provider: ScriptedAdviser(provider, cite_a_passage, cost=Decimal("0.07")) for provider in PROVIDERS}
+    dispatcher_pass(factory, registry, passes=3)
+    between = {run_id: run_state(factory, run_id) for run_id in (running, queued)}
+    calls_between = sum(len(adviser.requests) for adviser in registry.values())
+    fund(factory, limit="5")
+    for _ in range(4):
+        elapse_republication(factory)
+        dispatcher_pass(factory, registry, passes=8)
+    final = {run_id: run_state(factory, run_id) for run_id in (running, queued)}
+    with factory() as session:
+        sends = session.scalar(select(func.count()).select_from(Attempt).where(Attempt.step_id == step_id))
+
     assert_corrected(not gate_tripped and ready.status_code == 200,
                      f"One export hitting EMFILE trips the deployment-wide durability gate (/ready {ready.status_code})")
     assert_corrected(attempt.response_json.get("content_discarded") is not True, "The in-flight paid result is discarded because unrelated storage failed")
     assert_corrected(not any(status == "failed" for status, _ in outcomes.values()),
                      f"Every running and queued meeting is permanently failed, not paused: {outcomes}")
+    assert_corrected(written == 201, f"After one export hit EMFILE, another owner's write was refused (HTTP {written})")
+    assert_corrected(not any(status in TERMINAL for status, _ in between.values()) and calls_between == 0,
+                     f"Between storage-check --clear and spend-lock --unlock the meetings ended or made {calls_between} call(s): {between}")
+    assert_corrected(set(final.values()) == {("completed", "protocol_complete")} and sends == 1,
+                     f"After recovery the meetings ended {final} and the in-flight step was sent {sends} time(s), not resumed and completed")
 
 
 @finding("orchestration-control-2")

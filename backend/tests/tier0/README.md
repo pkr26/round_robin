@@ -135,7 +135,7 @@ jumps to the next due work, republication, lease, deadline or owner reply.
 `chaos_0_no_fault` is the control that proves the runner: no fault, and both
 meetings must match their solo runs. `--sabotage break-meeting-b` proves the
 runner notices when B cannot complete. Later fixes add their scenarios to `CHAOS`
-in the change that makes them pass (fix #6, #17 and #19), with an
+in the change that makes them pass (fix #17 and #19), with an
 `inject(context)` that patches product code for meeting A only (`context.patch`,
 `context.a.run`). An operator's recovery goes in `context.operator`, which the
 runner calls before every dispatcher tick, and a problem the injection observes
@@ -176,6 +176,22 @@ settle in reasonable time). Text admission now reads text calls only, so A must
 end exactly as it ends alone and B must still match its solo run. The runner's
 check that the database holds only meetings A and B counts live meetings, so
 this deleted one does not count.
+
+`chaos_3_storage_errors` (fix #6, x-docs-eng-failure-ops-2) fails two artifact
+writes while meeting A's first proposal is in flight, through
+`operations.durability.record_storage_failure`, which every artifact writer
+calls with the error it met. The first fails with `EMFILE` (the process ran out
+of file descriptors) and must leave the durability gate open. The second fails
+with `ENOSPC` and must trip it, with its independent marker. One dispatcher tick
+then runs under the marker. Before the next tick the operator runs `ops
+storage-check --clear`, and only before the tick after that `ops spend-lock
+--unlock` (both through `round_robin.ops.main`), so one more tick runs under the
+gate's own spending lock. No call may be sent while paused, and A must end
+exactly as it ends alone, having kept the paid proposal and sent no call twice.
+Before the fix this failed exactly as the audit describes: the `EMFILE` write
+tripped the gate, and A and B both ended `failed` with `durability_compromised`.
+Without the gate's spending pause, A and B ended with `spending_locked` in the
+tick between the two commands (docs/adr/0006).
 
 `chaos_7_worker_killed_after_authorization` (fix #4, x-concurrency-durability-1)
 kills the worker running meeting A's first proposal after the call was authorized

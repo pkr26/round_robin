@@ -50,6 +50,10 @@ def meeting_brief() -> DraftBrief:
 
 
 def make_factory(directory: Path):
+    # Register every table on Base before create_all, whatever the test imported first: the operator's storage check
+    # and backup read the claim and visual tables too.
+    import round_robin.database.claim_models  # noqa: F401
+    import round_robin.database.visual_models  # noqa: F401
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     engine = create_engine(f"sqlite:///{directory / 'register.sqlite'}", connect_args={"check_same_thread": False})

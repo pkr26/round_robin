@@ -157,10 +157,10 @@ def create_app(database_url: str | None = None, *, settings: Settings | None = N
 
     @application.exception_handler(OSError)
     async def storage_failure(request: Request, exception: OSError):
-        import errno
-        if exception.errno in {errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EROFS, errno.EACCES, errno.EPERM}:
-            from .operations.durability import mark_failure
-            mark_failure(session_factory, "artifact_storage_failed", artifact_directory=configuration.artifact_directory, control_directory=configuration.durability_control_directory)
+        # Only a durability errno (a full disk or quota, an I/O error, a read-only file system) trips the deployment's
+        # durability gate. A permission error or EMFILE fails only this request (docs-eng-failure-ops-2).
+        from .operations.durability import record_storage_failure
+        record_storage_failure(session_factory, exception, artifact_directory=configuration.artifact_directory, control_directory=configuration.durability_control_directory)
         return JSONResponse({"error": {"code": "storage_unavailable", "message": "Storage could not be confirmed; reconcile the original action before retrying", "retry_scope": "original_command", "command_outcome": "unknown"}}, status_code=503)
 
     from .api import artifacts, assessments, commands, drafts, events, hosted, preflight, reuse, visual

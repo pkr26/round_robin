@@ -22,7 +22,7 @@ from round_robin.database.services import append_event, enqueue, new_id
 from round_robin.database.session import SessionLocal
 from round_robin.errors import ENVIRONMENT_ERRORS
 from round_robin.orchestration.saved_state import SavedStateUnreadable, read_saved_step, read_saved_steps
-from round_robin.orchestration.admission import capacity_delay_seconds, check_eligible, lock_work_run, provider_capacity_available
+from round_robin.orchestration.admission import PAUSES, capacity_delay_seconds, check_eligible, lock_work_run, provider_capacity_available
 from round_robin.orchestration.budget import BudgetDenied, active_elapsed, amount, authorize_operation, aware, reconcile_operation, remaining_active
 from round_robin.orchestration.controller import advance_run, finalize_cancelled_safely, finalize_run, intake_evidence_view, isolate_transition, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
@@ -288,8 +288,10 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 if run.status == "cancel_requested":
                     isolate_transition(session, run, finalize_cancelled_safely, where="worker authorization", retried=WORKER_RETRIED)
                     return {"status": "cancelled"}
-                if str(exc) == "dispatch_paused":
-                    return {"status": "dispatch_paused"}
+                if str(exc) in PAUSES:
+                    # A pause (docs-eng-failure-ops-2): nothing was authorized or sent, and the run waits. The delivery is
+                    # published again after the pause, as before for the dispatch lock.
+                    return {"status": "dispatch_paused", "code": str(exc)}
                 if step.stage == "proposal" and str(exc) in {"finish_call_reserve", "finish_time_reserve", "run_budget_exhausted"}:
                     step.status, step.error_code = "skipped", str(exc)
                     step.lease_owner, step.lease_expires_at = None, None
@@ -390,8 +392,9 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         invalid_saved_state = False
                         denial_reason = None
                         try:
-                            # A deployment pause stops new authorizations only: it never denies the receipt of a call that
-                            # was already sent, so the verified result is kept (concurrency-durability-1).
+                            # A pause (the dispatch lock, a restore quarantine or the durability gate) stops new
+                            # authorizations only: it never denies the receipt of a call that was already sent, so the
+                            # verified result is kept in the healthy database (concurrency-durability-1, docs-eng-failure-ops-2).
                             check_eligible(session, run, receipt=True)
                         except BudgetDenied as error:
                             denial_reason = str(error)

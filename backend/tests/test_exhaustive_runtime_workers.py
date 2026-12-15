@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from backend.tests.test_orchestration import factory, seed, drain
 from round_robin.database.models import Attempt, BudgetOperation, Meeting, Outbox, PolicyBucket, Run, Step, utcnow
+from round_robin.operations.durability import mark_failure
 from round_robin.orchestration.admission import lock_work_run
 from round_robin.orchestration.budget import BudgetDenied
 from round_robin.orchestration.controller import advance_run
@@ -237,7 +238,12 @@ def test_dispatcher_module_entrypoint_handles_immediate_stop_without_connecting(
 
 
 @pytest.mark.parametrize('case',['recent_orphan','expired_orphan','deleted_orphan','orphan_policy_error','run_terminal_race','run_policy_error','other_clock_error','expired_run','future_input','live_lease'])
-def test_reconciler_races_retain_uncertainty_and_apply_only_owned_expiry(factory,monkeypatch,case):
+def test_reconciler_races_retain_uncertainty_and_apply_only_owned_expiry(factory,monkeypatch,tmp_path,case):
+    if case=='run_policy_error':
+        # The durability gate as production records it: an independent marker that the run's own eligibility check reads
+        # (docs-eng-failure-ops-2). Injecting the denial at lock_work_run, which never raises it, passed while every queued
+        # and running meeting was being failed.
+        factory.configure(info={'artifact_directory':tmp_path/'artifacts','durability_control_directory':tmp_path/'control'})
     run_id,step_id=prepared(factory)
     now=utcnow()
     with factory.begin() as session:
@@ -258,9 +264,11 @@ def test_reconciler_races_retain_uncertainty_and_apply_only_owned_expiry(factory
                 if case=='deleted_orphan':session.delete(session.get(Attempt,'attempt_orphan'))
                 else:session.get(Run,run_id).status='failed'
         with factory() as session:yield session
-    if case in {'orphan_policy_error','run_policy_error'}:
+    if case=='orphan_policy_error':
         def denied(*args):raise BudgetDenied('durability_compromised')
         monkeypatch.setattr(service,'lock_work_run',denied)
+    if case=='run_policy_error':
+        assert mark_failure(factory,'artifact_storage_failed',artifact_directory=tmp_path/'artifacts',control_directory=tmp_path/'control')
     if case=='other_clock_error':
         def denied(*args):raise BudgetDenied('unrelated_invariant')
         monkeypatch.setattr(service,'remaining_active',denied)
@@ -271,7 +279,10 @@ def test_reconciler_races_retain_uncertainty_and_apply_only_owned_expiry(factory
         if case=='expired_orphan':assert changed>=1 and session.get(Attempt,'attempt_orphan').status=='unknown'
         if case=='deleted_orphan':assert session.get(Attempt,'attempt_orphan') is None
         if case=='orphan_policy_error':assert session.get(BudgetOperation,'attempt_orphan').status=='reserved'
-        if case=='run_policy_error':assert run.status=='running'
+        if case=='run_policy_error':
+            # The gate pauses the run: it stays running with its step pending, never finalized or skipped.
+            assert (run.status,run.stop_reason,run.report_version)==('running',None,0)
+            assert session.get(Step,step_id).status=='pending' and any((tmp_path/'control').glob('failure_*.json'))
         if case=='expired_run':assert run.stop_reason=='active_deadline_exceeded'
         if case=='future_input':assert run.status=='awaiting_input'
         if case=='live_lease':assert session.get(Step,step_id).lease_owner=='owned'
