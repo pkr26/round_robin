@@ -20,7 +20,7 @@ from round_robin.schemas.briefs import DraftBrief, deadline_requirement_descript
 from .admission import PAUSES, TERMINAL, admit_run, capacity_delay_seconds, check_eligible
 from .budget import BudgetDenied, _exact_money, _policy_checks, amount, aware, checked_finish_hold, freeze_active, validate_run_ledger, operations_exposure, release_unused_finish, remaining_active
 from .reporting import build_invalid_brief_report, build_report
-from .protocol import UNSENT_STATUSES, correction_required, next_stage, unsent_proposals_cut
+from .protocol import UNSENT_STATUSES, correction_required, mandatory_tail_seconds, next_stage, pinned_policy, unsent_proposals_cut
 from .saved_state import SavedStateUnreadable
 
 logger = logging.getLogger(__name__)
@@ -328,7 +328,10 @@ def _reserve_correction(session, run):
     if sum(operation.metadata_json.get("model_call") is True for operation in operations) + 2 > min(24, limits.get("max_requests", 24)):
         return False
     finish = run.configuration.get("finish_policy", {})
-    if remaining_active(run) <= max(190, int(finish.get("reserved_active_seconds", 190))) + capacity_delay_seconds(session, run.id) + 25:
+    # The run's own protocol version's tail and margin (orchestration-control-8; docs/adr/0013).
+    policy = pinned_policy(run.configuration)
+    if (remaining_active(run) <= mandatory_tail_seconds("proposal", int(finish.get("reserved_active_seconds", 190)), policy=policy)
+            + capacity_delay_seconds(session, run.id) + policy.persistence_margin_seconds):
         return False
     try:
         hold = checked_finish_hold(session, run, lock=True)
@@ -344,7 +347,7 @@ def _reserve_correction(session, run):
     hold.reserved_usd = str(amount(hold.reserved_usd) + reserved)
     hold.metadata_json = {**hold.metadata_json, "roles_remaining": ["synthesis", "audit"], "initial_reserved_usd": str(reserved), "correction_reserved_usd": str(reserved)}
     run.configuration = {**run.configuration, "stage_iteration": 1}
-    run.stage = next_stage("audit", correction_admitted=True)
+    run.stage = next_stage("audit", correction_admitted=True, policy=policy)
     append_event(session, run, "audit.correction_scheduled", {"stage_iteration": 1, "reserved_usd": str(reserved)})
     return True
 
@@ -622,7 +625,8 @@ def _cut_unsent_proposals(session, run, steps):
     sent = [step.provider for step in steps if step.status in {"succeeded", "authorized"}]
     if not unsent_proposals_cut(remaining_seconds=remaining_active(run),
                                 reserved_finish_seconds=run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190),
-                                capacity_delay_seconds=capacity_delay_seconds(session, run.id), sent_providers=sent):
+                                capacity_delay_seconds=capacity_delay_seconds(session, run.id), sent_providers=sent,
+                                policy=pinned_policy(run.configuration)):
         return
     for step in unsent:
         step.status, step.error_code = "skipped", "mandatory_finish_cutoff"
@@ -642,6 +646,9 @@ def advance_run(session, run):
             enqueue(session, run, due_at=utcnow() + timedelta(seconds=5))
             return
         check_eligible(session, run)
+        # Every transition reads the limits of the protocol version the run pinned at preflight, which check_eligible has
+        # just verified, never the newest version (orchestration-control-8; docs/adr/0013).
+        policy = pinned_policy(run.configuration)
         if run.stage == "proposals":
             brief = DraftBrief.model_validate(run.input_snapshot)
             if not 2 <= sum(option.role == "candidate" for option in brief.options) <= 4 or not brief.horizon_months:
@@ -668,7 +675,7 @@ def advance_run(session, run):
             if changes and not questions:
                 questions = ["Review the proposed brief changes and explicitly confirm the final brief before comparison."]
             run.configuration = {**run.configuration, "proposed_brief": run.input_snapshot, "proposed_changes": changes, "questions": questions}
-            transition = next_stage("intake", [successful.provider], confirmation_required=bool(questions))
+            transition = next_stage("intake", [successful.provider], confirmation_required=bool(questions), policy=policy)
             if transition == "awaiting_input":
                 waiting = list(session.scalars(select(Run.id).where(Run.owner_id == run.owner_id, Run.status == "awaiting_input", Run.id != run.id)))
                 if len(waiting) >= 3:
@@ -681,13 +688,13 @@ def advance_run(session, run):
                 return
             run.stage = transition
         elif run.stage == "proposals":
-            transition = next_stage("proposals", [step.provider for step in steps if step.status == "succeeded"])
+            transition = next_stage("proposals", [step.provider for step in steps if step.status == "succeeded"], policy=policy)
             if transition == "publication":
                 finalize_run(session, run, reason="insufficient_independent_proposals")
                 return
             run.stage = transition
         elif run.stage == "synthesis":
-            transition = next_stage("synthesis", [step.provider for step in steps if step.status == "succeeded"])
+            transition = next_stage("synthesis", [step.provider for step in steps if step.status == "succeeded"], policy=policy)
             if transition == "publication":
                 finalize_run(session, run, reason="synthesis_unavailable")
                 return
@@ -701,7 +708,7 @@ def advance_run(session, run):
             good = good and not any(item.get("severity") in {"material", "critical"} and item.get("status") in {"open", "answered_pending_review"} for item in issues)
             needs_correction = audit and correction_required(audit_passed=audit.result_json["output"].get("audit_passed"),
                 critical_defects=audit.result_json["output"].get("critical_defects", []),
-                iteration=run.configuration.get("stage_iteration", 0), open_objections=issues)
+                iteration=run.configuration.get("stage_iteration", 0), open_objections=issues, policy=policy)
             if needs_correction and _reserve_correction(session, run):
                 run.version += 1
                 _ensure_steps(session, run)

@@ -565,7 +565,8 @@ def test_finish_time_reserve_is_protected_at_the_exact_boundary(factory, monkeyp
         if finish_role:
             step.stage, step.role_slot_id = finish_role, finish_role
         monkeypatch.setattr("round_robin.orchestration.budget.remaining_active", lambda _: remaining)
-        monkeypatch.setattr("round_robin.orchestration.protocol.mandatory_tail_seconds", lambda *_: 201)
+        # The tail of the run's pinned protocol version, whatever version it is (docs/adr/0013).
+        monkeypatch.setattr("round_robin.orchestration.protocol.mandatory_tail_seconds", lambda *_, **__: 201)
         if denial is None:
             authorize_operation(session, run, "timed_request", "model", "0", step=step, finish_role=finish_role)
             assert session.get(BudgetOperation, "timed_request") is not None

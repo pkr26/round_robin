@@ -1048,3 +1048,106 @@ def test_abandon_tombstones_for_unseen_commands_are_bounded(factory, tmp_path):
     with factory() as session:
         remaining = session.scalar(select(func.count()).select_from(Command).where(Command.command_type == "abandoned"))
     assert_corrected(remaining < 30, f"{remaining} abandon tombstones for never-seen command ids remain forever; nothing prunes them")
+
+
+# --- orchestration-control-8: a protocol release never fails a meeting in flight ---------------------------------------
+
+def _release_outcome(factory, client, run_id: str) -> dict:
+    """What a meeting ended with, as compared between a deployment with and without a protocol release."""
+    with factory() as session:
+        run = session.get(Run, run_id)
+        steps = sorted((step.stage, step.stage_iteration, step.provider, step.status, step.error_code or "")
+                       for step in session.scalars(select(Step).where(Step.run_id == run_id)))
+        report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id).order_by(ReportVersion.version.desc()).limit(1))
+        attempts = list(session.scalars(select(Attempt).where(Attempt.run_id == run_id)))
+        calls = len(attempts)
+        discarded = sum(isinstance(attempt.response_json, dict) and attempt.response_json.get("content_discarded") is True for attempt in attempts)
+    content = report.content if report else {}
+    read = client.get(f"/api/runs/{run_id}/report")
+    return {"status": run.status, "stop_reason": run.stop_reason, "steps": steps, "provider_calls": calls, "discarded_results": discarded,
+            "recommendation": (content.get("recommendation") or {}).get("option_id"), "obligations": len(content.get("issues", [])),
+            "report_read": read.status_code}
+
+
+def _meetings_across_a_release(factory, tmp_path, release=None) -> dict:
+    """Meeting A waits for the owner's answers, meeting B is in its proposals and meeting C is queued behind it when
+    ``release`` (if any) is deployed, during B's third adviser's paid proposal call, as in the kit's probe B. The owner
+    then answers A through POST /clarifications. Meeting F is started after the release. Returns their outcomes."""
+    awaiting = seed(factory, brief=meeting_brief().model_copy(update={"horizon_months": None}), suffix="oc8_a")
+    drain(factory)
+    with factory() as session:
+        assert session.get(Run, awaiting).status == "awaiting_input", "meeting A's intake asks for the horizon"
+    running, queued = seed(factory, suffix="oc8_b"), seed(factory, suffix="oc8_c")
+    deployed = []
+
+    class DeployDuringCall(SimulatedProvider):
+        def generate(self, request):
+            result = super().generate(request)
+            if release is not None and request.run_id == running and request.stage == "proposal" and not deployed:
+                deployed.append(release())
+            return result
+
+    registry = {"openai": SimulatedProvider("openai"), "anthropic": SimulatedProvider("anthropic"), "google": DeployDuringCall("google")}
+    drain(factory, registry)
+    assert deployed or release is None, "the release was deployed during meeting B's proposals"
+    with api_client(factory, tmp_path) as client:
+        with factory() as session:
+            version = session.get(Run, awaiting).version
+        answer = client.post(f"/api/runs/{awaiting}/clarifications", json={"command_id": str(uuid4()), "expected_run_version": version,
+                                                                             "brief": meeting_brief().model_dump(mode="json")})
+        assert answer.status_code == 200, answer.text
+        drain(factory, registry)
+        started_after = seed(factory, suffix="oc8_f")
+        drain(factory, registry)
+        outcomes = {label: _release_outcome(factory, client, run_id)
+                    for label, run_id in (("A, awaiting the owner's answers", awaiting), ("B, in its proposals", running), ("C, queued", queued))}
+        with factory() as session:
+            pinned = session.get(Run, started_after).configuration["discussion_policy"]
+        after = _release_outcome(factory, client, started_after)
+    return {"in_flight": outcomes, "started_after": after, "pinned_after": pinned}
+
+
+@finding("orchestration-control-8")
+@pytest.mark.parametrize("release", ["profile", "profile_and_openings"])
+def test_deploy_compatibility_every_meeting_finishes_the_protocol_version_it_pinned(factory, monkeypatch, tmp_path, release):
+    """A protocol release is deployed while meeting A awaits the owner's answers, meeting B's third proposal call is in
+    flight and meeting C is queued (backend/tests/protocol_releases.py): the kit's edit of the experiment-only
+    bounded_debate profile, alone ("profile") or with opening rules that open one more obligation for every contribution
+    ("profile_and_openings"). Each meeting must end exactly as it ends without the release, with every paid result kept
+    and its report readable, and a meeting started afterwards runs the released version; a descriptor naming an unknown
+    version, or a released version with a wrong digest, is still refused before any call. Ports the kit's
+    probe_policy_hash_deploy.py and probe_f8_policy_deploy_api.py (orchestration-control-8)."""
+    from backend.tests.protocol_releases import RELEASED_VERSION, deploy_protocol_release, registry_available
+    openings = release == "profile_and_openings"
+    control_factory = make_factory(tmp_path / "control")
+    try:
+        control = _meetings_across_a_release(control_factory, tmp_path / "control-api")
+    finally:
+        control_factory.kw["bind"].dispose()
+    assert all(item["status"] == "completed" and item["report_read"] == 200 for item in control["in_flight"].values()), control
+    released = _meetings_across_a_release(factory, tmp_path, release=lambda: deploy_protocol_release(monkeypatch.setattr, openings=openings))
+    changed = {label: {key: f"{control['in_flight'][label][key]!r} without the release, {outcome[key]!r} with it"
+                       for key in outcome if outcome[key] != control["in_flight"][label][key]}
+               for label, outcome in released["in_flight"].items()}
+    changed = {label: difference for label, difference in changed.items() if difference}
+    assert_corrected(not changed, f"A protocol release that edits only the experiment-only bounded_debate profile"
+                                  f"{' and the opening rules' if openings else ''} changed or failed meetings in flight: {changed}")
+    after, before = released["started_after"], control["started_after"]
+    assert_corrected(registry_available() and released["pinned_after"]["version"] == RELEASED_VERSION
+                     and after["status"] in {"completed", "completed_with_limitations"} and after["report_read"] == 200
+                     and (after["obligations"] > before["obligations"] if openings else after == before),
+                     f"A meeting started after the release does not run the released version: pinned {released['pinned_after']}, "
+                     f"ended {after}, without the release {before}")
+    from round_robin.orchestration import protocol
+    unknown = {**protocol.policy_descriptor(), "version": "bounded-independent-review-v0-unknown"}
+    tampered = {**protocol.policy_descriptor(version=protocol.LEGACY_POLICY_VERSION), "sha256": "0" * 64}
+    refused = {}
+    for label, descriptor in (("unknown version", unknown), ("wrong digest", tampered)):
+        run_id = seed(factory, suffix=f"oc8_{label.split()[0]}", config={**run_configuration(Settings(), "simulated"), "discussion_policy": descriptor})
+        drain(factory)
+        with factory() as session:
+            run = session.get(Run, run_id)
+            calls = session.scalar(select(func.count()).select_from(Attempt).where(Attempt.run_id == run_id))
+            refused[label] = (run.status, run.stop_reason, calls)
+    assert_corrected(all(outcome == ("failed", "discussion_policy_incompatible", 0) for outcome in refused.values()),
+                     f"A descriptor naming an unknown version or a wrong digest is no longer refused before any call: {refused}")

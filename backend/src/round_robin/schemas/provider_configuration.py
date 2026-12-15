@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal, Self
 
-from pydantic import AwareDatetime, Field, model_serializer, model_validator
+from pydantic import AwareDatetime, Field, ValidationInfo, model_serializer, model_validator
 
 from .common import Contract, Money, Rate, ShortText
 from .contributions import Provider
@@ -111,7 +111,7 @@ class ProviderConfiguration(Contract):
         return _without_unset(handler(self), "stage_efforts")
 
     @model_validator(mode="after")
-    def complete_three_provider_scope(self) -> Self:
+    def complete_three_provider_scope(self, info: ValidationInfo) -> Self:
         expected = {"openai", "anthropic", "google"}
         if any(set(values) != expected for values in (self.models, self.pricing, self.capabilities)):
             raise ValueError("All three configured providers require pinned models, conservative pricing and verified capabilities")
@@ -125,8 +125,11 @@ class ProviderConfiguration(Contract):
             raise ValueError("Protected finishing resources must fit inside original run limits")
         # The active time must hold intake and the proposals at their full stage timeouts, then the mandatory tail and its
         # margin (orchestration-control-2; docs/adr/0009): a shorter one leaves a slow meeting's proposals short or none.
+        # Those of the protocol version a live run pinned, when its frozen file is checked again (validation context
+        # ``policy``, orchestration/configuration.py); at preflight, those of the current version, which the new run pins
+        # (orchestration-control-8; docs/adr/0013).
         from round_robin.orchestration.protocol import minimum_active_seconds
-        least = minimum_active_seconds(self.finish_policy.reserved_active_seconds)
+        least = minimum_active_seconds(self.finish_policy.reserved_active_seconds, policy=(info.context or {}).get("policy"))
         if self.limits.active_seconds < least:
             raise ValueError(f"Active time must hold intake and the proposals at their stage timeouts plus the mandatory finish tail: at least {least:g} seconds")
         if any(Decimal(value) <= 0 for value in self.aggregate_funding.model_dump().values()):

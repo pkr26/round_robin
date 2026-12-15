@@ -10,6 +10,7 @@ from round_robin.operations.config_files import read_operator_configuration
 from round_robin.schemas.provider_configuration import ProviderConfiguration
 from round_robin.schemas.briefs import DraftBrief
 from .budget import BudgetDenied, aware
+from .protocol import pinned_policy
 
 
 def verify_frozen_briefs(run):
@@ -49,7 +50,11 @@ def verify_frozen_configuration(run, *, operator_settings=None):
         expiry = aware(datetime.fromisoformat(run.configuration["expires_at"]))
         if expiry <= utcnow():
             raise BudgetDenied("frozen_configuration_expired")
-        current = ProviderConfiguration.model_validate_json(read_operator_configuration(configured.provider_config_file))
+        # The unchanged file is checked against the protocol version the run pinned, as it was at preflight, never against
+        # a newer one: a release that lengthens the finishing time refuses only new meetings' files (orchestration-control-8;
+        # docs/adr/0013). check_eligible and budget._policy_checks refuse an unknown version before this check.
+        current = ProviderConfiguration.model_validate_json(read_operator_configuration(configured.provider_config_file),
+                                                            context={"policy": pinned_policy(run.configuration)})
         if current.expires_at <= utcnow() or canonical_hash(current.model_dump(mode="json")) != run.configuration["operator_configuration_hash"]:
             raise BudgetDenied("frozen_configuration_changed")
         if configured.deployment_epoch != run.deployment_epoch:

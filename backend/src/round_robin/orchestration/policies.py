@@ -30,6 +30,12 @@ def retryable_steps(session, run, *, steps=None):
         return []
     if run.configuration.get("retry_abandoned"):
         return []
+    from .protocol import verify_policy
+    if not verify_policy(run.configuration):
+        # The running release lacks the protocol version this run pinned (after a rollback), or its descriptor was altered:
+        # the worker would refuse the retried call (discussion_policy_incompatible), so no Retry is offered and no finish
+        # money is kept for one (orchestration-control-8; docs/adr/0013).
+        return []
     if run.configuration.get("mode", "simulated") == "live":
         # Pausing freezes active execution time, not the immutable funding
         # authorization's wall-clock expiry. No later operator file can renew
@@ -61,7 +67,8 @@ def retryable_steps(session, run, *, steps=None):
     hold = session.get(BudgetOperation, f"finish_{run.id}")
     roles = hold.metadata_json.get("roles_remaining", []) if hold else ["synthesis", "audit"]
     finish_seconds = run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
-    from .protocol import recovery_fits
+    from .protocol import pinned_policy, recovery_fits
+    policy = pinned_policy(run.configuration)
     result = []
     for step in steps:
         if step.stage not in {"synthesis", "audit"} or step.stage_iteration != iteration or step.status != "failed" or step.error_code not in MANUAL_RETRY_CODES:
@@ -76,7 +83,8 @@ def retryable_steps(session, run, *, steps=None):
         # deadline before the stage's mandatory tail, which holds the protected roles (worker-dispatch-5; docs/adr/0010).
         if (sum(other.infrastructure_claims for other in logical) < 3 and sum(other.calls for other in logical) < call_limit
                 and calls + 1 + protected <= maximum_requests
-                and recovery_fits(stage=step.stage, remaining_seconds=remaining, wait_seconds=0, reserved_finish_seconds=finish_seconds)):
+                and recovery_fits(stage=step.stage, remaining_seconds=remaining, wait_seconds=0, reserved_finish_seconds=finish_seconds,
+                                  policy=policy)):
             result.append(step)
     return result
 
@@ -134,7 +142,7 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
         return Recovery(False)
 
     def fits(wait):
-        from .protocol import recovery_fits
+        from .protocol import pinned_policy, recovery_fits
         try:
             remaining = remaining_active(run)
         except BudgetDenied as error:
@@ -143,7 +151,7 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
             return None
         return recovery_fits(stage=step.stage, remaining_seconds=remaining, wait_seconds=wait,
                              reserved_finish_seconds=run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190),
-                             capacity_delay_seconds=capacity_delay_seconds)
+                             capacity_delay_seconds=capacity_delay_seconds, policy=pinned_policy(run.configuration))
 
     if not failure.retryable or not resend_allowed:
         # Moderator transport/config unavailability can use only the existing

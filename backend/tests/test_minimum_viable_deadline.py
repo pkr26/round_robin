@@ -35,7 +35,7 @@ from round_robin.orchestration.admission import lock_work_run
 from round_robin.orchestration.budget import BudgetDenied, authorize_operation
 from round_robin.orchestration.controller import advance_run
 from round_robin.orchestration.policies import plan_recovery, retryable_steps
-from round_robin.orchestration.protocol import (POLICY, STAGE_LATENCY_P50_SECONDS, VIABLE_DEADLINE_FACTOR, deadline_budget_seconds,
+from round_robin.orchestration.protocol import (STAGE_LATENCY_P50_SECONDS, VIABLE_DEADLINE_FACTOR, current_policy, deadline_budget_seconds,
                                                 mandatory_tail_seconds, minimum_active_seconds, minimum_viable_seconds, recovery_fits)
 from round_robin.providers.base import LEGACY_TIMEOUT_SECONDS, STAGE_REQUESTS, ProviderFailure
 from round_robin.research import service as research
@@ -43,7 +43,7 @@ from round_robin.schemas.provider_configuration import ProviderConfiguration
 from round_robin.worker import tasks
 from round_robin.worker.app import CLEANUP_SECONDS, MINIMUM_CALL_SECONDS, MODEL_CALL_SOFT_TIME_LIMIT, PERSISTENCE_SECONDS
 
-MARGIN = POLICY["persistence_margin_seconds"]
+MARGIN = current_policy().persistence_margin_seconds
 #: Seconds a stage handover may take between a call's deadline and the next stage's claim: the receipt's persistence and
 #: cleanup (25 s), with 10 s for the advance and the dispatch.
 HANDOVER = 35

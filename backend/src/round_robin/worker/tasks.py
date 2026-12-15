@@ -142,9 +142,11 @@ def build_request(session, run, step, *, task_deadline=None):
     from round_robin.research.discussion import current_assessments, current_packet_sources, open_objection_packet
     evidence, claims = current_packet_sources(brief, evidence, calculations, claims, cost_as_of)
     references = {record["id"] for record in evidence} | {calculation["id"] for calculation in calculations} | {peer["id"] for peer in peers} | {claim["id"] for claim in claims}
-    from round_robin.orchestration.protocol import deadline_budget_seconds, minimum_viable_seconds
+    from round_robin.orchestration.protocol import deadline_budget_seconds, minimum_viable_seconds, pinned_policy
     max_output_tokens, effort, timeout_ceiling = request_limits(run, step)
-    active_time = deadline_budget_seconds(step.stage, remaining_active(run), run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190))
+    # The tail and margin of the protocol version the run pinned, which check_eligible verified first (docs/adr/0013).
+    active_time = deadline_budget_seconds(step.stage, remaining_active(run), run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190),
+                                          policy=pinned_policy(run.configuration))
     if active_time <= 0:
         raise BudgetDenied("finish_time_reserve")
     # A call that could only get less than its stage's minimum viable deadline is never authorized, so it reserves no

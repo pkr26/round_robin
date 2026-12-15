@@ -248,8 +248,24 @@ before the release; B runs entirely under the release and must end exactly as it
 ends alone under it, and its report must read back. Before the fix this failed
 exactly as the audit describes: once the release was in, every read of A's report
 failed ("Saved report could not be safely read at its original version and
-cutoff"). Fix #18 adds the in-flight half: a meeting already running when the rules
-change keeps the version it pinned.
+cutoff"). Chaos 10b is the in-flight half.
+
+`chaos_10b_protocol_release_while_a_meeting_awaits_input` (fix #18,
+x-orchestration-control-8) uses meeting A from brief 3 (`AWAITING_A_INDEX`), whose
+intake asks its owner to confirm the brief (`ChaosScenario.a_index`). While A waits
+for the owner's answers, the operator deploys a protocol release
+(`backend/tests/protocol_releases.py`): a new version, made current, whose
+experiment-only bounded_debate profile needs three proposals and whose opening rules
+open one more obligation for every contribution and make adviser dissent material.
+Every released version stays as it was, so A, answered afterwards, must finish
+under the version it pinned, exactly as it ends alone and with the same obligations
+in its report, which must read back; B, queued or running at the release, runs under
+its own pinned version and must end as it ends alone, where the release is
+installed from the start. Before the fix the same release could only edit the
+single `POLICY` dict and opening rules in place: A ended `failed` with
+`discussion_integrity_failed` after only its intake, and B could not complete even
+alone (`discussion_policy_incompatible`). This covers the in-flight half of risk 9
+(docs/adr/0013).
 
 ## Running it
 

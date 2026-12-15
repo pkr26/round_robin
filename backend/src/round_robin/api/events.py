@@ -314,6 +314,13 @@ def clarify(run_id: str, body: Clarification, request: Request, owner=Depends(re
             fail("clarification_stale", "This input request is no longer current")
         if run.input_expires_at and aware(run.input_expires_at) <= utcnow():
             fail("input_expired", "The input wait expired; create a linked follow-up")
+        from round_robin.orchestration.protocol import verify_policy
+        if not verify_policy(run.configuration):
+            # The running release lacks the protocol version this meeting pinned (after a rollback) or its descriptor was
+            # altered: the answer could not be honoured, so it is refused and the meeting keeps waiting. The same answer is
+            # accepted once a release that holds the version runs again (orchestration-control-8; docs/adr/0013).
+            fail("discussion_policy_incompatible", "This meeting's protocol version is not in the running release. Answer again "
+                 "after the upgrade, or cancel the meeting.", 409, "original_command")
         if not 2 <= sum(option.role == "candidate" for option in body.brief.options) <= 4 or body.brief.horizon_months is None:
             fail("brief_incomplete", "Confirm two to four candidates and a common horizon before proposals")
         if body.brief.selected_attachment_ids != run.input_snapshot.get("selected_attachment_ids", []) or [item.model_dump() for item in body.brief.public_research_terms] != run.input_snapshot.get("public_research_terms", []):

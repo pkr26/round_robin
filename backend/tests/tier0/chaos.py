@@ -8,7 +8,9 @@ authorization, and chaos 9, a pause that lands mid-call), fix #5
 (x-budget-admission-2, chaos 2, a purge tombstone), fix #6
 (x-docs-eng-failure-ops-2, chaos 3, ENOSPC and EMFILE), fix #17
 (x-exports-read-adapters-3, chaos 10, a rule change while saved reports and a queued
-meeting exist) and fix #19 (an oversized backup). A scenario injects its fault
+meeting exist), fix #18 (x-orchestration-control-8, chaos 10b, a protocol release
+while a meeting waits for its owner's answers) and fix #19 (an oversized backup).
+A scenario may choose meeting A's brief (``ChaosScenario.a_index``). A scenario injects its fault
 into meeting A only (``ChaosContext.patch`` replaces a product function for the
 run and checks ``ChaosContext.a`` itself) and may state what A must show. An
 operator's recovery runs before a dispatcher tick (``ChaosContext.operator``),
@@ -110,6 +112,9 @@ class ChaosScenario:
     #: A new release of the product that the scenario rolls out after meeting A's report is saved, installed with
     #: ``release(patch)``. Meeting B, still queued then, runs entirely under it, so B's solo run does too (chaos 10).
     release: Callable[[Callable], None] | None = None
+    #: The brief index of meeting A, when the scenario needs a particular meeting (chaos 10b: one whose intake asks the
+    #: owner); A_INDEX otherwise. Meeting B is never the same brief.
+    a_index: int | None = None
 
 
 def same_as_alone(outcome: dict, alone: dict) -> str | None:
@@ -482,6 +487,74 @@ def rule_change_while_reports_are_saved(context: ChaosContext) -> None:
     context.after.append(after)
 
 
+#: Chaos 10b's meeting A: the first brief of MEETING_SCENARIO whose intake asks the owner to confirm the brief, so the
+#: meeting waits for the owner's answers (awaiting_input) before its proposals.
+AWAITING_A_INDEX = 3
+#: The protocol version chaos 10b releases.
+RELEASED_PROTOCOL = "tier0-release-n-plus-1"
+
+
+def release_protocol_n_plus_1(patch) -> None:
+    """Chaos 10b's release (fix #18, x-orchestration-control-8): a new protocol version, made current, whose
+    experiment-only bounded_debate profile needs three proposals and whose opening rules open one more obligation for
+    every contribution and make adviser dissent material (backend/tests/protocol_releases.py). Every released version
+    stays as it was."""
+    from backend.tests.protocol_releases import deploy_protocol_release
+    deploy_protocol_release(patch, version=RELEASED_PROTOCOL, openings=True)
+
+
+def protocol_release_while_a_awaits_input(context: ChaosContext) -> None:
+    """Chaos 10b (fix #18, x-orchestration-control-8): while meeting A waits for its owner's answers, the operator deploys
+    a protocol release that changes the opening rules. A, answered afterwards, must finish under the version it pinned,
+    exactly as it ends alone, with every obligation it opened under its own rules and a report that reads back; B,
+    queued or running then, must end as alone. Before the fix A failed with discussion_policy_incompatible (any edit of
+    the single POLICY dict) or, once its rules changed, discussion_integrity_failed."""
+    from round_robin.database.models import ReportVersion, Run
+    from round_robin.orchestration import protocol
+    from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report
+    state = {"released": False}
+
+    def operator():
+        if state["released"]:
+            return
+        with context.factory() as session:
+            run = session.get(Run, context.a.run)
+            if run.status != "awaiting_input":
+                return
+            state["pinned"] = (run.configuration.get("discussion_policy") or {}).get("version")
+        context.release(context.patch)
+        state["released"] = True
+
+    def after():
+        if not state["released"]:
+            context.problems.append("the release was never deployed: meeting A never waited for its owner's answers")
+            return
+        # Before the registry the release edits the single POLICY in place, so there is no current version to compare.
+        current = getattr(protocol, "CURRENT_POLICY_VERSION", RELEASED_PROTOCOL)
+        if current != RELEASED_PROTOCOL or state["pinned"] == RELEASED_PROTOCOL:
+            context.problems.append(f"the release did not leave meeting A on another version than the current one ({state['pinned']})")
+        with context.factory() as session:
+            row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == context.a.run).order_by(ReportVersion.version.desc()).limit(1))
+            if row is None:
+                context.problems.append("meeting A saved no report after the release")
+                return
+            try:
+                read_runtime_report(session, row)
+            except UnreadableReport as error:
+                context.problems.append(f"meeting A's report, published after the release, cannot be read ({error})")
+
+    context.operator.append(operator)
+    context.after.append(after)
+
+
+def finished_under_its_pinned_version(outcome: dict, alone: dict) -> str | None:
+    """A ends exactly as it ends alone, and opened exactly the obligations it opens alone."""
+    problems = [same_as_alone(outcome, alone)]
+    if outcome["obligations"] != alone["obligations"]:
+        problems.append(f"meeting A's report holds {outcome['obligations']} obligations, not its solo run's {alone['obligations']}")
+    return "; ".join(problem for problem in problems if problem) or None
+
+
 CHAOS = {scenario.name: scenario for scenario in (
     ChaosScenario("chaos_0_no_fault", "No fault: the control that proves the runner. Both meetings share one database, the dispatcher and the "
                   "worker, and each must end exactly as it ends alone.", "x-tooling-ci-contracts-1", inject=None, expect_a=same_as_alone),
@@ -516,6 +589,12 @@ CHAOS = {scenario.name: scenario for scenario in (
                   "status quo as a baseline). A's saved report reads and exports exactly as before on every later tick, and B runs "
                   "entirely under the release, exactly as it runs alone under it, and its report reads back.",
                   "x-exports-read-adapters-3", inject=rule_change_while_reports_are_saved, expect_a=same_as_alone, release=release_n_plus_1),
+    ChaosScenario("chaos_10b_protocol_release_while_a_meeting_awaits_input", "While meeting A waits for its owner's answers, a "
+                  "protocol release makes a new version current: an edited experiment-only profile and opening rules that open one "
+                  "more obligation for every contribution. A, answered afterwards, finishes under the version it pinned, exactly as "
+                  "it ends alone, with its own obligations and a readable report; B, queued or running then, ends as alone.",
+                  "x-orchestration-control-8", inject=protocol_release_while_a_awaits_input, expect_a=finished_under_its_pinned_version,
+                  release=release_protocol_n_plus_1, a_index=AWAITING_A_INDEX),
 )}
 
 
@@ -556,7 +635,7 @@ def outcome(factory, ids: MeetingIds, model, errors) -> dict:
     keys = [(record["provider"], record["stage"], record["role"], record["iteration"]) for record in model.log]
     return {"status": run.status, "stop_reason": run.stop_reason, "recommendation": (content.get("recommendation") or {}).get("option_id"),
             "readiness": content.get("readiness"), "report_versions": int(versions or 0), "steps": [list(step) for step in steps],
-            "provider_calls": len(model.log), "worker_errors": list(errors),
+            "obligations": len(content.get("issues", [])), "provider_calls": len(model.log), "worker_errors": list(errors),
             "open_attempts": int(open_attempts or 0), "unknown_attempts": int(unknown_attempts or 0),
             "repeated_calls": len(keys) - len(set(keys)), "publication_blocked_events": int(blocked or 0)}
 
@@ -749,9 +828,12 @@ def run_scenario(name: str, *, workdir: Path | None = None, sabotage: str | None
             ran = run_meetings({label: index}, directory=directories[-1], release=scenario.release if label == "b" else None)
             return ran["outcomes"][label], ran["dispatcher"]
 
-        a_alone, _ = alone("a", A_INDEX)
+        a_index = A_INDEX if scenario.a_index is None else scenario.a_index
+        a_alone, _ = alone("a", a_index)
         b_index, b_alone = None, None
         for index in B_CANDIDATES:
+            if index == a_index:
+                continue
             candidate, _ = alone("b", index)
             if candidate["status"] == "completed" and candidate["recommendation"] is not None:
                 b_index, b_alone = index, candidate
@@ -761,9 +843,9 @@ def run_scenario(name: str, *, workdir: Path | None = None, sabotage: str | None
             b_index = B_CANDIDATES.start
             b_alone, _ = alone("b", b_index)
         directories.append(_scratch(workdir, "pair"))
-        shared = run_meetings({"a": A_INDEX, "b": b_index}, directory=directories[-1], inject=scenario.inject, broken=broken, release=scenario.release)
+        shared = run_meetings({"a": a_index, "b": b_index}, directory=directories[-1], inject=scenario.inject, broken=broken, release=scenario.release)
         a_shared, b_shared, stats = shared["outcomes"]["a"], shared["outcomes"]["b"], shared["dispatcher"]
-        result.update(meetings={"a": {"brief_index": A_INDEX, "shared": a_shared, "alone": a_alone}, "b": {"brief_index": b_index, "shared": b_shared, "alone": b_alone}},
+        result.update(meetings={"a": {"brief_index": a_index, "shared": a_shared, "alone": a_alone}, "b": {"brief_index": b_index, "shared": b_shared, "alone": b_alone}},
                       dispatcher=stats)
         result["problems"].extend(shared["observed"])
         if stats["database"]["runs"] != 2 or stats["database"]["meetings"] != 2:

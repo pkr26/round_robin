@@ -46,6 +46,8 @@ def run_configuration(settings, mode: str) -> dict:
     configuration["stage_requests"] = stage_requests(configuration.get("stage_efforts"))
     from round_robin.providers.http import request_contract_hash
     configuration["request_contract_hash"] = request_contract_hash(real_model_v0)
+    # Pin the current protocol version: its name, profile and digest. The run executes that version to its end, whatever
+    # version is current later (orchestration/protocol.py; orchestration-control-8, docs/adr/0013).
     from round_robin.orchestration.protocol import policy_descriptor
     configuration["discussion_policy"] = policy_descriptor()
     return configuration

@@ -41,7 +41,7 @@ from round_robin.dispatcher.service import reconcile_once
 from round_robin.orchestration import admission, controller
 from round_robin.orchestration.admission import TERMINAL, capacity_delay_seconds, lock_work_run
 from round_robin.orchestration.controller import advance_run
-from round_robin.orchestration.protocol import POLICY, UNSENT_STATUSES, mandatory_tail_seconds, minimum_active_seconds, unsent_proposals_cut
+from round_robin.orchestration.protocol import UNSENT_STATUSES, current_policy, mandatory_tail_seconds, minimum_active_seconds, unsent_proposals_cut
 from round_robin.providers.base import STAGE_REQUESTS, ProviderFailure
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.schemas.preflight import FinishPolicy, Limits
@@ -50,8 +50,11 @@ from round_robin.worker import tasks
 from round_robin.worker.tasks import execute_step
 
 LIMIT, TAIL = 600, 190
+#: The persistence margin and the proposal quorum of the protocol version a new run pins.
+MARGIN = current_policy().persistence_margin_seconds
+QUORUM = current_policy().profiles["independent_review"].minimum_proposals
 #: The cutoff with no capacity delay: the mandatory tail and the persistence margin.
-UNDELAYED = TAIL + POLICY["persistence_margin_seconds"]
+UNDELAYED = TAIL + MARGIN
 #: The lease the worker sets at authorization and the heartbeat renews (worker/tasks.py LEASE_SECONDS).
 LEASE = tasks.LEASE_SECONDS
 #: Seconds of wall time a check may take between setting a lease and reading the estimate, on a loaded machine.
@@ -382,10 +385,10 @@ def test_the_cutoff_decision_never_cuts_below_quorum_before_the_tail_needs_it(re
     proposals are cut whatever was sent; before that, only a real capacity delay cuts them, and never below the quorum of
     two sent proposals. More time never cuts what less time would keep."""
     cut = unsent_proposals_cut(remaining_seconds=remaining, reserved_finish_seconds=reserved, capacity_delay_seconds=delay, sent_providers=sent)
-    tail = mandatory_tail_seconds("proposal", reserved) + POLICY["persistence_margin_seconds"]
+    tail = mandatory_tail_seconds("proposal", reserved) + MARGIN
     if remaining <= tail:
         assert cut
-    elif len(sent) < POLICY["profiles"]["independent_review"]["minimum_proposals"]:
+    elif len(sent) < QUORUM:
         assert not cut
     else:
         real = delay if delay == delay and 0 < delay < float("inf") else 0.0
@@ -458,7 +461,7 @@ def test_no_state_of_a_proposal_stage_lets_the_cutoff_skip_a_sent_proposal(statu
                 assert after[provider] == ("skipped", "mandatory_finish_cutoff", None, None)
             else:
                 assert after[provider] == state
-        if cut and remaining > mandatory_tail_seconds("proposal", tail) + POLICY["persistence_margin_seconds"]:
+        if cut and remaining > mandatory_tail_seconds("proposal", tail) + MARGIN:
             assert len(sent) >= 2
     finally:
         factory.kw["bind"].dispose()
@@ -656,7 +659,7 @@ def test_the_least_active_time_holds_intake_and_proposals_at_their_timeouts_then
     timeout, and their deadline still ends before the mandatory tail and its margin; one second less, and it cannot."""
     for tail in (1, TAIL, 215, 250, 400):
         least = minimum_active_seconds(tail)
-        finish = mandatory_tail_seconds("proposal", tail) + POLICY["persistence_margin_seconds"]
+        finish = mandatory_tail_seconds("proposal", tail) + MARGIN
         intake, proposal = STAGE_REQUESTS["intake"].timeout_seconds, STAGE_REQUESTS["proposal"].timeout_seconds
         # worker/tasks.py build_request: the deadline is the stage timeout, clipped by the remaining time less the finish.
         assert min(intake, least - finish) == intake

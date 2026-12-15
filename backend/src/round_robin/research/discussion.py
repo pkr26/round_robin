@@ -3,11 +3,13 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
+from types import MappingProxyType
 
 from sqlalchemy import select
 
 from round_robin.database.models import Attempt, Event, EvidenceRecord, Step, utcnow
 from round_robin.database.services import append_event, canonical_hash
+from round_robin.orchestration.protocol import pinned_policy
 from round_robin.reports.read_adapters import read_stored_evidence
 from round_robin.schemas.discussion import DiscussionIssue, ScopedAssessment
 from .claims import ClaimRejected
@@ -23,12 +25,27 @@ def _issue_id(run_id, step_id, origin, alias):
     return "objection_" + hashlib.sha256(f"{run_id}:{step_id}:{origin}:{alias}".encode()).hexdigest()[:48]
 
 
-def _openings(run, step, output):
+def _objections_v1(run, step, output):
+    """Opening rules objections-v1: every structured objection opens an obligation of its own severity, every critical
+    defect a critical one and every distinct dissent a minor one."""
     for value in output.get("objections", []):
         yield {**value, "id": value.get("id") or _issue_id(run.id, step.id, "structured", value["alias"]), "origin": "structured"}
     for origin, severity, values in (("critical_defect", "critical", output.get("critical_defects", [])), ("dissent", "minor", output.get("dissent", []))):
         for index, concern in enumerate(dict.fromkeys(values)):
             yield {"id": _issue_id(run.id, step.id, origin, str(index)), "concern": concern, "severity": severity, "origin": origin}
+
+
+#: The rules that open discussion obligations, by the name a protocol version pins (orchestration/protocol.py
+#: PolicyVersion.opening_rules). A released rule set never changes: a change is a new rule set that a new protocol
+#: version names. A meeting therefore opens its obligations, and re-derives them at every eligibility check and at its
+#: finalization (verify_discussion_provenance), with the rules it was admitted under, so a release that changes the rules
+#: never fails a meeting in flight with discussion_integrity_failed (orchestration-control-8; docs/adr/0013).
+OPENING_RULES = MappingProxyType({"objections-v1": _objections_v1})
+
+
+def _openings(run, step, output):
+    """The obligations ``output`` opens under the opening rules of the protocol version ``run`` pinned."""
+    return OPENING_RULES[pinned_policy(getattr(run, "configuration", None)).opening_rules](run, step, output)
 
 
 def saved_discussion_issues(run):

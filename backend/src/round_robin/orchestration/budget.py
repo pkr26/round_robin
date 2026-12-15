@@ -346,12 +346,15 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
         protected = len(roles) - int(transfer)
         if model_calls + 1 + protected > min(24, int(limits.get("max_requests", 24))):
             raise BudgetDenied("finish_call_reserve")
-    from .protocol import POLICY, mandatory_tail_seconds, minimum_viable_seconds
+    from .protocol import mandatory_tail_seconds, minimum_viable_seconds, pinned_policy
+    # The tail and margin of the protocol version the run pinned (orchestration-control-8; docs/adr/0013). An unknown or
+    # tampered descriptor is refused by _policy_checks below, before anything is authorized.
+    policy = pinned_policy(current.configuration)
     configured_seconds = current.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
-    finish_seconds = (mandatory_tail_seconds("proposal", configured_seconds)
+    finish_seconds = (mandatory_tail_seconds("proposal", configured_seconds, policy=policy)
                       if current.configuration.get("discussion_policy") else float(configured_seconds))
     protected_seconds = finish_seconds * (len(roles) - int(transfer)) / 2
-    available = remaining_active(current) - protected_seconds - POLICY["persistence_margin_seconds"]
+    available = remaining_active(current) - protected_seconds - policy.persistence_margin_seconds
     if available <= 0:
         raise BudgetDenied("finish_time_reserve")
     if model_call and available < minimum_viable_seconds(step.stage):

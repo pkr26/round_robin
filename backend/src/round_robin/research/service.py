@@ -19,7 +19,7 @@ from round_robin.database.services import append_event, enqueue
 from round_robin.database.session import SessionLocal
 from round_robin.orchestration.admission import TERMINAL, lock_work_run
 from round_robin.orchestration.budget import BudgetDenied, amount, aware, authorize_operation, reconcile_operation, remaining_active
-from round_robin.orchestration.protocol import minimum_viable_seconds
+from round_robin.orchestration.protocol import mandatory_tail_seconds, minimum_viable_seconds, pinned_policy
 from round_robin.schemas.views import StoredEvidence
 from .fetcher import FetchAllowance, FetchRejected, FetchUnavailable, collect_source, exact_passages, public_addresses, validate_target
 from .queries import PublicScope, QueryRejected, render_query
@@ -130,11 +130,13 @@ def reconcile_public_research(session, run) -> bool:
 
 
 def research_seconds_available(run) -> float:
+    # The tail and margin of the protocol version the run pinned (orchestration-control-8; docs/adr/0013).
+    policy = pinned_policy(run.configuration)
     reserve = run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
     if run.configuration.get("discussion_policy"):
-        reserve = max(190, reserve)
+        reserve = mandatory_tail_seconds("proposal", reserve, policy=policy)
     # Research ends while the proposals can still be sent with their minimum viable deadline (worker-dispatch-5).
-    return max(0, min(70, remaining_active(run) - reserve - 25 - minimum_viable_seconds("proposal")))
+    return max(0, min(70, remaining_active(run) - reserve - policy.persistence_margin_seconds - minimum_viable_seconds("proposal")))
 
 
 def finish_unstarted_research(session, run):

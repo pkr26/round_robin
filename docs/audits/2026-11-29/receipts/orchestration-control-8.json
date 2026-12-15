@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "entry": "orchestration-control-8",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_deploy_compatibility_every_meeting_finishes_the_protocol_version_it_pinned",
+  "legacy_check": null,
+  "closed_by": "x-orchestration-control-8",
+  "inputs": {
+    "sha256": "bfa4b4ed80504cd75497efbeebe3c50009c2f3aa90d6617dfdf8bcae1fa4cc9c",
+    "files": 1266
+  },
+  "recorded_at": "2026-12-15T17:50:09+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_deploy_compatibility_every_meeting_finishes_the_protocol_version_it_pinned"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T17:49:39+00:00",
+      "seconds": 5.924,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_deploy_compatibility_every_meeting_finishes_the_protocol_version_it_pinned[profile]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_deploy_compatibility_every_meeting_finishes_the_protocol_version_it_pinned[profile_and_openings]": "passed"
+      },
+      "files": {},
+      "output_sha256": "f91771d42b8496bd74cbc5b4b61f3008256aabbce4b2227f3eec5e31797d85b6",
+      "output_tail": "..                                                                       [100%]\n=============================== warnings summary ===============================\nbackend/tests/register/test_register_runtime.py::test_deploy_compatibility_every_meeting_finishes_the_protocol_version_it_pinned[profile]\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/register/test_register_runtime.py::test_deploy_compatibility_every_meeting_finishes_the_protocol_version_it_pinned[profile]\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (48 expected-failure, 1 requires-live-conformance, 244 needs-port, 55 needs-reproduction, 21 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n2 passed, 2 warnings in 5.62s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "before deploy: run A status=awaiting_input",
+        "--require",
+        "before deploy: run B status=running stage=proposals pending=3",
+        "--require",
+        "frozen policy sha256 : e9b3252887ee6d3a",
+        "--require",
+        "after deploy: run A status=queued stop_reason=None",
+        "--require",
+        "after deploy: run B status=completed stop_reason=protocol_complete",
+        "--forbid",
+        "discussion_policy_incompatible",
+        "--forbid",
+        "discussion_integrity_failed",
+        "--forbid",
+        "status=failed",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_policy_hash_deploy.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T17:49:45+00:00",
+      "seconds": 1.027,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "6b41a537139d22dc0557b52033a8dad1739cd1fa0bdff707dabb6b356db06dde",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_policy_hash_deploy.py": "b6428649622ceb65f8f9391886ec2da5aa3cfeb66c267b05b5c5819b5d0c29e6"
+      },
+      "output_sha256": "ede9086a5c025923359188e01e0f6b52134e55029c86ef0c9ea30d567a99de85",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nbefore deploy: run A status=awaiting_input questions=['Confirm a common comparison horizon from 1 to 120 months.']\nbefore deploy: run B status=running stage=proposals pending=3\nfrozen policy sha256 : e9b3252887ee6d3a\n[run_kit_probe] released kit-probe-release-1 (current); registered: bounded-independent-review-v2, kit-probe-release-1\ndeployed policy sha256: 83d67619e5d57951 (only bounded_debate.minimum_proposals changed)\nafter deploy: run A status=queued stop_reason=None\nafter deploy: run B status=completed stop_reason=protocol_complete"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "A before deploy: status=awaiting_input frozen descriptor=bounded-independent-review-v2/independent_review/e9b3252887ee",
+        "--require",
+        "owner answers via POST /clarifications -> HTTP 200 status=queued stage=proposals",
+        "--require",
+        "after dispatcher: status=completed stop_reason=protocol_complete new_provider_calls=5 report_version=1 report_status=completed",
+        "--require",
+        "B mid-proposals deploy: status=completed stop_reason=protocol_complete report_status=completed",
+        "--require",
+        "step ('proposal', 'google', 'succeeded', None)",
+        "--require",
+        "google attempt: status=succeeded response_json={'output':",
+        "--require",
+        "C descriptors before={'bounded_debate': '9db36c6e59d5', 'independent_review': 'e9b3252887ee', 'single_provider': 'd331b025b71a'}",
+        "--forbid",
+        "discussion_policy_incompatible",
+        "--forbid",
+        "discussion_integrity_failed",
+        "--forbid",
+        "content_discarded",
+        "--forbid",
+        "Traceback",
+        "<kit>/probes/audit/verify/batch-orchestration-control-11/probe_f8_policy_deploy_api.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T17:49:46+00:00",
+      "seconds": 1.458,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "6b41a537139d22dc0557b52033a8dad1739cd1fa0bdff707dabb6b356db06dde",
+        "<kit>/probes/audit/verify/batch-orchestration-control-11/probe_f8_policy_deploy_api.py": "2e59ea7eed3c3ecf27864007836efc96e0690d20f3c19d1efd4e3ed3457bc046"
+      },
+      "output_sha256": "34c7479ca4a8f92e065c0c2685fce24d22f7821f2d9e1b13f3e71b45008eee6f",
+      "output_tail": "ease-1, kit-probe-release-2\nB mid-proposals deploy: status=completed stop_reason=protocol_complete report_status=completed\n    step ('intake', 'openai', 'succeeded', None)\n    step ('proposal', 'openai', 'succeeded', None)\n    step ('proposal', 'anthropic', 'succeeded', None)\n    step ('proposal', 'google', 'succeeded', None)\n    step ('synthesis', 'openai', 'succeeded', None)\n    step ('audit', 'anthropic', 'succeeded', None)\n    google attempt: status=succeeded response_json={'output': {'summary': 'Simulated proposal for ‘Choose a workshop label system’. The supplied costs and hard-requirement results do not establish a preferred option.', 'recommendation_option_id': None, 'reference_ids': ['calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4', 'calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c', 'calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91', 'evidence_2c920e550844947d825f53e3250399001ed8009b', 'evidence_673cdc726484350f0900d78c9e5f81c00f55e73f', 'evidence_efbe684afb0d2573d67d6812396fbafa316cc874'], 'questions': [], 'assumptions': ['Deterministic simulation; no provider independently reviewed the facts or recommendation.'], 'constraints': [], 'audit_passed': None, 'critical_defects': [], 'dissent': [], 'claims': [], 'proposed_changes': [], 'objections': [], 'objection_responses': []}, 'usage': {'input_tokens': 0, 'output_tokens': 0}, 'simulated': True, 'actual_provider': 'google', 'actual_model': 'simulated-google-v1', 'attempt_id': 'attempt_5e2cc8784cd04de68f3bb20ae714ef9a'}\n[run_kit_probe] released kit-probe-release-3 (current); registered: bounded-independent-review-v2, kit-probe-release-1, kit-probe-release-2, kit-probe-release-3\nC descriptors before={'bounded_debate': '9db36c6e59d5', 'independent_review': 'e9b3252887ee', 'single_provider': 'd331b025b71a'}\n  after edit of bounded_debate only={'bounded_debate': '235d24c8eb05', 'independent_review': 'ea4d8ffd08eb', 'single_provider': 'a8239c353921'}"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_protocol_registry.py",
+        "backend/tests/test_protocol_pinned_limits.py",
+        "backend/tests/test_frozen_discussion_policy_regressions.py",
+        "backend/tests/test_frozen_configuration_gate_regressions.py",
+        "backend/tests/test_provider_configuration.py",
+        "backend/tests/test_runtime_algorithm_fixes.py",
+        "backend/tests/test_discussion_openings_regressions.py",
+        "backend/tests/test_proposal_cutoff.py",
+        "backend/tests/test_minimum_viable_deadline.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T17:49:47+00:00",
+      "seconds": 17.92,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "cf4274068b11117c91476fc7518f59cf2f128526cd56cf51fbba5bf20c5ce318",
+      "output_tail": "........................................................................ [ 45%]\n........................................................................ [ 90%]\n...............                                                          [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (48 expected-failure, 1 requires-live-conformance, 244 needs-port, 55 needs-reproduction, 21 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n159 passed, 2 warnings in 17.34s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--scenarios",
+        "chaos_10b_protocol_release_while_a_meeting_awaits_input,chaos_10_rule_change_with_saved_reports,chaos_0_no_fault"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T17:50:05+00:00",
+      "seconds": 4.058,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "4903ed02e24ce406573f89c860401dff8e1f72c9bb902200c06cfdb88a2ee4bd",
+      "output_tail": "== chaos_10b_protocol_release_while_a_meeting_awaits_input: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 6, 'execute': 12}\n== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\nTIER 0 GATE PASSED: wire prompts 65ea172b023e unchanged, 3 chaos scenario(s) passed.\nTier 0: 0 scenarios x 100 meetings and 3 chaos scenario(s) in 3.8s on 3 worker processes."
+    }
+  ]
+}

@@ -53,6 +53,8 @@ def check_eligible(session, run, *, receipt=False):
     checked_finish_hold(session, run, lock=True)
     validate_run_ledger(list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id))), simulated=run.configuration.get("mode", "simulated") == "simulated")
     from .protocol import verify_policy
+    # The run's pinned protocol version must be released and its descriptor exact; a newer version never refuses it
+    # (orchestration-control-8; docs/adr/0013).
     if not verify_policy(run.configuration):
         raise BudgetDenied("discussion_policy_incompatible")
     from round_robin.operations.durability import gate_spending_pause, marker_pending
