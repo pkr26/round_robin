@@ -19,6 +19,7 @@ from round_robin.database.services import append_event, enqueue
 from round_robin.database.session import SessionLocal
 from round_robin.orchestration.admission import TERMINAL, lock_work_run
 from round_robin.orchestration.budget import BudgetDenied, amount, aware, authorize_operation, reconcile_operation, remaining_active
+from round_robin.orchestration.protocol import minimum_viable_seconds
 from round_robin.schemas.views import StoredEvidence
 from .fetcher import FetchAllowance, FetchRejected, FetchUnavailable, collect_source, exact_passages, public_addresses, validate_target
 from .queries import PublicScope, QueryRejected, render_query
@@ -132,7 +133,8 @@ def research_seconds_available(run) -> float:
     reserve = run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
     if run.configuration.get("discussion_policy"):
         reserve = max(190, reserve)
-    return max(0, min(70, remaining_active(run) - reserve - 25))
+    # Research ends while the proposals can still be sent with their minimum viable deadline (worker-dispatch-5).
+    return max(0, min(70, remaining_active(run) - reserve - 25 - minimum_viable_seconds("proposal")))
 
 
 def finish_unstarted_research(session, run):

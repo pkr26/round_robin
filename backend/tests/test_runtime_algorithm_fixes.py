@@ -167,7 +167,9 @@ def test_shared_policy_has_finite_targeted_correction_and_capacity_aware_envelop
     assert correction_required(audit_passed=True, open_objections=[{'severity': 'critical', 'status': 'open'}])
     assert not recovery_fits(stage='proposal', remaining_seconds=600, wait_seconds=500)
     assert recovery_fits(stage='proposal', remaining_seconds=600, wait_seconds=120)
-    assert not recovery_fits(stage='proposal', remaining_seconds=600, wait_seconds=120, capacity_delay_seconds=180)
+    # 600 - 120 - 205 leaves 275 s: the proposal's 60 s minimum viable deadline, its 190 s tail and the 25 s margin.
+    assert recovery_fits(stage='proposal', remaining_seconds=600, wait_seconds=120, capacity_delay_seconds=205)
+    assert not recovery_fits(stage='proposal', remaining_seconds=600, wait_seconds=120, capacity_delay_seconds=210)
     assert verify_policy({'discussion_policy': policy_descriptor()})
     assert verify_policy({})
     assert not verify_policy({'discussion_policy': {'version': 'unknown', 'sha256': '0'*64}})

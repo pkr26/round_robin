@@ -28,6 +28,7 @@ from round_robin.orchestration.budget import (
     reserve_finish,
 )
 from round_robin.orchestration.controller import advance_run
+from round_robin.orchestration.protocol import minimum_viable_seconds
 
 
 def test_invalid_money_has_stable_denial_reason():
@@ -542,11 +543,20 @@ def test_other_owner_spending_does_not_consume_the_owner_cap(factory, monkeypatc
         _policy_checks(session, session.get(Run, run_id), Decimal("0.1"))
 
 
+#: The minimum viable deadline above each finish boundary (worker-dispatch-5): an intake call needs 30 s and a synthesis 60 s.
+INTAKE_MINIMUM, SYNTHESIS_MINIMUM = minimum_viable_seconds("intake"), minimum_viable_seconds("synthesis")
+
+
 @pytest.mark.parametrize(
-    "finish_role,remaining,allowed",
-    [(None, 226, False), (None, 226.1, True), ("synthesis", 125.5, False), ("synthesis", 125.6, True)],
+    "finish_role,remaining,denial",
+    [(None, 226, "finish_time_reserve"), (None, 226.1, "deadline_infeasible"), (None, 226 + INTAKE_MINIMUM - 0.1, "deadline_infeasible"),
+     (None, 226 + INTAKE_MINIMUM, None),
+     ("synthesis", 125.5, "finish_time_reserve"), ("synthesis", 125.6, "deadline_infeasible"),
+     ("synthesis", 125.5 + SYNTHESIS_MINIMUM - 0.1, "deadline_infeasible"), ("synthesis", 125.5 + SYNTHESIS_MINIMUM, None)],
 )
-def test_finish_time_reserve_is_protected_at_the_exact_boundary(factory, monkeypatch, finish_role, remaining, allowed):
+def test_finish_time_reserve_is_protected_at_the_exact_boundary(factory, monkeypatch, finish_role, remaining, denial):
+    # No time before the protected finish is finish_time_reserve; less than the call's minimum viable deadline is
+    # deadline_infeasible (worker-dispatch-5); a call is authorized from that minimum on.
     run_id = seed(factory)
     with factory.begin() as session:
         run = lock_work_run(session, run_id)
@@ -556,20 +566,23 @@ def test_finish_time_reserve_is_protected_at_the_exact_boundary(factory, monkeyp
             step.stage, step.role_slot_id = finish_role, finish_role
         monkeypatch.setattr("round_robin.orchestration.budget.remaining_active", lambda _: remaining)
         monkeypatch.setattr("round_robin.orchestration.protocol.mandatory_tail_seconds", lambda *_: 201)
-        if allowed:
+        if denial is None:
             authorize_operation(session, run, "timed_request", "model", "0", step=step, finish_role=finish_role)
             assert session.get(BudgetOperation, "timed_request") is not None
         else:
-            with pytest.raises(BudgetDenied, match="^finish_time_reserve$"):
+            with pytest.raises(BudgetDenied, match=f"^{denial}$"):
                 authorize_operation(session, run, "timed_request", "model", "0", step=step, finish_role=finish_role)
             assert session.get(BudgetOperation, "timed_request") is None
 
 
-@pytest.mark.parametrize("legacy,tail,remaining,allowed", [
-    (True, None, 215, False), (True, None, 215.1, True),
-    (False, 100, 150, False), (True, 100, 150, True),
+@pytest.mark.parametrize("legacy,tail,remaining,denial", [
+    (True, None, 215, "finish_time_reserve"), (True, None, 215.1, "deadline_infeasible"), (True, None, 215 + INTAKE_MINIMUM, None),
+    (False, 100, 125 + INTAKE_MINIMUM, "finish_time_reserve"), (True, 100, 125 + INTAKE_MINIMUM, None),
+    (True, 100, 125 + INTAKE_MINIMUM - 0.1, "deadline_infeasible"),
 ])
-def test_finish_time_supports_legacy_and_current_policy_defaults(factory, monkeypatch, legacy, tail, remaining, allowed):
+def test_finish_time_supports_legacy_and_current_policy_defaults(factory, monkeypatch, legacy, tail, remaining, denial):
+    # A run frozen before the discussion policy keeps its configured tail (100 s here); a current run's tail is at least
+    # 190 s. Either way the call also needs its minimum viable deadline before that tail (worker-dispatch-5).
     monkeypatch.setattr("round_robin.orchestration.configuration.verify_frozen_configuration", lambda _: None)
     run_id = seed(factory)
     with factory.begin() as session:
@@ -587,11 +600,11 @@ def test_finish_time_supports_legacy_and_current_policy_defaults(factory, monkey
         run.configuration = config
         step = session.scalar(select(Step).where(Step.run_id == run_id))
         monkeypatch.setattr("round_robin.orchestration.budget.remaining_active", lambda _: remaining)
-        if allowed:
+        if denial is None:
             authorize_operation(session, run, "legacy_timed_request", "model", "0", step=step)
             assert session.get(BudgetOperation, "legacy_timed_request") is not None
         else:
-            with pytest.raises(BudgetDenied, match="^finish_time_reserve$"):
+            with pytest.raises(BudgetDenied, match=f"^{denial}$"):
                 authorize_operation(session, run, "legacy_timed_request", "model", "0", step=step)
             assert session.get(BudgetOperation, "legacy_timed_request") is None
 

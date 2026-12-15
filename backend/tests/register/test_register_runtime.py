@@ -21,10 +21,10 @@ import pytest
 from sqlalchemy import func, select, text, update
 
 from audit_register import assert_corrected, finding
-from register_support import (OWNER, PROVIDERS, InlineWorker, ScriptedAdviser, allow_live_configuration, api_client,  # noqa: F401
-                              bind_dispatcher_main, dispatcher_pass, drain, drive_until, elapse_retry_wait, factory, fund,
-                              lapse, live_configuration, make_factory, meeting_brief, ref_for, run_live, run_simulated,
-                              seed, verdict)
+from register_support import (OWNER, PROVIDERS, DeadlineAdviser, InlineWorker, ScriptedAdviser, allow_live_configuration,  # noqa: F401
+                              api_client, bind_dispatcher_main, dispatcher_pass, drain, drive_until, elapse_retry_wait, factory,
+                              freeze_active_time, fund, lapse, live_configuration, make_factory, meeting_brief, ref_for, run_live,
+                              run_simulated, seed, verdict)
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
 from round_robin.database.models import Attempt, BudgetOperation, Command, Event, Outbox, ReportVersion, Run, Step, utcnow
@@ -637,6 +637,98 @@ def test_the_cutoff_never_skips_a_runs_own_sent_proposals(factory, path, elapsed
     assert_corrected(run.status == "completed", f"The meeting failed ({run.stop_reason}) after its paid proposals were discarded")
     assert_corrected(outcomes == [(provider, "succeeded") for provider in sorted(gates)] and not discarded,
                      f"Paid proposals were thrown away: proposals {outcomes}, content discarded for {discarded}")
+
+
+@finding("worker-dispatch-5")
+def test_no_paid_call_is_sent_with_a_deadline_it_cannot_meet(monkeypatch, tmp_path):
+    """The finding's three parts (IMPROVEMENT_PLAN 7.4 fix #14): (a) proposals claimed with 216 to 230 s of the default
+    600 s left, which the worker sent with deadlines of 1 to 15 s (the audit's probe p06); (b) a manual Retry offered when
+    the retried call could only get seconds (probe_retry_offer and probe_c); (c) an operator file with 250 s of active
+    time (probe_a)."""
+    from dataclasses import replace
+
+    from fastapi.testclient import TestClient
+    from pydantic import ValidationError
+    from round_robin.app import create_app
+    from round_robin.orchestration.budget import remaining_active
+    from round_robin.orchestration.policies import retryable_steps
+    from round_robin.schemas.provider_configuration import ProviderConfiguration
+    from test_provider_configuration import synthetic_configuration
+
+    # (a) A live meeting whose earlier stages ran long reaches its proposals with 216 to 230 s left: the mandatory tail
+    # (190 s) and the persistence margin (25 s) leave each proposal 1 to 15 s, which no proposal can meet.
+    allow_live_configuration(monkeypatch)
+    unmet = []
+    for remaining in (216.0, 223.0, 230.0):
+        db = make_factory(tmp_path / f"proposals_{remaining:g}")
+        run_id = seed(db, suffix="short", config=live_configuration())
+        fund(db)
+        advisers = {provider: DeadlineAdviser(provider, bound="0.30") for provider in PROVIDERS}
+        drive_until(db, advisers, run_id, "proposal")
+        with db() as session:
+            proposals = list(session.scalars(select(Step.id).where(Step.run_id == run_id, Step.stage == "proposal")))
+        assert len(proposals) == 3
+        for step_id in proposals:
+            freeze_active_time(db, run_id, remaining)
+            execute_step(step_id, session_factory=db, adapter_registry=advisers)
+        with db() as session:
+            steps = [(step.provider, step.status, step.error_code, step.calls)
+                     for step in session.scalars(select(Step).where(Step.id.in_(proposals)).order_by(Step.provider))]
+            reserved = [operation.reserved_usd for operation in session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run_id))
+                        if isinstance(operation.metadata_json, dict) and operation.metadata_json.get("step_id") in proposals]
+        db.kw["bind"].dispose()
+        sent = sorted(round(seconds, 2) for adviser in advisers.values() for stage, seconds in adviser.deadlines if stage == "proposal")
+        if sent or reserved or any(step[1:] != ("skipped", "deadline_infeasible", 0) for step in steps):
+            unmet.append(f"{remaining:g} s left: deadlines {sent} s, reservations {reserved} USD, steps {steps}")
+    assert_corrected(not unmet, "Proposals were authorized and sent with deadlines no proposal can meet, each booked as unknown at its "
+                                f"full bound: {'; '.join(unmet)}")
+
+    # (b) A synthesis, then an audit, runs out its whole 240 s stage timeout and leaves 150 s and 60 s. No automatic retry
+    # fits and the meeting ends with limitations. A manual Retry would send the retried call with what is left less the
+    # stage's tail and margin, 30 s and 35 s, under the 60 s that a synthesis or an audit needs.
+    offered = []
+    for stage, claimed_with in (("synthesis", 390.0), ("audit", 300.0)):
+        db = make_factory(tmp_path / f"retry_{stage}")
+        run_id = seed(db, suffix=f"retry_{stage}")
+        advisers = {provider: DeadlineAdviser(provider, factory=db, run_id=run_id, runs_out=stage) for provider in PROVIDERS}
+        step_id = drive_until(db, advisers, run_id, stage)
+        freeze_active_time(db, run_id, claimed_with)
+        execute_step(step_id, session_factory=db, adapter_registry=advisers)
+        drain(db, advisers)
+        with db() as session:
+            run = session.get(Run, run_id)
+            step = session.get(Step, step_id)
+            left, eligible = remaining_active(run), [item.stage for item in retryable_steps(session, run)]
+        assert run.status == "completed_with_limitations" and (step.status, step.error_code) == ("failed", "timeout"), (run.status, step.status, step.error_code)
+        with api_client(db, tmp_path / f"api_{stage}") as client:
+            snapshot = client.get(f"/api/runs/{run_id}/snapshot").json()
+            response = client.post(f"/api/runs/{run_id}/retries", json={"command_id": str(uuid4()), "expected_run_version": snapshot["run"]["version"], "stage": stage})
+        db.kw["bind"].dispose()
+        accepted = response.status_code == 200
+        if eligible or snapshot["retry_eligible"] or accepted:
+            offered.append(f"{stage} with {left:g} s left: Retry offered for {eligible or snapshot['retryable_stages']}, POST /retries {response.status_code}")
+    assert_corrected(not offered, f"A manual Retry was offered and accepted when the retried call could only get seconds: {'; '.join(offered)}")
+
+    # (c) An operator file with 250 s of active time and the default 190 s tail: refused at configuration, and so at
+    # preflight, with the active-time rule as its reason.
+    configuration = synthetic_configuration()
+    configuration["limits"]["active_seconds"] = 250
+    try:
+        ProviderConfiguration.model_validate(configuration)
+        reason = None
+    except ValidationError as error:
+        reason = str(error)
+    path = tmp_path / "providers-250.json"
+    path.write_text(json.dumps(configuration))
+    settings = replace(Settings(), provider_config_file=path, paid_access_enabled=True, artifact_directory=tmp_path / "artifacts-250")
+    application = create_app(f"sqlite:///{tmp_path / 'short-budget.db'}", settings=settings, initialize=True)
+    with TestClient(application) as client:
+        meeting = client.post("/api/meetings", json={"command_id": str(uuid4()), "brief": meeting_brief().model_dump(mode="json")}).json()
+        quote = client.post(f"/api/meetings/{meeting['id']}/preflight", json={"command_id": str(uuid4()), "expected_draft_revision": 1, "mode": "live"})
+    application.state.session_factory.kw["bind"].dispose()
+    code = quote.json().get("error", {}).get("code") if quote.status_code != 200 else None
+    assert_corrected(reason is not None and "Active time must hold" in reason and quote.status_code == 422 and code == "provider_configuration_invalid",
+                     f"An operator file with 250 s of active time is accepted (configuration error {reason!r}; preflight {quote.status_code} {code})")
 
 
 @finding("budget-admission-1")

@@ -35,7 +35,8 @@ def test_explicit_logical_counts_override_step_counts(monkeypatch, failure, call
 
 
 def test_omitted_capacity_delay_defaults_to_zero(monkeypatch, failure):
-    monkeypatch.setattr(policies, 'remaining_active', lambda run: 305.5)
+    # 275 s hold a proposal's 60 s minimum viable deadline, its 190 s tail and the 25 s margin (worker-dispatch-5).
+    monkeypatch.setattr(policies, 'remaining_active', lambda run: 275.5)
     run = SimpleNamespace(configuration={'limits': {'max_calls_per_step': 2}})
     step = SimpleNamespace(calls=0, infrastructure_claims=0, stage='proposal')
     assert policies.plan_recovery(run, step, failure).retry

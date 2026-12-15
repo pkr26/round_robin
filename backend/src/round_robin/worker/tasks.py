@@ -40,8 +40,6 @@ from .app import (CLEANUP_SECONDS, MINIMUM_CALL_SECONDS, MODEL_CALL_SOFT_TIME_LI
 WORKER_RETRIED = (SoftTimeLimitExceeded,)
 #: Rejected content whose retry is a repair that carries the rejection's diagnostics, never the same request again.
 REPAIR_CODES = frozenset({"schema_invalid", "malformed_response", "invalid_reference", "missing_audit_result"})
-#: Seconds the receipt and the run's persistence keep between a call's deadline and the run's own mandatory tail.
-ACTIVE_PERSISTENCE_MARGIN_SECONDS = 25
 #: Seconds an authorized step's lease runs from its authorization and from each heartbeat beat that renews it. A call may
 #: take longer (its stage timeout is up to 240 seconds), so the heartbeat renews the lease while the call is in flight;
 #: the lease is not stretched to cover the call, because the capacity estimate counts it (docs/adr/0007).
@@ -52,6 +50,13 @@ HEARTBEAT_SECONDS = 10
 
 class TaskTimeExhausted(Exception):
     """Too little of this task's own time is left for a call and its receipt: the step is yielded without sending."""
+
+
+def sending_floor(stage):
+    """The least of this task's own time a call of ``stage`` is sent with, at the claim and again just before sending:
+    the task's minimum call time, or the stage's minimum viable deadline when that is longer (worker-dispatch-5)."""
+    from round_robin.orchestration.protocol import minimum_viable_seconds
+    return max(MINIMUM_CALL_SECONDS, minimum_viable_seconds(stage))
 
 
 def _saved_packet_digest(value):
@@ -104,9 +109,11 @@ def build_request(session, run, step, *, task_deadline=None):
 
     Its deadline is the least of the stage's timeout, the run's remaining active time less its mandatory tail and
     persistence margin, and what is left of this task's own time (``task_deadline``, a monotonic time that already leaves
-    the receipt's persistence and cleanup; FAILURE_HANDLING.md "Ordinary model-call deadline"). No call is authorized when
-    the run has no time left (BudgetDenied finish_time_reserve), or when the task has too little left (TaskTimeExhausted:
-    the caller yields the step, and a fresh task takes it with its full time).
+    the receipt's persistence and cleanup; FAILURE_HANDLING.md "Ordinary model-call deadline"). No call is authorized
+    with a deadline under its stage's minimum viable deadline (protocol.minimum_viable_seconds; worker-dispatch-5,
+    docs/adr/0010): when the run has no time left before its tail (BudgetDenied finish_time_reserve) or too little for
+    that minimum (BudgetDenied deadline_infeasible), and when the task has too little left (TaskTimeExhausted: the caller
+    yields the step, and a fresh task takes it with its full time).
     """
     brief = run.configuration.get("resolved_brief", run.input_snapshot)
     evidence = validated_evidence(session, run)
@@ -134,14 +141,19 @@ def build_request(session, run, step, *, task_deadline=None):
     from round_robin.research.discussion import current_assessments, current_packet_sources, open_objection_packet
     evidence, claims = current_packet_sources(brief, evidence, calculations, claims, cost_as_of)
     references = {record["id"] for record in evidence} | {calculation["id"] for calculation in calculations} | {peer["id"] for peer in peers} | {claim["id"] for claim in claims}
-    from round_robin.orchestration.protocol import mandatory_tail_seconds
+    from round_robin.orchestration.protocol import deadline_budget_seconds, minimum_viable_seconds
     max_output_tokens, effort, timeout_ceiling = request_limits(run, step)
-    finish_time = mandatory_tail_seconds(step.stage, run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190))
-    active_time = remaining_active(run) - finish_time - ACTIVE_PERSISTENCE_MARGIN_SECONDS
+    active_time = deadline_budget_seconds(step.stage, remaining_active(run), run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190))
     if active_time <= 0:
         raise BudgetDenied("finish_time_reserve")
+    # A call that could only get less than its stage's minimum viable deadline is never authorized, so it reserves no
+    # money and uses none of its step's calls (worker-dispatch-5). The run's own time is short, so the caller skips or
+    # fails the step; a short task only yields it, because a fresh task has its full time.
+    minimum = minimum_viable_seconds(step.stage)
+    if active_time < minimum:
+        raise BudgetDenied("deadline_infeasible")
     task_time = math.inf if task_deadline is None else task_deadline - time.monotonic()
-    if task_time < MINIMUM_CALL_SECONDS:
+    if task_time < sending_floor(step.stage):
         raise TaskTimeExhausted()
     timeout = min(timeout_ceiling, active_time, task_time)
     issues = [] if step.stage in {"proposal", "intake"} else open_objection_packet(session, run)
@@ -472,7 +484,9 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                     # A pause (docs-eng-failure-ops-2): nothing was authorized or sent, and the run waits. The delivery is
                     # published again after the pause, as before for the dispatch lock.
                     return {"status": "dispatch_paused", "code": str(exc)}
-                if step.stage == "proposal" and str(exc) in {"finish_call_reserve", "finish_time_reserve", "run_budget_exhausted"}:
+                # A proposal that cannot be sent with what its run has left is skipped, unsent and unpaid, and its stage goes
+                # on with the others (deadline_infeasible: its deadline would be under the minimum viable one).
+                if step.stage == "proposal" and str(exc) in {"finish_call_reserve", "finish_time_reserve", "run_budget_exhausted", "deadline_infeasible"}:
                     step.status, step.error_code = "skipped", str(exc)
                     step.lease_owner, step.lease_expires_at = None, None
                     append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": str(exc)})
@@ -498,10 +512,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
         except RuntimeError:
             raise ProviderFailure("worker_heartbeat_unavailable", may_have_sent=False)
         # The deadline was set during the claim; whatever the commit took since comes off it too, so the call always
-        # ends before the soft limit leaves the receipt short of time. With less than the minimum call time left, it is
-        # not sent, as at the claim: the attempt settles as proven not sent, and its retry, if one fits, runs in a fresh task.
+        # ends before the soft limit leaves the receipt short of time. With less than its sending floor left (the minimum
+        # call time, or the stage's minimum viable deadline), it is not sent, as at the claim: the attempt settles as
+        # proven not sent, and its retry, if one fits, runs in a fresh task.
         task_left = task_deadline - time.monotonic()
-        if task_left < MINIMUM_CALL_SECONDS:
+        if task_left < sending_floor(request.stage):
             raise ProviderFailure("task_time_exhausted", retryable=True, may_have_sent=False)
         if request.timeout_seconds > task_left:
             request = replace(request, timeout_seconds=task_left)

@@ -290,13 +290,18 @@ def authorize_operation(session: Session, run: Run, operation_id: str, kind: str
         protected = len(roles) - int(transfer)
         if model_calls + 1 + protected > min(24, int(limits.get("max_requests", 24))):
             raise BudgetDenied("finish_call_reserve")
-    from .protocol import mandatory_tail_seconds
+    from .protocol import POLICY, mandatory_tail_seconds, minimum_viable_seconds
     configured_seconds = current.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
     finish_seconds = (mandatory_tail_seconds("proposal", configured_seconds)
                       if current.configuration.get("discussion_policy") else float(configured_seconds))
     protected_seconds = finish_seconds * (len(roles) - int(transfer)) / 2
-    if remaining_active(current) <= protected_seconds + 25:
+    available = remaining_active(current) - protected_seconds - POLICY["persistence_margin_seconds"]
+    if available <= 0:
         raise BudgetDenied("finish_time_reserve")
+    if model_call and available < minimum_viable_seconds(step.stage):
+        # A paid call is never authorized with less time before the protected finish than its stage's minimum viable
+        # deadline: it could not be met (worker-dispatch-5; docs/adr/0010).
+        raise BudgetDenied("deadline_infeasible")
     extra = bound
     if transfer:
         # Each first final role receives at most its predeclared allocation.

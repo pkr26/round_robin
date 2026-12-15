@@ -80,12 +80,39 @@ def mandatory_tail_seconds(stage, reserved_seconds=190):
     return 0.0 if stage == "audit" else tail / 2 if stage == "synthesis" else tail
 
 
-def recovery_fits(*, stage, remaining_seconds, wait_seconds, request_seconds=90,
-                  reserved_finish_seconds=190, capacity_delay_seconds=0):
-    required = (max(0.0, wait_seconds) + max(0.0, request_seconds)
-                + mandatory_tail_seconds(stage, reserved_finish_seconds)
-                + max(0.0, capacity_delay_seconds) + POLICY["persistence_margin_seconds"])
-    return remaining_seconds > required
+#: The minimum viable deadline (worker-dispatch-5; IMPROVEMENT_PLAN 4.5 and 7.4 fix #14; docs/adr/0010). A model call is
+#: authorized only when the deadline it would get is at least its stage's median latency times VIABLE_DEADLINE_FACTOR;
+#: otherwise it is skipped or failed without sending, so it reserves no money and uses none of its step's calls. The
+#: medians are priors from the plan's own latency model (IMPROVEMENT_PLAN 4.8: 70 to 165 output tokens a second and about
+#: 3 s to the first token, for answers of about 2,000 tokens at intake and evidence review and 4,500 to 6,000 at the other
+#: stages, reasoning included). The Phase 0b calibration replaces them with measured medians (A0b.5; the register's live
+#: check LC-4). Each minimum is below its stage's timeout, and those of the synthesis and the audit fit within half of the
+#: smallest mandatory tail, so a meeting whose earlier calls used their whole deadlines still sends both final calls.
+STAGE_LATENCY_P50_SECONDS = {"intake": 25.0, "proposal": 50.0, "critique": 50.0, "evidence_review": 25.0, "revision": 50.0,
+                             "synthesis": 50.0, "audit": 50.0}
+VIABLE_DEADLINE_FACTOR = 1.2
+
+
+def minimum_viable_seconds(stage):
+    """The least deadline worth sending a call of ``stage`` with: its median latency times VIABLE_DEADLINE_FACTOR. A stage
+    without a median of its own takes the largest one."""
+    return STAGE_LATENCY_P50_SECONDS.get(stage, max(STAGE_LATENCY_P50_SECONDS.values())) * VIABLE_DEADLINE_FACTOR
+
+
+def deadline_budget_seconds(stage, remaining_seconds, reserved_finish_seconds=190):
+    """The active time a call of ``stage`` may take now: what remains less the mandatory tail after the stage and the
+    persistence margin. A call's deadline is the least of this, its stage's timeout and its task's own time
+    (worker/tasks.py build_request); it is sent only when this is at least minimum_viable_seconds(stage)."""
+    return remaining_seconds - mandatory_tail_seconds(stage, reserved_finish_seconds) - POLICY["persistence_margin_seconds"]
+
+
+def recovery_fits(*, stage, remaining_seconds, wait_seconds, reserved_finish_seconds=190, capacity_delay_seconds=0):
+    """Whether a call of ``stage`` sent after ``wait_seconds`` and the capacity delay still gets its stage's minimum viable
+    deadline before the mandatory tail: the worker's own rule, so an automatic retry is scheduled, and a manual Retry
+    offered (policies.retryable_steps), only when the worker would send it (worker-dispatch-5; docs/adr/0010). It replaces
+    the former fixed 90 s request budget. An infinite capacity delay never fits."""
+    delayed = remaining_seconds - max(0.0, wait_seconds) - max(0.0, capacity_delay_seconds)
+    return deadline_budget_seconds(stage, delayed, reserved_finish_seconds) >= minimum_viable_seconds(stage)
 
 
 def optional_cutoff_reached(*, remaining_seconds, reserved_finish_seconds=190, capacity_delay_seconds=0):
@@ -110,7 +137,9 @@ def unsent_proposals_cut(*, remaining_seconds, reserved_finish_seconds=190, capa
     proposal succeeded or is in flight. Once the remaining time leaves no room before the tail for another proposal call
     (the threshold without any capacity delay, where the worker would refuse to send it with finish_time_reserve), the
     unsent proposals are skipped. Before that, a capacity delay skips them only while the sent ones can still reach the
-    quorum: a cut below quorum ends the meeting without the finish that the cutoff exists to protect.
+    quorum: a cut below quorum ends the meeting without the finish that the cutoff exists to protect. An unsent proposal
+    claimed with less room than its minimum viable deadline is skipped by the worker itself (deadline_infeasible), never
+    sent (worker-dispatch-5; docs/adr/0010).
     """
     if not optional_cutoff_reached(remaining_seconds=remaining_seconds, reserved_finish_seconds=reserved_finish_seconds,
                                    capacity_delay_seconds=capacity_delay_seconds):

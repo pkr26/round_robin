@@ -61,6 +61,7 @@ def retryable_steps(session, run, *, steps=None):
     hold = session.get(BudgetOperation, f"finish_{run.id}")
     roles = hold.metadata_json.get("roles_remaining", []) if hold else ["synthesis", "audit"]
     finish_seconds = run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190)
+    from .protocol import recovery_fits
     result = []
     for step in steps:
         if step.stage not in {"synthesis", "audit"} or step.stage_iteration != iteration or step.status != "failed" or step.error_code not in MANUAL_RETRY_CODES:
@@ -71,10 +72,11 @@ def retryable_steps(session, run, *, steps=None):
             continue
         logical = [other for other in steps if (other.stage, other.round, other.role_slot_id) == (step.stage, step.round, step.role_slot_id)]
         protected = len(roles) - int(step.stage in roles)
-        request_time = finish_seconds / 2 + 25 if step.stage == "synthesis" else 25
+        # Retry is offered only when the worker would send the retried call now: with at least its stage's minimum viable
+        # deadline before the stage's mandatory tail, which holds the protected roles (worker-dispatch-5; docs/adr/0010).
         if (sum(other.infrastructure_claims for other in logical) < 3 and sum(other.calls for other in logical) < call_limit
                 and calls + 1 + protected <= maximum_requests
-                and remaining > max(request_time, finish_seconds * protected / 2 + 25)):
+                and recovery_fits(stage=step.stage, remaining_seconds=remaining, wait_seconds=0, reserved_finish_seconds=finish_seconds)):
             result.append(step)
     return result
 

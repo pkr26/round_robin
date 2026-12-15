@@ -1,0 +1,344 @@
+{
+  "schema_version": 1,
+  "entry": "worker-dispatch-5",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_no_paid_call_is_sent_with_a_deadline_it_cannot_meet",
+  "legacy_check": null,
+  "closed_by": "x-worker-dispatch-5",
+  "inputs": {
+    "sha256": "bfc531d32d64a508f6f502bb0d39c5c243cd093e2eb4e1a90221f35dc9fa1278",
+    "files": 1208
+  },
+  "recorded_at": "2026-12-15T10:44:11+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_no_paid_call_is_sent_with_a_deadline_it_cannot_meet"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:40:48+00:00",
+      "seconds": 4.697,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_no_paid_call_is_sent_with_a_deadline_it_cannot_meet": "passed"
+      },
+      "files": {},
+      "output_sha256": "6d531e04d8d08bed66f74eccb1e9b182c379436177c81e66afd81202700f2466",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\nbackend/tests/register/test_register_runtime.py::test_no_paid_call_is_sent_with_a_deadline_it_cannot_meet\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/register/test_register_runtime.py::test_no_paid_call_is_sent_with_a_deadline_it_cannot_meet\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (51 expected-failure, 1 requires-live-conformance, 246 needs-port, 55 needs-reproduction, 16 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 4 (4 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 4.39s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "deadline handed to each provider call (s): []",
+        "--require",
+        "run: failed insufficient_independent_proposals | unknown exposure carried (USD): 0",
+        "--require",
+        "('proposal', 'openai', 'skipped', 'deadline_infeasible', 0)",
+        "--require",
+        "('proposal', 'anthropic', 'skipped', 'deadline_infeasible', 0)",
+        "--require",
+        "('proposal', 'google', 'skipped', 'deadline_infeasible', 0)",
+        "--forbid",
+        "attempt=unknown",
+        "--forbid",
+        "'timeout'",
+        "<kit>/probes/audit/side/units/worker-dispatch/probes/p06_doomed_short_deadline_calls.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:40:53+00:00",
+      "seconds": 0.93,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "4d52b01bb9448287d5f4a8bb14f804b2abe78aee416d57f02fac82297b4853d6",
+        "<kit>/probes/audit/side/units/worker-dispatch/probes/p06_doomed_short_deadline_calls.py": "22cb56c4bccbf2018f1b4d2f1c878e0fb0f153c1376c89be8bc096db707ca836"
+      },
+      "output_sha256": "f9e78fc730205ddf81c3e5178400c88d42324976d312ea187199bfc01e1db13c",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nremaining active seconds before proposals: 216.0\nexecute_step -> {'status': 'policy_skipped', 'code': 'deadline_infeasible'}\nexecute_step -> {'status': 'policy_skipped', 'code': 'deadline_infeasible'}\nexecute_step -> {'status': 'policy_skipped', 'code': 'deadline_infeasible'}\ndeadline handed to each provider call (s): []\nrun: failed insufficient_independent_proposals | unknown exposure carried (USD): 0\nsteps: [('intake', 'openai', 'succeeded', None, 1), ('proposal', 'openai', 'skipped', 'deadline_infeasible', 0), ('proposal', 'anthropic', 'skipped', 'deadline_infeasible', 0), ('proposal', 'google', 'skipped', 'deadline_infeasible', 0)]"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "env",
+        "ACTIVE=384.5",
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "HTTP requests actually sent to the (mock) provider: 0",
+        "--require",
+        "step: skipped deadline_infeasible calls= 0",
+        "--require",
+        "ledger: None",
+        "<kit>/probes/audit/side/tests/slice-6/probes/probe_half_second_paid_call.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:40:54+00:00",
+      "seconds": 0.912,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "4d52b01bb9448287d5f4a8bb14f804b2abe78aee416d57f02fac82297b4853d6",
+        "<kit>/probes/audit/side/tests/slice-6/probes/probe_half_second_paid_call.py": "bb8686e62c004084c052a6ea621fd0937eef54f9e1bddc6b025053deeb38a341"
+      },
+      "output_sha256": "b0923b769e0a753131b658b65b372112e0842f913f10d8fa23a1a82789fc4107",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nstage: proposals | remaining active seconds: 215.5 | proposal steps: ['anthropic', 'google', 'openai']\nexecute_step outcome: {'status': 'policy_skipped', 'code': 'deadline_infeasible'}\nrequest timeout given to the provider (s): None | max_output_tokens: None\nHTTP requests actually sent to the (mock) provider: 0\nstep: skipped deadline_infeasible calls= 0\nattempt: None usage_certainty= None\nledger: None"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "env",
+        "ACTIVE=384.9",
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "HTTP requests actually sent to the (mock) provider: 0",
+        "--require",
+        "step: skipped deadline_infeasible calls= 0",
+        "--require",
+        "ledger: None",
+        "<kit>/probes/audit/side/tests/slice-6/probes/probe_half_second_paid_call.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:40:55+00:00",
+      "seconds": 0.908,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "4d52b01bb9448287d5f4a8bb14f804b2abe78aee416d57f02fac82297b4853d6",
+        "<kit>/probes/audit/side/tests/slice-6/probes/probe_half_second_paid_call.py": "bb8686e62c004084c052a6ea621fd0937eef54f9e1bddc6b025053deeb38a341"
+      },
+      "output_sha256": "599bf39719aa74781475d1229cf18a9f40bc5d7c116526447207b6fbadd1d870",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nstage: proposals | remaining active seconds: 215.10000000000002 | proposal steps: ['anthropic', 'google', 'openai']\nexecute_step outcome: {'status': 'policy_skipped', 'code': 'deadline_infeasible'}\nrequest timeout given to the provider (s): None | max_output_tokens: None\nHTTP requests actually sent to the (mock) provider: 0\nstep: skipped deadline_infeasible calls= 0\nattempt: None usage_certainty= None\nledger: None"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "env",
+        "ACTIVE=334.5",
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "HTTP requests actually sent to the (mock) provider: 0",
+        "--require",
+        "step: skipped deadline_infeasible calls= 0",
+        "--require",
+        "ledger: None",
+        "<kit>/probes/audit/side/tests/slice-6/probes/probe_half_second_paid_call.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:40:56+00:00",
+      "seconds": 0.908,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "4d52b01bb9448287d5f4a8bb14f804b2abe78aee416d57f02fac82297b4853d6",
+        "<kit>/probes/audit/side/tests/slice-6/probes/probe_half_second_paid_call.py": "bb8686e62c004084c052a6ea621fd0937eef54f9e1bddc6b025053deeb38a341"
+      },
+      "output_sha256": "6bb8c5f7123e21e87fe3a5ee66a56031efe43f5965a81fae63ede38f1b474cee",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nstage: proposals | remaining active seconds: 265.5 | proposal steps: ['anthropic', 'google', 'openai']\nexecute_step outcome: {'status': 'policy_skipped', 'code': 'deadline_infeasible'}\nrequest timeout given to the provider (s): None | max_output_tokens: None\nHTTP requests actually sent to the (mock) provider: 0\nstep: skipped deadline_infeasible calls= 0\nattempt: None usage_certainty= None\nledger: None"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "run_kit_probe: the probe raised BudgetDenied: deadline_infeasible",
+        "--forbid",
+        "AUTHORIZED",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_retry_authorize.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:40:57+00:00",
+      "seconds": 1.158,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "4d52b01bb9448287d5f4a8bb14f804b2abe78aee416d57f02fac82297b4853d6",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_retry_authorize.py": "1caa5e8fdae3bfe18303195efbda33bf233c7676134ff20ab604de0ffab91679"
+      },
+      "output_sha256": "d6c4cfdb5c5885145742e96e212b8d3aa452003d12982d9e8fbb7760976b6e37",
+      "output_tail": "<repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\n<repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\nTraceback (most recent call last):\n  File \"<repo>/.rr-probes/run_kit_probe.py\", line 325, in <module>\n    runpy.run_path(str(probe), run_name=\"__main__\")\n  File \"<frozen runpy>\", line 287, in run_path\n  File \"<frozen runpy>\", line 98, in _run_module_code\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-_abvgo7n/probe_retry_authorize.py\", line 53, in <module>\n    case(\"audit\", 26, [\"audit\"])\n  File \"/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-_abvgo7n/probe_retry_authorize.py\", line 35, in case\n    request = tasks.build_request(session, run, step)\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<repo>/backend/src/round_robin/worker/tasks.py\", line 154, in build_request\n    raise BudgetDenied(\"deadline_infeasible\")\nround_robin.orchestration.budget.BudgetDenied: deadline_infeasible\nrun_kit_probe: the probe itself exited 1\nrun_kit_probe: the probe raised BudgetDenied: deadline_infeasible"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "audit, 26s remaining (pinned by test_retry_remaining_boundary) manual_retry_offered=False",
+        "--require",
+        "manual_retry_offered=False auto_retry_would_fit=False dispatched_timeout=BudgetDenied(deadline_infeasible)",
+        "--require",
+        "manual_retry_offered=True  auto_retry_would_fit=True  dispatched_timeout=91.0s",
+        "--forbid",
+        "dispatched_timeout=1.0s",
+        "--forbid",
+        "dispatched_timeout=35.0s",
+        "--forbid",
+        "manual_retry_offered=True  auto_retry_would_fit=False",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_retry_timeout.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:40:58+00:00",
+      "seconds": 1.359,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "4d52b01bb9448287d5f4a8bb14f804b2abe78aee416d57f02fac82297b4853d6",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_retry_timeout.py": "2c29ee92a7f69955f63f74d2fb490394c3fa85c12b233d2f2b5c59661017b782"
+      },
+      "output_sha256": "bbafa60553b5eff9e812ea7c41793620d887e25ad7ea360270c48396a6aafa08",
+      "output_tail": "<repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\n<repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\nrun_kit_probe: the probe itself exited 0\naudit, 26s remaining (pinned by test_retry_remaining_boundary) manual_retry_offered=False auto_retry_would_fit=False dispatched_timeout=BudgetDenied(deadline_infeasible)\naudit, 60s remaining                                       manual_retry_offered=False auto_retry_would_fit=False dispatched_timeout=BudgetDenied(deadline_infeasible)\naudit, 116s remaining (auto-retry boundary)                manual_retry_offered=True  auto_retry_would_fit=True  dispatched_timeout=91.0s\nsynthesis, 121s remaining, default finish 190              manual_retry_offered=False auto_retry_would_fit=False dispatched_timeout=BudgetDenied(deadline_infeasible)\nsynthesis, 76s remaining, finish=100 (pinned by test_retry_finish_seconds) manual_retry_offered=False auto_retry_would_fit=False dispatched_timeout=BudgetDenied(finish_time_reserve)\nsynthesis, 211s remaining, default finish 190              manual_retry_offered=True  auto_retry_would_fit=True  dispatched_timeout=91.0s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[default reserved_active_seconds=190]   Retry offered for stages: []",
+        "--require",
+        "[operator reserved_active_seconds=100]   Retry offered for stages: []",
+        "--forbid",
+        "retried synthesis",
+        "--forbid",
+        "Retry offered for stages: ['synthesis']",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_retry_offer.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:40:59+00:00",
+      "seconds": 1.088,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "4d52b01bb9448287d5f4a8bb14f804b2abe78aee416d57f02fac82297b4853d6",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_retry_offer.py": "4f63f5119af564db113cd5ae6eb414b22069e76f947ba181bc39ec1211de7bb9"
+      },
+      "output_sha256": "7478684134ffb7725281f64df88dd9384e4a3f8dcdd9975db499c2f61782415d",
+      "output_tail": "run_kit_probe: the probe itself exited 0\n[default reserved_active_seconds=190] after first synthesis: status=completed_with_limitations stop_reason=synthesis_unavailable remaining_active=120.0s\n[default reserved_active_seconds=190]   Retry offered for stages: []\n[operator reserved_active_seconds=100] after first synthesis: status=completed_with_limitations stop_reason=synthesis_unavailable remaining_active=120.0s\n[operator reserved_active_seconds=100]   Retry offered for stages: []"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "run_kit_probe: the probe raised ValidationError",
+        "--require",
+        "Active time must hold intake and the proposals at their stage timeouts plus the mandatory finish tail: at least 575 seconds",
+        "--forbid",
+        "started live run",
+        "<kit>/probes/audit/verify/worker-dispatch-5/probe_a_short_operator_budget_realtime.py",
+        "250"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:41:00+00:00",
+      "seconds": 1.087,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "4d52b01bb9448287d5f4a8bb14f804b2abe78aee416d57f02fac82297b4853d6",
+        "<kit>/probes/audit/verify/worker-dispatch-5/probe_a_short_operator_budget_realtime.py": "6b7962e687e5bb8ab183f7f0998b91644f86e7119a1db1197f026b1211fd19be"
+      },
+      "output_sha256": "b9746bfdcdd8eb2d479a146b2fd8f2e0d192369cb56bec529dac543b9b55b513",
+      "output_tail": "<repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\n<repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\nTraceback (most recent call last):\n  File \"<repo>/.rr-probes/run_kit_probe.py\", line 325, in <module>\n    runpy.run_path(str(probe), run_name=\"__main__\")\n  File \"<frozen runpy>\", line 287, in run_path\n  File \"<frozen runpy>\", line 98, in _run_module_code\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-95p4_y_n/probe_a_short_operator_budget_realtime.py\", line 23, in <module>\n    ProviderConfiguration.model_validate(cfg)\n  File \"<repo>/.venv/lib/python3.12/site-packages/pydantic/main.py\", line 792, in model_validate\n    return cls.__pydantic_validator__.validate_python(\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\npydantic_core._pydantic_core.ValidationError: 1 validation error for ProviderConfiguration\n  Value error, Active time must hold intake and the proposals at their stage timeouts plus the mandatory finish tail: at least 575 seconds [type=value_error]\n    For further information visit https://errors.pydantic.dev/2.14/v/value_error\nrun_kit_probe: the probe itself exited 1\nrun_kit_probe: the probe raised ValidationError: 1 validation error for ProviderConfiguration Value error, Active time must hold intake and the proposals at their stage timeouts plus the mandatory finish tail: at least 575 seconds [type=value_error] For further information visit https://errors.pydantic.dev/2.14/v/value_error"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "snapshot offers Retry: False []",
+        "--require",
+        "POST /retries -> 409",
+        "--require",
+        "snapshot after retry: retry_eligible False []",
+        "--forbid",
+        "retried audit -> {'anthropic'",
+        "<kit>/probes/audit/verify/worker-dispatch-5/probe_c_audit_retry_doomed.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:41:01+00:00",
+      "seconds": 103.966,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "4d52b01bb9448287d5f4a8bb14f804b2abe78aee416d57f02fac82297b4853d6",
+        "<kit>/probes/audit/verify/worker-dispatch-5/probe_c_audit_retry_doomed.py": "25d4c23166b03f9f6176a6e7c1629442e4b6c4a89d00a6a353c0f5db3a7797b8"
+      },
+      "output_sha256": "76a7fd589213c5c2c9a156e008af835bd6ae5d41d96459063134330d49f273b6",
+      "output_tail": "bDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\n<repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\nrun_kit_probe: the probe itself exited 0\nintake -> {'openai': 'persisted'} | run ('running', 'proposals')\nproposal -> {'openai': 'persisted', 'anthropic': 'persisted', 'google': 'persisted'} | run ('running', 'synthesis')\nsynthesis -> {'openai': 'persisted'} | run ('running', 'audit')\nremaining active seconds when the audit is claimed: 125.0\naudit -> {'anthropic': 'late_result_fenced'} (100.1 s real)\nrun: completed_with_limitations active_deadline_exceeded | remaining active seconds (frozen): 24.9\nsnapshot offers Retry: False []\nPOST /retries -> 409 None None\nadvance -> ('completed_with_limitations', 'finished')\nretried audit -> {} (0.0 s real)\ndeadlines handed to provider calls (stage, provider, s): [('intake', 'openai', 120.0), ('proposal', 'openai', 240.0), ('proposal', 'google', 240.0), ('proposal', 'anthropic', 240.0), ('synthesis', 'openai', 240.0), ('audit', 'anthropic', 99.99)]\naudit requests that reached the model endpoint: [('audit', 'anthropic', 16683)]\n  ledger ('intake', 'openai', 'succeeded', 'reported', 'settled', '0.035486', '0.0002')\n  ledger ('proposal', 'openai', 'succeeded', 'reported', 'settled', '0.035423', '0.0002')\n  ledger ('proposal', 'google', 'succeeded', 'reported', 'settled', '0.0354', '0.0002')\n  ledger ('proposal', 'anthropic', 'succeeded', 'reported', 'settled', '0.037551', '0.0002')\n  ledger ('synthesis', 'openai', 'succeeded', 'reported', 'settled', '0.038608', '0.0002')\n  ledger ('audit', 'anthropic', 'unknown', 'unknown', 'unknown', '0.041922', None)\nrun: completed_with_limitations active_deadline_exceeded | unknown exposure: 0.041922\nsnapshot after retry: retry_eligible False []"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_minimum_viable_deadline.py",
+        "backend/tests/test_budget_mutation_regressions.py",
+        "backend/tests/test_fallback_bounds_mutation_regressions.py",
+        "backend/tests/test_plan_recovery_limits_regressions.py",
+        "backend/tests/test_reasoning_budget.py",
+        "backend/tests/test_recovery_fits_policy_mutations.py",
+        "backend/tests/test_recovery_stage_time_regressions.py",
+        "backend/tests/test_research_time_reserve_mutations.py",
+        "backend/tests/test_retry_finish_seconds_regression.py",
+        "backend/tests/test_retry_remaining_boundary_regression.py",
+        "backend/tests/test_runtime_algorithm_fixes.py",
+        "backend/tests/test_worker_deadline_mutation_regressions.py",
+        "backend/tests/test_task_deadline.py",
+        "backend/tests/test_proposal_cutoff.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:42:45+00:00",
+      "seconds": 25.825,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "066d5f1d68829152a2aa745da398fa8442be6788fc6ba29c2c95ac90a63bc46d",
+      "output_tail": "........................................................................ [ 24%]\n........................................................................ [ 48%]\n........................................................................ [ 72%]\n........................................................................ [ 96%]\n...........                                                              [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (51 expected-failure, 1 requires-live-conformance, 246 needs-port, 55 needs-reproduction, 16 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 4 (4 requires-live-conformance); legacy checks 0\n299 passed, 2 warnings in 25.03s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T10:43:11+00:00",
+      "seconds": 60.022,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "7820d6e90a7c84f12a1c8ff3731b505650297aade0fccb92f02a45eb11fa19f9",
+      "output_tail": ".0, full_completed_pct=94.0, failed_pct=0.0, intake_unavailable_pct=0.0, correct_pick_pct=0.0, wrong_pick_pct=96.0, missed_pct=2.0, proposal_correct_pct=83.33, correction_pct=39.0, mean_calls=6.78, mean_repairs=0, mean_identical_body_retries=0, over_footprint_first_attempt_pct=0.0, median_first_footprint=7135\n   status {'completed': 94, 'completed_with_limitations': 6}; stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 7 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 7 chaos scenario(s) in 59.7s on 8 worker processes."
+    }
+  ]
+}

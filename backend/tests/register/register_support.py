@@ -33,7 +33,7 @@ from round_robin.fixtures import sample_brief
 from round_robin.orchestration.admission import lock_work_run
 from round_robin.orchestration.controller import advance_run, fence_unreadable_saved_state, finalize_cancelled_safely, finalize_run
 from round_robin.orchestration.saved_state import SavedStateUnreadable
-from round_robin.providers.base import ProviderOutput, ProviderResult, validate_output
+from round_robin.providers.base import ProviderFailure, ProviderOutput, ProviderResult, validate_output
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.schemas.briefs import DraftBrief
 from round_robin.worker.tasks import execute_step
@@ -179,6 +179,42 @@ class ScriptedAdviser(SimulatedProvider):
         output = ProviderOutput.model_validate(body)
         validate_output(output, request)
         return ProviderResult(output, self.cost, {"input_tokens": 100, "output_tokens": 100}, False, self.provider, self.model)
+
+
+class DeadlineAdviser(SimulatedProvider):
+    """worker-dispatch-5's stand-in adviser. It records the deadline each call is handed and, like a real model with a
+    structured answer to write, cannot answer in under 20 s (the audit's probe p06): a call sent with a shorter deadline
+    times out after it was sent, so its cost stays unknown. The first call of stage ``runs_out`` uses its whole deadline of
+    the run's active time, as a call that times out does, and then times out."""
+
+    def __init__(self, provider, *, bound="0", factory=None, run_id=None, runs_out=None):
+        super().__init__(provider)
+        self.bound, self.deadlines = Decimal(bound), []
+        self.factory, self.run_id, self.runs_out = factory, run_id, runs_out
+
+    def conservative_bound(self, request):
+        request.packet()
+        return self.bound
+
+    def generate(self, request):
+        self.deadlines.append((request.stage, request.timeout_seconds))
+        if request.stage == self.runs_out:
+            self.runs_out = None
+            with self.factory.begin() as session:
+                run = session.get(Run, self.run_id)
+                run.active_seconds = float(run.active_seconds or 0) + request.timeout_seconds
+            raise ProviderFailure("timeout", retryable=True)
+        if request.timeout_seconds < 20:
+            raise ProviderFailure("timeout", retryable=True)
+        return super().generate(request)
+
+
+def freeze_active_time(factory, run_id, remaining):
+    """Stop the run's active clock with exactly ``remaining`` of its 600 seconds left, so no check depends on how long its
+    own arrangement takes."""
+    with factory.begin() as session:
+        run = lock_work_run(session, run_id)
+        run.active_seconds, run.active_started_at = 600 - remaining, None
 
 
 class PatchedSimulated(SimulatedProvider):

@@ -335,10 +335,12 @@ def api_factory(tmp_path):
 
 
 def leave_active_seconds(factory, run_id, seconds):
-    """Leave the run ``seconds`` of its active time, as a meeting whose earlier stages ran slowly would have."""
+    """Leave the run exactly ``seconds`` of its active time, as a meeting whose earlier stages ran slowly would have. The
+    clock is stopped there, so the result does not depend on how long the rest of the arrangement takes; the run's next
+    admission starts it again."""
     with factory.begin() as session:
         run = session.get(Run, run_id)
-        run.active_seconds, run.active_started_at = float(run.configuration["limits"]["active_seconds"]) - seconds, utcnow()
+        run.active_seconds, run.active_started_at = float(run.configuration["limits"]["active_seconds"]) - seconds, None
 
 
 def manual_retry(factory, tmp_path, run_id, stage):
@@ -350,9 +352,10 @@ def manual_retry(factory, tmp_path, run_id, stage):
         return client.post(f"/api/runs/{run_id}/retries", json={"command_id": str(uuid4()), "expected_run_version": version, "stage": stage})
 
 
-#: Left at the truncated call's receipt, too little for the automatic retry (2.5 s wait, a 90 s request, the stage's tail
-#: and 25 s, orchestration/protocol.py recovery_fits) but enough for an owner's Retry (policies.py retryable_steps).
-TOO_LITTLE_FOR_A_RETRY = {"synthesis": 180, "audit": 100}
+#: Left at the truncated call's receipt, too little for the automatic retry (its 2.5 s wait, then the stage's 60 s minimum
+#: viable deadline, its tail and 25 s; orchestration/protocol.py recovery_fits) but enough for an owner's Retry, which is
+#: sent at once (policies.py retryable_steps; worker-dispatch-5): 180 to 182.5 s for a synthesis, 85 to 87.5 s for an audit.
+TOO_LITTLE_FOR_A_RETRY = {"synthesis": 181.25, "audit": 86.25}
 
 
 @pytest.mark.parametrize("refusal", ["capacity", "time"])

@@ -1871,6 +1871,15 @@
       "settled_by": "x-audit-history-trajectory-1-live",
       "status": "requires-live-conformance",
       "evidence": null
+    },
+    {
+      "id": "LC-4",
+      "finding": "worker-dispatch-5",
+      "what": "Whether the minimum viable deadlines fit real models. Each stage's minimum is its median latency times 1.2, and the medians (25 s for intake and evidence review, 50 s for the other stages) are priors from IMPROVEMENT_PLAN 4.8's latency model. The offline checks prove that no call is sent, reserved or counted with less than its stage's minimum and that the worker, authorization, the automatic retry, the manual Retry and research all use the same minimum, but only live calls measure how long each stage takes on the pinned models.",
+      "live_check": "Phase 0b calibration (IMPROVEMENT_PLAN 4.10, A0b.5): the measured p50 and p95 latency of each stage on the pinned models replace STAGE_LATENCY_P50_SECONDS in orchestration/protocol.py. A stage whose measured median times 1.2 exceeds its stage timeout, or a synthesis or audit minimum that no longer fits half of the 190 s tail after a 35 s handover, reopens the entry.",
+      "settled_by": "x-audit-history-trajectory-1-live",
+      "status": "requires-live-conformance",
+      "evidence": null
     }
   ],
   "entries": [
@@ -2344,8 +2353,8 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 14,
-      "status": "needs-port",
-      "test": null,
+      "status": "passing",
+      "test": "backend/tests/register/test_register_runtime.py::test_no_paid_call_is_sent_with_a_deadline_it_cannot_meet",
       "legacy_check": null,
       "probes": [
         "probes/audit/side/tests/slice-5/mut/retry_fix_wider.log",
@@ -2367,11 +2376,11 @@
       "location": "backend/src/round_robin/worker/tasks.py:65",
       "audit_status": "confirmed",
       "theme": "T4 Money, admission and throughput",
-      "evidence": null,
+      "evidence": "Ported and reproduced at the item's base 0954bed. With only this check added, linked as expected-failure, python -m pytest --runxfail backend/tests/register/test_register_runtime.py::test_no_paid_call_is_sent_with_a_deadline_it_cannot_meet fails with DefectStillPresent: Proposals were authorized and sent with deadlines no proposal can meet, each booked as unknown at its full bound: 216 s left: deadlines [1.0, 1.0, 1.0] s, reservations ['0.30', '0.30', '0.30'] USD, steps [('anthropic', 'failed', 'timeout', 1), ('google', 'failed', 'timeout', 1), ('openai', 'failed', 'timeout', 1)]; 223 s left: deadlines [8.0, 8.0, 8.0] s (the same reservations and steps); 230 s left: deadlines [15.0, 15.0, 15.0] s (the same). Run there with that first assertion disabled, its second part fails with DefectStillPresent: A manual Retry was offered and accepted when the retried call could only get seconds: synthesis with 150 s left: Retry offered for ['synthesis'], POST /retries 200; audit with 60 s left: Retry offered for ['audit'], POST /retries 200. Its third part, an operator file with 250 s of active time, already passed at the base: x-orchestration-control-2 made ProviderConfiguration refuse an active time shorter than the stage timeouts and the tail (575 s by default), so a live preflight answers 422 provider_configuration_invalid. At 0954bed the kit probes, run through the item's run_kit_probe.py shim (which rebuilds the kit's missing harness and vh modules), reproduce the finding: p06 sends the three proposals with 1.0, 0.98 and 0.97 s, each unknown at its 0.30 USD bound, and the run fails insufficient_independent_proposals carrying 0.90 USD of unknown exposure, as recorded; probe_half_second_paid_call sends a proposal with 0.5 s and with 0.1 s, each unknown; probe_retry_authorize offers Retry with 26 s (audit) and 121 s (synthesis) left and authorizes each with a 1 s deadline; probe_retry_timeout offers manual Retry with deadlines of 1, 35 and 1 s; probe_retry_offer, with an operator finish reserve of 100 s, offers a synthesis Retry with 120 s left that the worker then refuses (finish_time_reserve); probe_a's 250 s file is refused at configuration; and probe_c's first audit now gets 99.99 s (fix #7's stage timeouts) and leaves 25 s, so its recorded 9.87 s Retry no longer arises there (the check's second part shows the same defect at 60 and 150 s). Fixed by x-worker-dispatch-5 (docs/adr/0010-a-call-is-sent-only-with-a-deadline-it-can-meet.md). orchestration/protocol.py defines one minimum viable deadline per stage, its median latency times 1.2 (30 s for intake and evidence review and 60 s for the other stages, from IMPROVEMENT_PLAN 4.8's priors), and one time budget (deadline_budget_seconds: the remaining active time less the stage's tail and the 25 s margin). worker/tasks.py build_request refuses a call whose budget is under its minimum before authorize_operation (deadline_infeasible; finish_time_reserve when no time is left), so nothing is reserved and no call is counted: a proposal is skipped and its stage goes on, and a synthesis or audit fails and its meeting is finalized. A task with less of its own time than the minimum yields the step at the claim and does not send it just before sending (sending_floor). authorize_operation refuses the same model calls. recovery_fits replaces its fixed 90 s request with the minimum, so an automatic retry or fallback is scheduled only when it is sent with at least the minimum after its wait and capacity delay, and retryable_steps offers a manual Retry only when the worker would send it now, with the clamped tail. research_seconds_available leaves the proposals their minimum. The check passes in all three parts. backend/tests/test_minimum_viable_deadline.py (25 tests; 15 fail at 0954bed, run with a prelude that only defines the new pure helpers) holds the rules: proposals claimed with 216 to 274.9 s left are skipped unsent, unreserved and uncounted, and the meeting ends failed with no unknown exposure; with 275 s or more they are sent with what is left; a synthesis or audit without its minimum fails unsent, ends its meeting with deadline_infeasible and releases the finish hold; authorization refuses such a model call but not a search; a proposal whose task has under 60 s left yields at the claim or is not sent just before sending; an audit Retry offered with 86.5 s left is sent with its minimum and completes the meeting; and properties show that the worker, the automatic retry and the manual Retry decide alike over every remaining time, finish reserve, wait and capacity delay, that whatever is sent gets its minimum, that research leaves the proposals theirs and that every accepted operator file leaves room. The tests that pinned the old boundaries (a proposal sent with 0.5 s, an audit Retry at 26 s, the 90 s retry budget) now pin the new ones; 45 of their cases fail at 0954bed. On the fix the kit probes show: p06 skips all three proposals unsent (deadline_infeasible), with no deadline handed to any provider and no unknown exposure; probe_half_second_paid_call sends nothing with 215.5, 215.1 or 265.5 s left; probe_retry_authorize stops at build_request with deadline_infeasible; probe_retry_timeout offers no Retry at 26, 60 or 121 s and still offers it, sent with 91 s, at 116 and 211 s; probe_retry_offer offers none in either variant; probe_a's 250 s file is refused; probe_c is as at the base. Tier 0 --check passes with no metric different from its baseline at n=100, so it was not re-recorded.",
       "live_check": null,
       "item_key": "x-worker-dispatch-5",
-      "closed_by": null,
-      "notes": null
+      "closed_by": "x-worker-dispatch-5",
+      "notes": "x-worker-dispatch-5 ported the audit's probes into one check with three parts: p06's proposals at 216, 223 and 230 s; a manual Retry of a synthesis and of an audit that ran out their stage timeouts, leaving 150 and 60 s (probe_retry_offer, probe_c); and probe_a's 250 s operator file, which x-orchestration-control-2 had already made refused. The minimums are priors until live calibration: the live half, whether real models' per-stage medians match them, is the register's live check LC-4, settled by x-audit-history-trajectory-1-live (Phase 0b calibration, A0b.5)."
     },
     {
       "id": "budget-admission-1",
