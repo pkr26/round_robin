@@ -2027,7 +2027,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 5,
-      "status": "expected-failure",
+      "status": "passing",
       "test": "backend/tests/register/test_register_visual.py::test_a_visual_tombstone_cannot_stop_every_text_meeting",
       "legacy_check": null,
       "probes": [
@@ -2057,10 +2057,10 @@
       "location": "backend/src/round_robin/orchestration/admission.py:108",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b71d67. The registered check, extended for this item to both of the finding's triggers (the meeting deleted through DELETE /api/meetings/{id} while its image generation is in flight, and deleted after a lost image worker left the call unknown, which the real reconciler records once the 720 s lease lapses) and to stronger assertions, fails there in both cases with DefectStillPresent: A deleted design's in-flight image leaves an unrepairable tombstone: capacity delay is infinite (the unknown case says 'unknown image') (python -m pytest --runxfail backend/tests/register/test_register_visual.py::test_a_visual_tombstone_cannot_stop_every_text_meeting). At 8b71d67 the kit's test_reproduce_tombstone_e2e.py reproduces the outcomes recorded for its scenarios A to E: capacity_delay_seconds=inf now and 30 days later, every later text meeting of either owner failed insufficient_independent_proposals with all three proposals skipped at mandatory_finish_cutoff, and three tombstones left no mandatory text slot, so a new intake waited for capacity until active_deadline_exceeded. probe_e2e_tombstone.py (with the visual flag unset too), probe_visual_tombstone_outage.py, probe_visual_tombstone_blocks_text.py and probe_capacity_inf_cutoff.py reproduce their recorded outputs. Tier 0's new chaos_2_purge_tombstone fails there: in a run bounded at 150 dispatcher ticks, meeting A held the admission slot with its intake waiting for capacity and no call made, meeting B stayed queued, and the capacity waits had published 2,484 execute deliveries in 65 simulated seconds. Fixed by x-budget-admission-2 (docs/adr/0005-text-capacity-is-text-work-and-every-hold-is-bounded.md): text admission and provider capacity (orchestration/admission.py capacity_delay_seconds and provider_capacity_available) read authorized text calls only, so no design operation, whatever its saved state or the visual flag, delays a text cutoff or takes a text slot, and orchestration/ imports no visual model; the image worker's own capacity check (worker/image_tasks.py _capacity) holds a purge tombstone (a deleted design's authorized or unknown operation, kept without its kind or lease) only until one 720 s lease after its call's authorization, taken from the ledger row the authorization wrote or else the operation's creation, and a time it cannot bound fails image work closed; the tombstone's money stays in the ledger untouched; and protocol.optional_cutoff_reached, the cutoff advance_run applies, treats an infinite, undefined or negative capacity estimate as no delay, so such an estimate never skips optional work, while retries and corrections still refuse on it. The same check, its assertions strengthened (both triggers; a zero capacity delay and every text slot free; another owner's later meeting runs all three proposals and completes; the tombstone still holds image capacity one second before its bound and frees it one second after), passes in both cases. After the fix the kit probes print capacity_delay_seconds=0.0 and every text meeting completed, with the visual flag on and off (test_reproduce_tombstone_e2e.py now fails at its own assertions of the defect, assert 0.0 == inf, after printing that corrected state), and chaos_2_purge_tombstone passes, with A ending exactly as alone and B completing. backend/tests/test_capacity_isolation.py holds the rules as properties: 1,824 design operations of every saved shape (each status, kind and lease, every session status, both owners, four providers, two rows of undecodable JSON) leave text admission untouched and an ordinary meeting completes, with the visual flag off and on (acceptance 3); a text meeting sends no SQL statement that names a visual table; no infinite, NaN or negative estimate moves the cutoff, while a real delay still does; the tombstone's bound holds for each source of its authorization time; and the audit's scenario E (three tombstones across every provider) leaves another owner's meetings completing. 14 of its 22 cases fail at 8b71d67. backend/tests/integration/test_audit_runtime_postgres.py repeats the tombstone case on PostgreSQL, for both statuses: capacity_delay_seconds was inf there at 8b71d67, and now text admission is untouched, another owner's meeting completes and the tombstone frees image capacity at its bound. The tests that pinned the infinity as conservative (test_visual_capacity_mutation_regressions.py, test_capacity_corruption_mutation_regressions.py) now assert that visual state never reaches text admission and that the image worker's hold is bounded; 44 of their 56 cases fail at 8b71d67. visual-core-4, whose check is the in-flight half of this coupling, closes with it.",
       "live_check": null,
       "item_key": "x-budget-admission-2",
-      "closed_by": null,
+      "closed_by": "x-budget-admission-2",
       "notes": null
     },
     {
@@ -3975,7 +3975,7 @@
       "severity": "high",
       "class": "c (visual)",
       "fix_order": null,
-      "status": "expected-failure",
+      "status": "passing",
       "test": "backend/tests/register/test_register_visual.py::test_an_in_flight_image_call_does_not_fail_concurrent_text_meetings",
       "legacy_check": null,
       "probes": [
@@ -4001,11 +4001,11 @@
       "location": "backend/src/round_robin/visual/jobs.py:48",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b71d67: the registered check fails there with DefectStillPresent: One owner's in-flight image call adds a 720 s lease to every text meeting's cutoff (python -m pytest --runxfail backend/tests/register/test_register_visual.py::test_an_in_flight_image_call_does_not_fail_concurrent_text_meetings). At 8b71d67 the kit probe probes/audit/verify/visual-core-4/probes/test_v4_inflight_coupling.py reproduces its recorded output (capacity_delay_seconds 720.0 while a generation or a critique is in flight, and a concurrent core meeting failed insufficient_independent_proposals with its three proposals skipped; with the visual gate off a core meeting still sent 10 SQL statements that read design_operations), and test_v4_midrun_coupling.py shows a meeting already in its proposals losing two of them at the next advance. Closed by x-budget-admission-2, the audit's fix #5, which takes visual operations out of text admission (docs/adr/0005-text-capacity-is-text-work-and-every-hold-is-bounded.md): an image call in flight no longer adds its lease to a text cutoff or takes a text slot. The same check, unchanged, passes: the delay is 0 during the image call and the concurrent text meeting completes. The probes now show capacity_delay_seconds 0.0 and the concurrent meetings completed in V1, V2 and V4, and V3's core meeting reads design_operations in 0 statements.",
       "live_check": null,
       "item_key": "d2-visual-removal-backend",
-      "closed_by": null,
-      "notes": null
+      "closed_by": "x-budget-admission-2",
+      "notes": "Reassigned from d2-visual-removal-backend to x-budget-admission-2: fix #5 removes visual operations from text admission, which is exactly the coupling this entry's check reproduces (IMPROVEMENT_PLAN 7.3 names budget-admission-2 as one of this finding's two coupling defects), so the check passes and the strict binding requires the flip in the same change. What this closure covers: the image work that delayed and blocked text meetings. The rest of the finding is not part of the check and goes with D2: the subsystem's size and unreachable parts (jobs, polling, funding gateways, the self-comparing lineage check), the ledger and policy lock it still shares, and the dispatcher's import of the image module (visual-image-worker-9, fix #25). d2-visual-removal-backend deletes the subsystem and this check, and moves this entry to removed-with-subsystem under D2, as REGISTER.md allows from passing."
     },
     {
       "id": "visual-image-worker-2",

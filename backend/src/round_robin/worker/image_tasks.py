@@ -111,6 +111,24 @@ def _proxy(design):
         configuration={**config, "limits": {"per_run_usd": str(min(amount(design.maximum_usd), amount(config["maximum_usd"]))), "owner_daily_usd": config["owner_daily_usd"], "owner_monthly_usd": config["owner_monthly_usd"], "deployment_daily_usd": config["deployment_daily_usd"], "deployment_monthly_usd": config["deployment_monthly_usd"]}})
 
 
+def _tombstone_expiry(session, operation):
+    """When a purge tombstone stops holding image capacity: one lease after its call was authorized.
+
+    Purge keeps a deleted design's authorized or unknown operation without its kind or lease, so nothing shows when its
+    call ended. No call outlives one lease from its authorization: the request is capped at 600 seconds and the task at
+    660 (``image_request_timeout``, ``task_time_limit``), within the 720-second lease. So the tombstone holds image
+    capacity until then and never after, and its unknown cost stays in the ledger (budget-admission-2; docs/adr/0005).
+    The authorization time is the ledger row's, written in the same transaction as the authorization, or else the
+    operation's own creation, which is earlier. A time that cannot be read or bounded fails image work closed.
+    """
+    try:
+        ledger = session.get(BudgetOperation, operation.id)
+        authorized = ledger.authorized_at if ledger is not None and ledger.run_id == operation.session_id else operation.created_at
+        return aware(authorized) + timedelta(seconds=IMAGE_LEASE_SECONDS)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        raise VisualLimit("Saved visual operation metadata is unavailable") from None
+
+
 def _capacity(session, design, operation):
     active_text = [attempt for attempt in session.scalars(select(Attempt).where(Attempt.status == "authorized", Attempt.completed_at.is_(None))) if attempt_occupies_capacity(session, attempt)]
     if any(attempt_capacity_provider(session, attempt) is None for attempt in active_text):
@@ -127,9 +145,10 @@ def _capacity(session, design, operation):
                 if data.get("status") in {"queued", "blocked", "completed", "failed", "fenced", "reserved", "released", "settled"}:
                     continue
                 if data.get("status") in {"authorized", "unknown"}:
-                    # Purge removes the lease and kind, so it cannot establish
-                    # that an already authorized request has stopped running.
-                    active_images.append(current)
+                    # Purge removes the lease and kind, so the tombstone holds
+                    # capacity only until its call cannot still be running.
+                    if _tombstone_expiry(session, current) > utcnow():
+                        active_images.append(current)
                     continue
             raise VisualLimit("Saved visual operation metadata is unavailable")
         expiry = data.get("lease_expires_at")

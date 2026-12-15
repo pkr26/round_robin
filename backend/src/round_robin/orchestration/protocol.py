@@ -5,6 +5,7 @@ mandatory review; they cannot promise provider availability or factual truth.
 """
 from hashlib import sha256
 import json
+import math
 
 
 POLICY = {
@@ -88,7 +89,11 @@ def recovery_fits(*, stage, remaining_seconds, wait_seconds, request_seconds=90,
 
 
 def optional_cutoff_reached(*, remaining_seconds, reserved_finish_seconds=190, capacity_delay_seconds=0):
-    return remaining_seconds <= mandatory_tail_seconds("proposal", reserved_finish_seconds) + max(0.0, capacity_delay_seconds) + POLICY["persistence_margin_seconds"]
+    # An infinite, undefined or negative capacity estimate (capacity that cannot be inspected) is no evidence that the
+    # mandatory tail lacks time, and skipping optional work frees no capacity, so it never skips optional work: it counts
+    # as no delay (budget-admission-2; docs/adr/0005). Retries and corrections still refuse on it (recovery_fits).
+    delay = capacity_delay_seconds if math.isfinite(capacity_delay_seconds) and capacity_delay_seconds > 0 else 0.0
+    return remaining_seconds <= mandatory_tail_seconds("proposal", reserved_finish_seconds) + delay + POLICY["persistence_margin_seconds"]
 
 
 def correction_required(*, audit_passed, critical_defects=(), iteration=0, open_objections=()):

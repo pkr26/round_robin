@@ -135,7 +135,7 @@ jumps to the next due work, republication, lease, deadline or owner reply.
 `chaos_0_no_fault` is the control that proves the runner: no fault, and both
 meetings must match their solo runs. `--sabotage break-meeting-b` proves the
 runner notices when B cannot complete. Later fixes add their scenarios to `CHAOS`
-in the change that makes them pass (fix #5, #6, #17 and #19), with an
+in the change that makes them pass (fix #6, #17 and #19), with an
 `inject(context)` that patches product code for meeting A only (`context.patch`,
 `context.a.run`). An operator's recovery goes in `context.operator`, which the
 runner calls before every dispatcher tick, and a problem the injection observes
@@ -162,6 +162,20 @@ is never sent, and A ends on its own, `failed` with
 `insufficient_independent_proposals` and its report, after only its intake call
 and with every proposal skipped at its finish cutoff. B must still match its
 solo run.
+
+`chaos_2_purge_tombstone` (fix #5, x-budget-admission-2) gives meeting A's owner
+another meeting, deleted while its design's image generation was in flight and
+after a lost image worker had left both of the design's critiques unknown. The
+deletion's own purge (`visual.service.purge_designs`) leaves three tombstones
+without a kind or lease, one for each provider, with their money still in the
+ledger. Before the fix no text call of either meeting could take a provider slot:
+in a run bounded at 150 dispatcher ticks, A held the admission slot with its intake
+waiting for capacity and no call made, B stayed queued, and the capacity waits had
+published 2,484 execute deliveries in 65 simulated seconds (the full run does not
+settle in reasonable time). Text admission now reads text calls only, so A must
+end exactly as it ends alone and B must still match its solo run. The runner's
+check that the database holds only meetings A and B counts live meetings, so
+this deleted one does not count.
 
 `chaos_7_worker_killed_after_authorization` (fix #4, x-concurrency-durability-1)
 kills the worker running meeting A's first proposal after the call was authorized

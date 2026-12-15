@@ -320,3 +320,57 @@ def test_a_pause_that_lands_mid_call_keeps_the_paid_result_and_frees_the_admissi
         other = session.get(Run, run_b)
         assert (other.status, other.stop_reason) == ("completed", "protocol_complete")
     assert not raised and sent == 1
+
+
+@pytest.mark.parametrize("status", ["authorized", "unknown"])
+def test_a_purge_tombstone_never_touches_text_admission_and_frees_image_capacity_at_its_bound_on_postgres(postgres_app, monkeypatch, status):
+    """budget-admission-2 on PostgreSQL, where saved times come back with their time zone. A deleted design's image call,
+    in flight at deletion or left unknown by a lost worker, stays behind as a tombstone without its kind or lease. Before
+    fix #5 it made text capacity infinite, so another owner's meeting skipped every proposal and failed. Now text
+    admission never reads it, and the image worker counts it only until one lease after the call's authorization, as
+    recorded by its ledger row, which keeps its money."""
+    from datetime import timezone
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from backend.tests.test_image_provider import synthetic_image_configuration
+    from backend.tests.test_image_worker import seed_image
+    from backend.tests.test_orchestration import drain
+    from round_robin.database.visual_models import DesignOperation
+    from round_robin.orchestration import admission
+    from round_robin.visual.service import purge_designs
+    from round_robin.worker import image_tasks
+
+    factory = postgres_app.state.session_factory
+    seed_image(factory, synthetic_image_configuration())
+    authorized = utcnow() - timedelta(seconds=60)
+    with factory.begin() as session:
+        operation = session.get(DesignOperation, "image_operation_one")
+        operation.payload = {**operation.payload, "status": status, "authorized_at": authorized.isoformat(),
+                             "lease_expires_at": (authorized + timedelta(seconds=image_tasks.IMAGE_LEASE_SECONDS)).isoformat() if status == "authorized" else None}
+        session.add(BudgetOperation(id="image_operation_one", run_id="design_image", owner_id="owner_image", kind="visual_generation",
+                                    status="reserved" if status == "authorized" else "unknown", reserved_usd="0.40", authorized_at=authorized,
+                                    metadata_json={"model_call": True}))
+    with factory.begin() as session:
+        purge_designs(session, "meeting_image", Path(factory.kw["info"]["artifact_directory"]).resolve())
+    with factory() as session:
+        assert "kind" not in session.get(DesignOperation, "image_operation_one").payload
+        assert admission.capacity_delay_seconds(session) == 0
+        assert all(admission.provider_capacity_available(session, provider, mandatory=mandatory)
+                   for provider in ("openai", "anthropic", "google") for mandatory in (False, True))
+        bound = session.get(BudgetOperation, "image_operation_one").authorized_at.astimezone(timezone.utc) + timedelta(seconds=image_tasks.IMAGE_LEASE_SECONDS)
+        generation = SimpleNamespace(id="later_generation", provider="openai", payload={"kind": "generation"})
+        allowed = []
+        for moment in (bound - timedelta(seconds=1), bound + timedelta(seconds=1)):
+            with monkeypatch.context() as patch:
+                patch.setattr(image_tasks, "utcnow", lambda moment=moment: moment)
+                allowed.append(image_tasks._capacity(session, SimpleNamespace(), generation))
+        assert allowed == [False, True]
+        ledger = session.get(BudgetOperation, "image_operation_one")
+        assert (ledger.status, ledger.reserved_usd) == ("reserved" if status == "authorized" else "unknown", "0.40")
+    run_id = seed(factory, suffix="after_tombstone")
+    drain(factory)
+    with factory() as session:
+        run = session.get(Run, run_id)
+        proposals = [step.status for step in session.scalars(select(Step).where(Step.run_id == run_id, Step.stage == "proposal"))]
+        assert (run.status, run.stop_reason, proposals) == ("completed", "protocol_complete", ["succeeded"] * 3)

@@ -269,6 +269,8 @@ uv run celery -A round_robin.worker.image_tasks:image_app worker --concurrency=1
 
 Do not use the ordinary worker broker database for this worker. The image worker has a 630-second soft limit, 660-second hard limit, 900-second broker visibility, 720-second lease and ten-second heartbeat. OpenAI Images support is synchronous; no unsupported job lookup/cancellation endpoint is assumed. Valid pixels can still have unknown final billing.
 
+Image calls never hold text capacity: text meetings run beside them, and the image worker waits for text calls instead. When a meeting is deleted while one of its image or critique calls is in flight, or after a lost worker left one unknown, the deletion keeps that operation as a tombstone without its kind or lease. It blocks new image work for at most one 720-second lease after its call was authorized, and never touches text meetings. Its unknown cost stays in the ledger for `usage-reconcile` ([ADR 0005](adr/0005-text-capacity-is-text-work-and-every-hold-is-bounded.md)).
+
 Optional design controls cap V1–V3, four image submissions, twenty-four shared inference calls, bounded polling and 1,800 active seconds. Demand, independent review and human improvement/regression evaluation remain required before a visual release.
 
 Structured diagrams additionally require `ROUND_ROBIN_NATIVE_DIAGRAM_ENABLED=1`. They accept bounded typed nodes/relationships rather than executable SVG input.

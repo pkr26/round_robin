@@ -1,15 +1,18 @@
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from sqlalchemy import func, select
 
 from round_robin.database.models import Attempt, BudgetOperation, Meeting, Run, Step, utcnow
-from round_robin.database.visual_models import DesignOperation, DesignSession
 from round_robin.database.services import append_event, lock_policies, locked_run
 from .budget import BudgetDenied, active_elapsed, aware, checked_finish_hold, validate_run_ledger, remaining_active, reserve_finish
 
 
 TERMINAL = {"completed", "completed_with_limitations", "failed", "cancelled"}
-_UNKNOWN_VISUAL_EXPIRY = object()
+# Text admission and provider capacity read text calls only. An optional subsystem's work (the visual workspace's
+# image and critique calls, quarantined under D2) never holds or delays text capacity, whatever its saved state, and
+# waits for text calls instead (worker/image_tasks.py _capacity). So a deleted design's tombstone, or an image call in
+# flight, cannot stop a text meeting (budget-admission-2, visual-core-4; docs/adr/0005).
+
 #: Admission and capacity read other runs' queue tickets and calls through these plain columns only. Their saved
 #: briefs, configuration, requests and responses are never decoded here, so an unreadable or unexpected saved value of
 #: another run cannot fail this run's admission, transition or call (complexity-metrics-1; docs/adr/0003). The step an
@@ -78,38 +81,14 @@ def ensure_queue_capacity(session, owner_id, *, owner_limit=3, run_id=None):
         raise BudgetDenied("deployment_queue_limit")
 
 
-def _visual_capacity_expiry(operation, design, meeting):
-    """Return the active lease expiry, or reject an uninspectable record."""
-    payload = operation.payload
-    if design is None or not isinstance(payload, dict):
-        raise BudgetDenied("capacity_state_invalid")
-    status = payload.get("status")
-    if status is None and payload.get("kind") == "review_supplement":
-        return None
-    if not isinstance(status, str):
-        raise BudgetDenied("capacity_state_invalid")
-    # A deleted session's purge tombstone no longer has the lease needed to
-    # prove that an already-authorized or unknown call stopped running.
-    if design.status == "deleted" and not isinstance(payload.get("kind"), str) and status in {"authorized", "unknown"}:
-        if (operation.provider not in {"openai", "anthropic", "google"} or meeting is None
-                or not design.owner_id or design.owner_id != meeting.owner_id):
-            raise BudgetDenied("capacity_state_invalid")
-        return _UNKNOWN_VISUAL_EXPIRY
-    if status != "authorized":
-        if status in {"queued", "blocked", "completed", "failed", "fenced", "reserved", "released", "settled", "unknown", "refused", "cancelled", "expired", "skipped"}:
-            return None
-        raise BudgetDenied("capacity_state_invalid")
-    if (operation.provider not in {"openai", "anthropic", "google"} or meeting is None
-            or not design.owner_id or design.owner_id != meeting.owner_id):
-        raise BudgetDenied("capacity_state_invalid")
-    try:
-        return aware(datetime.fromisoformat(payload["lease_expires_at"]))
-    except (KeyError, TypeError, ValueError, OverflowError):
-        raise BudgetDenied("capacity_state_invalid") from None
-
-
 def capacity_delay_seconds(session):
-    """Conservative occupied-capacity bound, not an availability prediction."""
+    """The longest remaining lease of a text call that may still hold a provider slot.
+
+    A conservative occupied-capacity bound, not an availability prediction. It reads text calls only, never an optional
+    subsystem's work (docs/adr/0005). A call whose lease cannot be inspected makes it infinite (capacity_state_invalid):
+    retries and corrections then refuse, but the proposal cutoff never skips optional work on it
+    (protocol.optional_cutoff_reached).
+    """
     now = utcnow()
     delays = [0.0]
     for attempt in _authorized_attempts(session):
@@ -118,15 +97,6 @@ def capacity_delay_seconds(session):
         except BudgetDenied:
             return float("inf")
         delays.append(max(0.0, (expiry - now).total_seconds()))
-    for operation, design, meeting in session.execute(select(DesignOperation, DesignSession, Meeting).outerjoin(DesignSession, DesignSession.id == DesignOperation.session_id).outerjoin(Meeting, Meeting.id == DesignSession.meeting_id)):
-        try:
-            expiry = _visual_capacity_expiry(operation, design, meeting)
-        except BudgetDenied:
-            return float("inf")
-        if expiry is _UNKNOWN_VISUAL_EXPIRY:
-            return float("inf")
-        if expiry is not None:
-            delays.append(max(0.0, (expiry - now).total_seconds()))
     return max(delays)
 
 
@@ -211,6 +181,10 @@ def attempt_capacity_provider(session, attempt):
 
 
 def provider_capacity_available(session, provider, *, mandatory=False):
+    """Whether a text call to ``provider`` may take a slot: three text calls in flight globally, two per provider.
+
+    Only text calls hold these slots (docs/adr/0005): an optional subsystem's work waits for them, never the reverse.
+    """
     if not mandatory and session.scalar(select(Run.id).where(Run.status == "running", Run.stage.in_(["synthesis", "audit"])).limit(1)):
         # Existing calls retain their leases; new optional work cannot take the
         # slot a ready mandatory final stage is waiting to acquire.
@@ -218,9 +192,4 @@ def provider_capacity_available(session, provider, *, mandatory=False):
     pending = [attempt for attempt in _authorized_attempts(session) if attempt_occupies_capacity(session, attempt)]
     if any(attempt_capacity_provider(session, attempt) is None for attempt in pending):
         return False
-    images = []
-    for operation, design, meeting in session.execute(select(DesignOperation, DesignSession, Meeting).outerjoin(DesignSession, DesignSession.id == DesignOperation.session_id).outerjoin(Meeting, Meeting.id == DesignSession.meeting_id)):
-        expiry = _visual_capacity_expiry(operation, design, meeting)
-        if expiry is _UNKNOWN_VISUAL_EXPIRY or expiry is not None and expiry > utcnow():
-            images.append(operation)
-    return len(pending) + len(images) < 3 and sum(attempt.provider == provider for attempt in pending + images) < 2
+    return len(pending) < 3 and sum(attempt.provider == provider for attempt in pending) < 2

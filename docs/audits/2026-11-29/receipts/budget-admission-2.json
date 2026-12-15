@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "entry": "budget-admission-2",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_visual.py::test_a_visual_tombstone_cannot_stop_every_text_meeting",
+  "legacy_check": null,
+  "closed_by": "x-budget-admission-2",
+  "inputs": {
+    "sha256": "e5484c33d62ef3bf39f8afb9971fa237429d73615d98ee8e23822e313d206bd7",
+    "files": 1197
+  },
+  "recorded_at": "2026-12-14T23:00:07+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_visual.py::test_a_visual_tombstone_cannot_stop_every_text_meeting"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T22:59:46+00:00",
+      "seconds": 1.084,
+      "nodes": {
+        "backend/tests/register/test_register_visual.py::test_a_visual_tombstone_cannot_stop_every_text_meeting[deleted_mid_call]": "passed",
+        "backend/tests/register/test_register_visual.py::test_a_visual_tombstone_cannot_stop_every_text_meeting[unknown_after_lost_worker]": "passed"
+      },
+      "files": {},
+      "output_sha256": "37640050390670c14bebee949e6b6a9fd78456ca5d80358c552a52970cd96a0c",
+      "output_tail": "..                                                                       [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (55 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 10 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n2 passed, 2 warnings in 0.84s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[now] capacity_delay_seconds=0.0",
+        "--require",
+        "[30 days later] capacity_delay_seconds=0.0",
+        "--require",
+        "[after deletion] owner=owner_local mode=simulated -> status=completed",
+        "--require",
+        "[after both deletions] capacity_delay_seconds=0.0",
+        "--require",
+        "new text meeting intake attempts: ['persisted'",
+        "--forbid",
+        "capacity_delay_seconds=inf",
+        "--forbid",
+        "status=failed",
+        "<kit>/probes/audit/verify/budget-admission-2/test_reproduce_tombstone_e2e.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T22:59:47+00:00",
+      "seconds": 4.036,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "9e083e9488d1cf00f6cfe0e3eaad33f914cf6d4fb2aae8ea2d6167bf687cdc73",
+        "<kit>/probes/audit/verify/budget-admission-2/test_reproduce_tombstone_e2e.py": "483e0b87e3cf9887769aef87171fd75396e39128b8f912acb35285255bfcfbbf"
+      },
+      "output_sha256": "6e2a117ba62c55f684517649eadd89b029e68670c6858a2f9b1cbc3118c92750",
+      "output_tail": "E       AssertionError: assert (0.0 == inf)\nE        +  where inf = float('inf')\n\nbackend/tests/test_kitprobe_reproduce_tombstone_e2e.py:263: AssertionError\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (55 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 10 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n=========================== short test summary info ============================\nFAILED backend/tests/test_kitprobe_reproduce_tombstone_e2e.py::test_A_delete_meeting_via_api_while_generation_in_flight - AssertionError: assert 0.0 == inf\n +  where inf = float('inf')\nFAILED backend/tests/test_kitprobe_reproduce_tombstone_e2e.py::test_B_lost_worker_then_meeting_deleted_later - AssertionError: assert (0.0 == inf)\n +  where inf = float('inf')\nFAILED backend/tests/test_kitprobe_reproduce_tombstone_e2e.py::test_E_three_tombstones_remove_all_mandatory_text_capacity - AssertionError: assert (0.0 == inf)\n +  where inf = float('inf')\n3 failed, 2 passed, 2 warnings in 3.71s\nrun_kit_probe: the probe itself exited 1"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[now] capacity_delay_seconds=0.0",
+        "--require",
+        "[visual disabled] capacity_delay_seconds=0.0",
+        "--require",
+        "text meeting 3 (owner_local, via API Start): completed / protocol_complete",
+        "--require",
+        "text meeting after deletion (owner_test, other owner): completed / protocol_complete",
+        "--require",
+        "[both meetings deleted] capacity_delay_seconds=0.0",
+        "--require",
+        "execute_step x3 -> ['persisted'",
+        "--forbid",
+        "capacity_delay_seconds=inf",
+        "--forbid",
+        "insufficient_independent_proposals",
+        "<kit>/probes/audit/verify/budget-admission-2/probe_e2e_tombstone.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T22:59:51+00:00",
+      "seconds": 2.072,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "9e083e9488d1cf00f6cfe0e3eaad33f914cf6d4fb2aae8ea2d6167bf687cdc73",
+        "<kit>/probes/audit/verify/budget-admission-2/probe_e2e_tombstone.py": "4db5646247acaeab5b6527b042a4177460806e755a5c6f3848e4893e48a4eb8d"
+      },
+      "output_sha256": "40bbde79aa290675c2e758af8d43d9074e3e91b8aab614924e1648ee545e8146",
+      "output_tail": "6b93f455693687325\n   [reconcile] generation 2: changed=1\n   [generation 2 after reconcile] design.status=active | op.payload={'kind': 'generation', 'step_id': 'generation:version_1', 'status': 'unknown', 'dispatch_status': 'done', 'target_version_id': None, 'parent_version_id': None, 'input_hash': None, 'owner_id': 'owner_local', 'session_id': 'design_1f51265f90fb4afca89391f67b25b5a7', 'fence': 0, 'epoch': 1, 'bound_usd': '0.40', 'edit_intent': 'Create the first candidate', 'finding_dispositions': {}, 'queue_accepted_at': '2026-12-14T22:59:53.767683+00:00', 'initial_admission_expires_at': '2026-12-14T23:29:53.767683+00:00', 'review_pool_tag': 'generation:version_1', 'request_hash': '5569586fe2a520bfb8bba79e100a3bc97ce726a01901e655c6ee6da080aad729', 'lease_owner': None, 'lease_expires_at': None, 'receipt': None, 'storage_reservation_id': 'imagestorage_designoperation_8fe14a72e5ba4b16b93f455693687325', 'authorized_at': '2026-12-14T22:59:53.772694+00:00', 'error_code': 'image_worker_lost_after_authorization'} | ledger=('unknown', '0.40')\n   [both sessions active] capacity_delay_seconds=0.0 | provider_capacity_available (optional, mandatory)={'openai': (True, True), 'anthropic': (True, True), 'google': (True, True)}\n   [api] DELETE /api/meetings/meeting_ade02b9b376a4a079f8f9c43b180f648 -> 200 {'meeting_id': 'meeting_ade02b9b376a4a079f8f9c43b180f648', 'access_revoked': True, 'purge_status': 'pending', 'backup_erasure': 'subject_to_configured_retention'}\n   [api] DELETE /api/meetings/meeting_beefcbbba49849138d4d5d04fc825bde -> 200 {'meeting_id': 'meeting_beefcbbba49849138d4d5d04fc825bde', 'access_revoked': True, 'purge_status': 'pending', 'backup_erasure': 'subject_to_configured_retention'}\n   [both meetings deleted] capacity_delay_seconds=0.0 | provider_capacity_available (optional, mandatory)={'openai': (True, True), 'anthropic': (True, True), 'google': (True, True)}\n   [text, inf delay patched to 0] intake (openai) execute_step x3 -> ['persisted', 'settled', 'settled']"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "== image op outcome unknown at delete",
+        "--require",
+        "capacity_delay_seconds = 0.0 | provider_capacity_available(openai) = True",
+        "--forbid",
+        "= inf",
+        "--forbid",
+        "insufficient_independent_proposals",
+        "<kit>/probes/audit/side/units/budget-admission/probes/probe_visual_tombstone_outage.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T22:59:54+00:00",
+      "seconds": 1.047,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "9e083e9488d1cf00f6cfe0e3eaad33f914cf6d4fb2aae8ea2d6167bf687cdc73",
+        "<kit>/probes/audit/side/units/budget-admission/probes/probe_visual_tombstone_outage.py": "b0f60861bf9d0f4e65ed8eebf150d2bf2246f10e3a68769d4bc70e708870bb07"
+      },
+      "output_sha256": "e391c582f97044237aead98f3a26dab03f142d5b0f65c859199421921f92f556",
+      "output_tail": "== image op outcome unknown at delete\n   tombstone payload: {'status': 'unknown', 'fence': 0, 'epoch': 1, 'bound_usd': '0.40'} | session status: deleted\n   capacity_delay_seconds = 0.0 | provider_capacity_available(openai) = True\n   text meeting 1 (owner_test, unrelated meeting): completed / protocol_complete\n        intake    openai    succeeded None\n        proposal  openai    succeeded None\n        proposal  anthropic succeeded None\n        proposal  google    succeeded None\n        synthesis openai    succeeded None\n        audit     anthropic succeeded None\n        step.skipped events: []\n   text meeting 2 (owner_test, unrelated meeting): completed / protocol_complete\n        intake    openai    succeeded None\n        proposal  openai    succeeded None\n        proposal  anthropic succeeded None\n        proposal  google    succeeded None\n        synthesis openai    succeeded None\n        audit     anthropic succeeded None\n   text meeting 3 (owner_test, unrelated meeting): completed / protocol_complete\n        intake    openai    succeeded None\n        proposal  openai    succeeded None\n        proposal  anthropic succeeded None\n        proposal  google    succeeded None\n        synthesis openai    succeeded None\n        audit     anthropic succeeded None"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[C] text run: status=completed",
+        "--forbid",
+        "= inf",
+        "--forbid",
+        "insufficient_independent_proposals",
+        "<kit>/probes/audit/side/tests/slice-6/probes/probe_visual_tombstone_blocks_text.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T22:59:55+00:00",
+      "seconds": 0.951,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "9e083e9488d1cf00f6cfe0e3eaad33f914cf6d4fb2aae8ea2d6167bf687cdc73",
+        "<kit>/probes/audit/side/tests/slice-6/probes/probe_visual_tombstone_blocks_text.py": "4dacd4aa2d81c45b47e3fc3a43c1c4401dd0f15ccb1d0eb56337ab1a9e4cbd33"
+      },
+      "output_sha256": "b58f62ea6d22d05a6d1178e0bfe6a05197698c86f445c69917cb5853acb18832",
+      "output_tail": "ufficient_evidence synthesis_valid=True\nA: tombstone as built by the slice test\n  [A] visual op after image call: status=unknown, ledger=None\n  [A] capacity_delay_seconds = 0.0\n  [A] text run: status=completed stop_reason=protocol_complete\n  [A] steps: [('intake', 'openai', 'succeeded', None), ('proposal', 'openai', 'succeeded', None), ('proposal', 'anthropic', 'succeeded', None), ('proposal', 'google', 'succeeded', None), ('synthesis', 'openai', 'succeeded', None), ('audit', 'anthropic', 'succeeded', None)]\n  [A] report: recommendation=None readiness=insufficient_evidence synthesis_valid=True\nB: tombstone via real image worker\n  [B] visual op after image call: status=failed, ledger=unknown\n  [B] capacity_delay_seconds = 0.0\n  [B] text run: status=completed stop_reason=protocol_complete\n  [B] steps: [('intake', 'openai', 'succeeded', None), ('proposal', 'openai', 'succeeded', None), ('proposal', 'anthropic', 'succeeded', None), ('proposal', 'google', 'succeeded', None), ('synthesis', 'openai', 'succeeded', None), ('audit', 'anthropic', 'succeeded', None)]\n  [B] report: recommendation=None readiness=insufficient_evidence synthesis_valid=True\nC: worker killed mid image call, meeting deleted, reconcilers run\n  [C] visual op after image call: status=authorized, ledger=reserved\n  [C] one week later: capacity_delay_seconds = 0.0\n  [C] tombstone after purge + reconcilers: {'status': 'authorized', 'fence': 0, 'epoch': 1, 'bound_usd': '0.40', 'request_hash': '36db2a9399cb1ffeee263784660e788dbdf2c9bfd88973ecf02b11afb3ae80cd'}\n  [C] capacity_delay_seconds = 0.0\n  [C] text run: status=completed stop_reason=protocol_complete\n  [C] steps: [('intake', 'openai', 'succeeded', None), ('proposal', 'openai', 'succeeded', None), ('proposal', 'anthropic', 'succeeded', None), ('proposal', 'google', 'succeeded', None), ('synthesis', 'openai', 'succeeded', None), ('audit', 'anthropic', 'succeeded', None)]\n  [C] report: recommendation=None readiness=insufficient_evidence synthesis_valid=True"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "capacity_delay_seconds() = 0.0",
+        "--require",
+        "unrelated owner's meeting: status=completed",
+        "--forbid",
+        "mandatory_finish_cutoff",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_capacity_inf_cutoff.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T22:59:56+00:00",
+      "seconds": 0.481,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "9e083e9488d1cf00f6cfe0e3eaad33f914cf6d4fb2aae8ea2d6167bf687cdc73",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_capacity_inf_cutoff.py": "aa93908f81b2f0f7e496e0982062c403078e5056caabfd762b6a8a05612c5b87"
+      },
+      "output_sha256": "003a56ca0aca2bae95f483359fa48ada07d535990ee78ca7907e0c966a9670bf",
+      "output_tail": "run_kit_probe: the probe itself exited 0\ncapacity_delay_seconds() = 0.0\nunrelated owner's meeting: status=completed stop_reason=protocol_complete\n   intake    openai    succeeded None\n   proposal  openai    succeeded None\n   proposal  anthropic succeeded None\n   proposal  google    succeeded None\n   synthesis openai    succeeded None\n   audit     anthropic succeeded None"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[probe] next meeting: status=completed",
+        "<kit>/probes/audit/side/tests/slice-6/probes/pytest_probes/test_probe_text_deletion_next_meeting.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T22:59:56+00:00",
+      "seconds": 1.269,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "9e083e9488d1cf00f6cfe0e3eaad33f914cf6d4fb2aae8ea2d6167bf687cdc73",
+        "<kit>/probes/audit/side/tests/slice-6/probes/pytest_probes/test_probe_text_deletion_next_meeting.py": "49e5c3d82ffdc7ce29823e5da091319e880bdec61d79b9fbff58b7ef56e70d52"
+      },
+      "output_sha256": "7c6010cf5bb72cb6c44cf909801ac881835d2d7ea7ba1a2a4f824a23cb7f22b7",
+      "output_tail": "run_kit_probe: the probe itself exited 0\n\n[probe] capacity_delay_seconds after deletion = 0.0\n[probe] next meeting: status=completed stop_reason=protocol_complete\n[probe] next meeting steps: [('intake', 'openai', 'succeeded', None), ('proposal', 'openai', 'succeeded', None), ('proposal', 'anthropic', 'succeeded', None), ('proposal', 'google', 'succeeded', None), ('synthesis', 'openai', 'succeeded', None), ('audit', 'anthropic', 'succeeded', None)]\n.\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (55 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 10 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 1.01s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_capacity_isolation.py",
+        "backend/tests/test_visual_capacity_mutation_regressions.py",
+        "backend/tests/test_capacity_corruption_mutation_regressions.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T22:59:57+00:00",
+      "seconds": 6.338,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "265a2cdee070b4098d865dd8db0e86748f1a094fbe82d46aeeec44acc5ce9f85",
+      "output_tail": "........................................................................ [ 92%]\n......                                                                   [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (55 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 10 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n78 passed, 2 warnings in 5.92s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "env",
+        "ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/integration/test_audit_runtime_postgres.py::test_a_purge_tombstone_never_touches_text_admission_and_frees_image_capacity_at_its_bound_on_postgres"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T23:00:04+00:00",
+      "seconds": 1.297,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "07a55d9ed34fc3cbab346a3495def5fa65e14cf6546dc2573d336d1685222ae5",
+      "output_tail": "..                                                                       [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (55 expected-failure, 1 requires-live-conformance, 248 needs-port, 55 needs-reproduction, 10 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 1 (1 requires-live-conformance); legacy checks 0\n2 passed, 2 warnings in 1.05s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--scenarios",
+        "chaos_0_no_fault,chaos_2_purge_tombstone"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-14T23:00:05+00:00",
+      "seconds": 1.931,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "d41cdfba15487cd50b5c493690462e5a0941b4a148fecdee8f91ad44f4ea4808",
+      "output_tail": "== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\nTIER 0 GATE PASSED: wire prompts 65ea172b023e unchanged, 2 chaos scenario(s) passed.\nTier 0: 0 scenarios x 100 meetings and 2 chaos scenario(s) in 1.8s on 2 worker processes."
+    }
+  ]
+}

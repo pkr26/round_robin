@@ -4,9 +4,10 @@ IMPROVEMENT_PLAN 5.8 makes a chaos suite part of Tier 0. Later fixes add their
 scenarios to ``CHAOS``, each in the change that makes it pass: fix #3
 (x-complexity-metrics-1, a report ValueError and a poisoned saved dispatch
 state), fix #4 (x-concurrency-durability-1, chaos 7, a worker killed after
-authorization, and chaos 9, a pause that lands mid-call), fix #5 (a purge
-tombstone), fix #6 (ENOSPC and EMFILE), fix #17 (a rule change while saved
-reports exist) and fix #19 (an oversized backup). A scenario injects its fault
+authorization, and chaos 9, a pause that lands mid-call), fix #5
+(x-budget-admission-2, chaos 2, a purge tombstone), fix #6 (ENOSPC and EMFILE),
+fix #17 (a rule change while saved reports exist) and fix #19 (an oversized
+backup). A scenario injects its fault
 into meeting A only (``ChaosContext.patch`` replaces a product function for the
 run and checks ``ChaosContext.a`` itself) and may state what A must show. An
 operator's recovery runs before a dispatcher tick (``ChaosContext.operator``),
@@ -168,6 +169,51 @@ def poisoned_work_never_sent(outcome: dict, alone: dict) -> str | None:
     return "; ".join(problems) or None
 
 
+#: Each tombstone chaos 2 leaves: (kind, provider, status when the meeting was deleted, conservative price in USD).
+TOMBSTONES = (("generation", "openai", "authorized", "0.40"), ("vision", "anthropic", "unknown", "0.10"), ("vision", "google", "unknown", "0.10"))
+
+
+def purge_tombstone(context: ChaosContext) -> None:
+    """Chaos 2 (fix #5, budget-admission-2): with paid visual access on, meeting A's owner deletes another meeting of
+    theirs (DELETE /api/meetings/{id}) while its design's image generation is in flight, after a lost image worker had
+    left the design's two critiques unknown. The deletion's purge (``visual.service.purge_designs``) keeps each
+    unresolved operation as a tombstone without its kind or lease, one for each provider, and keeps its money in the
+    ledger. Before the fix these tombstones made text capacity infinite and full, for every owner and for ever."""
+    from dataclasses import asdict
+    from round_robin.database.models import BudgetOperation, Meeting, utcnow
+    from round_robin.database.visual_models import DesignOperation, DesignSession
+    from round_robin.visual.iterations import VisualState
+    from round_robin.visual.service import purge_designs
+    owner, meeting_id, design_id = context.a.owner, f"{context.a.meeting}_design", f"design_{context.a.run}"
+    now = utcnow()
+    with context.factory.begin() as session:
+        session.add(Meeting(id=meeting_id, owner_id=owner, title="Meeting A's owner's design review"))
+        session.flush()
+        session.add(DesignSession(id=design_id, meeting_id=meeting_id, owner_id=owner, mode="improve", status="active", frozen_brief={},
+                                  recipients=list(PROVIDERS), maximum_usd="2", state=asdict(VisualState("improve", "2", now.timestamp()))))
+        session.flush()
+        for kind, provider, status, bound in TOMBSTONES:
+            identity = f"visual_{kind}_{provider}_{context.a.run}"
+            # What the image worker saved at authorization; a lost worker's call is reconciled to unknown once its 720 s
+            # lease (worker.image_tasks.IMAGE_LEASE_SECONDS) lapses.
+            authorized = now if status == "authorized" else now - timedelta(minutes=13)
+            payload = {"kind": kind, "status": status, "owner_id": owner, "session_id": design_id, "step_id": f"{kind}:version_1",
+                       "fence": 0, "epoch": 1, "bound_usd": bound, "request_hash": "0" * 64, "authorized_at": authorized.isoformat(),
+                       "lease_owner": "imagelease_chaos" if status == "authorized" else None,
+                       "lease_expires_at": (now + timedelta(seconds=720)).isoformat() if status == "authorized" else None}
+            session.add(DesignOperation(id=identity, session_id=design_id, provider=provider, payload=payload))
+            session.add(BudgetOperation(id=identity, run_id=design_id, owner_id=owner, kind=f"visual_{kind}", status="reserved" if status == "authorized" else "unknown",
+                                        reserved_usd=bound, authorized_at=authorized, metadata_json={"model_call": True, "provider": provider, "session_id": design_id}))
+    with context.factory.begin() as session:
+        session.get(Meeting, meeting_id).deleted_at = utcnow()
+        # Resolved, as a configured artifact directory is: purge refuses a storage path with a linked component (macOS /var).
+        purge_designs(session, meeting_id, Path(context.factory.kw["info"]["artifact_directory"]).resolve())
+    with context.factory() as session:
+        left = [row.payload for row in session.scalars(select(DesignOperation).where(DesignOperation.session_id == design_id))]
+    if sorted(payload.get("status") for payload in left) != ["authorized", "unknown", "unknown"] or any("kind" in payload or "lease_expires_at" in payload for payload in left):
+        context.problems.append(f"the purge did not leave the three tombstones without kind or lease: {left}")
+
+
 class WorkerKilled(SystemExit):
     """A worker process killed outright (SIGKILL): execute_step lets SystemExit through, so no receipt is written."""
 
@@ -286,6 +332,10 @@ CHAOS = {scenario.name: scenario for scenario in (
                   "mapping, so every read of A's outbox work raises. The dispatcher never stops: A's work waits and is never sent, A ends "
                   "on its own (failed, insufficient_independent_proposals) after only its intake, and B completes.",
                   "x-complexity-metrics-1", inject=poisoned_dispatch_state, expect_a=poisoned_work_never_sent),
+    ChaosScenario("chaos_2_purge_tombstone", "Meeting A's owner deletes another meeting while its design's image generation is in "
+                  "flight, after a lost image worker left both of its critiques unknown, so purge leaves three tombstones without a kind "
+                  "or lease, one for each provider, with their money still in the ledger. Text admission never reads them: A ends exactly "
+                  "as alone, and B completes.", "x-budget-admission-2", inject=purge_tombstone, expect_a=same_as_alone),
     ChaosScenario("chaos_7_worker_killed_after_authorization", "The worker running meeting A's first proposal is killed after the call "
                   "was authorized and sent, before its receipt, and Celery delivers the task again. The redelivery sends nothing; once the "
                   "150-second lease lapses the proposal fails with worker_lost_after_authorization, its outcome stays unknown, A ends on its "
@@ -489,7 +539,8 @@ def run_meetings(labelled: dict, *, directory: Path, inject=None, broken=()) -> 
         outcomes = {label: outcome(factory, ids, model, stats["worker_errors"].get(label, [])) for label, (ids, model) in meetings.items()}
         from round_robin.database.models import Meeting, Run
         with factory() as session:
-            stats["database"] = {**database_settings(factory), "meetings": session.scalar(select(func.count()).select_from(Meeting)),
+            # Live meetings only: a scenario's fault may be a meeting its owner deleted (chaos 2).
+            stats["database"] = {**database_settings(factory), "meetings": session.scalar(select(func.count()).select_from(Meeting).where(Meeting.deleted_at.is_(None))),
                                  "runs": session.scalar(select(func.count()).select_from(Run))}
         return {"outcomes": outcomes, "dispatcher": stats, "observed": list(context.problems) if context is not None else []}
     finally:

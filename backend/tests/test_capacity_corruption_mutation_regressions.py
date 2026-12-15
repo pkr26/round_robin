@@ -1,3 +1,9 @@
+"""A visual record of any shape never blocks or delays a text call (budget-admission-2; docs/adr/0005).
+
+Text admission once read every design operation, so an uninspectable visual record stopped every text call as
+capacity_state_invalid and a valid image lease added its remaining time to every text cutoff. It now reads text calls
+only; the image worker's own capacity check is where visual records count (test_visual_capacity_mutation_regressions).
+"""
 from datetime import timedelta
 
 import pytest
@@ -27,16 +33,15 @@ def setup_intake_with_visual_record(factory, payload):
 
 
 @pytest.mark.parametrize("payload", [None, [], {"status": "authorized"}, {"status": "authorized", "lease_expires_at": "invalid"}, {}])
-def test_uninspectable_capacity_before_authorization_fails_without_provider_call(factory, payload):
+def test_uninspectable_visual_record_never_blocks_a_text_call(factory, payload):
     run_id, step_id = setup_intake_with_visual_record(factory, payload)
     provider = SimulatedProvider("openai")
     result = execute_step(step_id, session_factory=factory, adapter_registry={"openai": provider})
-    assert result == {"status": "policy_blocked", "code": "capacity_state_invalid"}
-    assert provider.calls == 0
+    assert result["status"] == "persisted" and provider.calls == 1
     with factory() as session:
-        assert session.scalar(select(Attempt).where(Attempt.step_id == step_id)) is None
-        assert not list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run_id, BudgetOperation.kind == "model")))
-        assert session.get(Run, run_id).stop_reason == "capacity_state_invalid"
+        assert session.scalar(select(Attempt.status).where(Attempt.step_id == step_id)) == "succeeded"
+        assert [row.kind for row in session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run_id)) if row.metadata_json.get("model_call") is True] == ["model"]
+        assert session.get(Run, run_id).stop_reason is None
         assert session.get(DesignOperation, "synthetic_visual_operation").payload == payload
 
 
@@ -48,11 +53,12 @@ def test_inspectable_inactive_visual_records_do_not_consume_capacity(factory, st
     assert result["status"] == "persisted" and provider.calls == 1
 
 
-@pytest.mark.parametrize("seconds,expected", [(-1, 0), (30, 30)])
-def test_well_formed_authorized_visual_lease_uses_its_remaining_time(factory, monkeypatch, seconds, expected):
+@pytest.mark.parametrize("seconds", [-1, 30, 720])
+def test_well_formed_authorized_visual_lease_never_delays_text(factory, monkeypatch, seconds):
     now = utcnow()
     setup_intake_with_visual_record(factory, {"status": "authorized", "lease_expires_at": (now + timedelta(seconds=seconds)).isoformat()})
     monkeypatch.setattr(admission, "utcnow", lambda: now)
     with factory() as session:
-        assert admission.capacity_delay_seconds(session) == expected
-        assert admission.provider_capacity_available(session, "openai") is True
+        assert admission.capacity_delay_seconds(session) == 0
+        assert all(admission.provider_capacity_available(session, provider, mandatory=mandatory)
+                   for provider in ("openai", "anthropic", "google") for mandatory in (False, True))
