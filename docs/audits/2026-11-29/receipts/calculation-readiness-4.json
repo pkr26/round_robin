@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "entry": "calculation-readiness-4",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_decisions.py::test_a_provably_over_budget_option_fails_the_budget_with_open_lines",
+  "legacy_check": null,
+  "closed_by": "x-calculation-readiness-4",
+  "inputs": {
+    "sha256": "8a6417ce0694624b2745c0fc379edaee97449dbcb897c2238619dfe6d34baa26",
+    "files": 1270
+  },
+  "recorded_at": "2026-12-15T22:04:14+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_decisions.py::test_a_provably_over_budget_option_fails_the_budget_with_open_lines"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T22:02:42+00:00",
+      "seconds": 3.224,
+      "nodes": {
+        "backend/tests/register/test_register_decisions.py::test_a_provably_over_budget_option_fails_the_budget_with_open_lines": "passed"
+      },
+      "files": {},
+      "output_sha256": "0e16f6fe45a5f539e94a62ea8e16e1cc0a8aa103e2e81adf4002c5664ff0b595",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (47 expected-failure, 1 requires-live-conformance, 243 needs-port, 55 needs-reproduction, 23 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n1 passed in 2.96s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--count",
+        "readiness: no_feasible_option | recommendation: None",
+        "3",
+        "--count",
+        "readiness: insufficient_evidence | recommendation: None",
+        "2",
+        "--count",
+        "readiness: conditional | recommendation: candidate_a",
+        "1",
+        "--count",
+        "budget_verdicts= [('requirement_budget', 'fail', 'deterministic_calculation')]",
+        "11",
+        "--count",
+        "budget_verdicts= [('requirement_budget', 'unknown', 'fixture_assessment')]",
+        "3",
+        "--count",
+        "budget_verdicts= [('requirement_budget', 'pass', 'deterministic_calculation')]",
+        "1",
+        "--count",
+        "budget verdicts observed = ['fail']",
+        "1",
+        "--forbid",
+        "simulation cannot establish it",
+        "<kit>/probes/audit/verify/calculation-readiness-4/probe_verify.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T22:02:45+00:00",
+      "seconds": 0.581,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "ea1968d1f636589ad725dd22fca71f98a659e4204217ae18bc2927def80c6f82",
+        "<kit>/probes/audit/verify/calculation-readiness-4/probe_verify.py": "258681cabfabe8d5f4e1724e6fc4b14b054e9256f508a12274aeb2801f861c6d"
+      },
+      "output_sha256": "96e4a13550e3d62f69e2baeca346559ce534eda06a8d16c50e7218f3a398e710",
+      "output_tail": " at least USD 5000.00. Cobalt Systems costs at least USD 5000.00.\n  next_action: Ask Keep the current approach to quote at most USD 3000.00 over 24 months, including all charges such as installation cost, Monthly maintenance cost, Tax and delivery cost. The cost requirement calls for a price reduction of at least USD 1800.00.\n  next_evidence items saying 'Even its lowest possible total ... exceeds the limit': 12\n    e.g.: Amber Supply has a 24-month current subtotal of USD 5000.00. Even its lowest possible total of USD 5000.00 exceeds the limit of USD 3000.00. The required total is at most USD 3000.\n=== V6 editor default, status quo explicitly $0 (the only option provably within budget)\n  server-added requirements: [] | hard requirements: [('requirement_budget', 'lte', '3000')]\n  candidate_a  total=None known_subtotal=5000.00 budget_verdicts= [('requirement_budget', 'fail', 'deterministic_calculation')]\n  candidate_b  total=None known_subtotal=5000.00 budget_verdicts= [('requirement_budget', 'fail', 'deterministic_calculation')]\n  status_quo   total=0.00 known_subtotal=0.00 budget_verdicts= [('requirement_budget', 'pass', 'deterministic_calculation')]\n  readiness: insufficient_evidence | recommendation: None\n  failed_option_ids: ['candidate_a', 'candidate_b'] | blocker: None\n  readiness_reasons[0]: No defensible preferred option with a feasibility basis has been established.\n  tradeoff: Keep the current approach totals USD 0.00 over 24 months. Amber Supply’s current priced lines already total more than the USD 3000 ceiling over 24 months, before its open cost lines.\n  next_action: Review the failed requirement for Amber Supply.\n  next_evidence items saying 'Even its lowest possible total ... exceeds the limit': 8\n    e.g.: Amber Supply has a 24-month current subtotal of USD 5000.00. Even its lowest possible total of USD 5000.00 exceeds the limit of USD 3000.00. Keep the current approach has a checked 24-month cost of USD 0.00. The required total is at most USD 3000."
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_cost_bounds.py",
+        "backend/tests/test_decisive_report.py",
+        "backend/tests/test_report_integrity.py",
+        "backend/tests/golden/reports/test_golden_reports.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T22:02:45+00:00",
+      "seconds": 23.055,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "2a1d273e863ed0cfe05ad152f1fe18894498a02b48fc5d78a778635bedc42020",
+      "output_tail": "........................................................................ [ 50%]\n........................................................................ [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (47 expected-failure, 1 requires-live-conformance, 243 needs-port, 55 needs-reproduction, 23 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n144 passed, 2 warnings in 21.85s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T22:03:09+00:00",
+      "seconds": 65.428,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "f7d5a6dfb60cc383eefb252960bc298a82caafe5d19eb7cb772d7f941c5d2742",
+      "output_tail": "stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\n== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_10b_protocol_release_while_a_meeting_awaits_input: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 6, 'execute': 12}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 9 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 9 chaos scenario(s) in 65.1s on 8 worker processes."
+    }
+  ]
+}

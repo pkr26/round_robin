@@ -226,7 +226,16 @@ def test_an_outstanding_fee_on_a_noncompetitive_offer_preserves_the_viable_cross
     # variant (within budget at month 12) cannot undercut Amber's same-rate offer.
     assert civic["total"] is None
     assert Decimal(civic["known_subtotal"]) == Decimal(upfront) + 600
-    assert report["recommendation"] is None  # The original incomplete-quote policy still applies.
+    budget = {item["requirement_id"]: item for item in civic["constraint_results"]}["requirement_budget"]
+    if upfront == "5000":
+        # A deliberate policy change (calculation-readiness-4): Civic's lowest possible total, 5600, already exceeds
+        # the 2500 budget, so it fails on its known subtotal and no longer blocks the complete, comparable quotes.
+        assert budget["result"] == "fail" and budget["basis_refs"] == [civic["calculation_id"]]
+        assert report["recommendation"]["option_label"] == "Amber"
+    else:
+        # A known subtotal of 2400 under the budget, with the installation open, proves nothing either way.
+        assert budget["result"] == "unknown" and not budget["basis_refs"]
+        assert report["recommendation"] is None
     question, = report["next_evidence"]
     assert report["next_evidence_count"] == 1
     assert "Civic" in question["question"] and "installation" in question["question"].lower()

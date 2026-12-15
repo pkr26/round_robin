@@ -307,8 +307,10 @@ def test_a_report_published_under_a_newer_policy_version_validates_with_its_own_
 
     with factory() as session:
         old = read_runtime_report(session, report_row(session, older))
-    assert old["algorithm_policy_version"] == "comparable_cost_choices_v2" and old["readiness"] in flip
-    monkeypatch.setattr(reporting, "ALGORITHM_POLICY_VERSION", "comparable_cost_choices_v3")
+    current = reporting.ALGORITHM_POLICY_VERSION
+    release = f"{current}_release_n_plus_1"
+    assert old["algorithm_policy_version"] == current and old["readiness"] in flip
+    monkeypatch.setattr(reporting, "ALGORITHM_POLICY_VERSION", release)
     monkeypatch.setattr(readiness, "derive_readiness", release_n_plus_1)
     monkeypatch.setattr(reporting, "derive_readiness", release_n_plus_1)
     newer = seed(factory, suffix="newer")
@@ -316,7 +318,7 @@ def test_a_report_published_under_a_newer_policy_version_validates_with_its_own_
     with factory() as session:
         new = read_runtime_report(session, report_row(session, newer))
         assert read_runtime_report(session, report_row(session, older)) == old
-    assert new["algorithm_policy_version"] == "comparable_cost_choices_v3" and new["readiness"] == flip[old["readiness"]]
+    assert new["algorithm_policy_version"] == release and new["readiness"] == flip[old["readiness"]]
     context = {"publication": True, "run_id": newer, "allowed_evidence_ids": new["evidence_ids"], "allowed_contribution_ids": new["contribution_ids"]}
     RuntimeDecisionReport.model_validate(new, context=context)
     monkeypatch.undo()

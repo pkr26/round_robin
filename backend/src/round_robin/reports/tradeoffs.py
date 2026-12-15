@@ -53,10 +53,16 @@ def _failed_requirement(brief, row):
                  key=lambda item: item["requirement_id"])
     requirement = next(item for item in brief.hard_requirements if item.id == result["requirement_id"])
     label = _short(row["label"])
-    if requirement.metric == "total_cost" and row["total"] is not None:
+    if requirement.metric == "total_cost":
         target = f"{row['currency']} {requirement.threshold}"
         term = {"lte": "ceiling", "gte": "minimum", "eq": "exact target"}[requirement.operator]
-        fact = f"{_cost_fact(row)}, outside the {target} {term}."
+        if row["total"] is not None:
+            fact = f"{_cost_fact(row)}, outside the {target} {term}."
+        else:
+            # The lower-bound failure of an incomplete quote (orchestration/reporting.py comparison_data); no adviser or
+            # owner verdict can replace a cost limit's result (build_report, research/discussion.py assessment_target).
+            fact = (f"{label}’s current priced lines already total more than the {target} {term} over "
+                    f"{row['horizon_months']} months, before its open cost lines.")
         change = f"A revised {row['horizon_months']}-month total for {label} that meets the {target} {term} would clear this cost requirement."
     else:
         description = _short(requirement.description, 230)

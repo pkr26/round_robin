@@ -1,6 +1,6 @@
 """Saved-record report construction and deterministic comparison policy."""
 
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 import hashlib
 from zoneinfo import ZoneInfo
@@ -8,10 +8,10 @@ from zoneinfo import ZoneInfo
 from round_robin.database.models import utcnow
 from round_robin.reports.readiness import derive_readiness
 from round_robin.reports.insights import comparison_blocker_note, decision_insights
-from round_robin.reports.questions import STANDARD_COST_KINDS, rank_question_worklist
+from round_robin.reports.questions import rank_question_worklist
 from round_robin.reports.tradeoffs import explain_tradeoff
 from round_robin.research.discussion import current_assessments, discussion_issues, expired_quote_refs
-from round_robin.research.calculator import CalculationError, lifecycle_total
+from round_robin.research.calculator import STANDARD_COST_KINDS, CalculationError, cost_bounds, lifecycle_total
 from round_robin.schemas.briefs import DraftBrief
 from round_robin.schemas.contributions import ConstraintResult
 from round_robin.schemas.reports import EssentialDependency, OptionComparison, ReviewCoverage
@@ -22,7 +22,12 @@ from .budget import aware
 #: The decision rules (readiness, cost ranking, objection openings) every new report is published under, recorded in
 #: it as ``algorithm_policy_version``. A change to any of those rules bumps it. A saved report is read as it was
 #: published, so an older version is never re-derived with today's rules (reports/read_adapters.py; docs/adr/0012).
-ALGORITHM_POLICY_VERSION = "comparable_cost_choices_v2"
+#: v3: a cost limit fails on an incomplete quote when even its lowest possible total breaks it (comparison_data).
+ALGORITHM_POLICY_VERSION = "comparable_cost_choices_v3"
+
+#: The reason a hard requirement that no calculation settles keeps until an accepted adviser's or owner's assessment
+#: replaces it (build_report). It is accurate in either mode, unlike the former "simulation cannot establish it".
+UNASSESSED_REASON = "This requirement needs supplied evidence or the owner's verification; the entered inputs alone do not establish it."
 
 
 def _display(value, maximum):
@@ -46,7 +51,15 @@ def comparison_as_of(run, *, at=None):
 
 
 def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
+    """Each option's lifecycle calculation and its deterministic verdict on every hard requirement.
+
+    A cost limit is checked against a complete total. An incomplete quote fails an at-most or exact limit when even its
+    lowest possible total breaks it (research/calculator.py cost_bounds: the total of its current priced lines, when no
+    open entry can lower it); otherwise its result stays unknown (calculation-readiness-4).
+    """
     comparisons, calculations = [], []
+    # One valuation day for every option, the default lifecycle_total itself would take.
+    as_of = as_of if as_of is not None else datetime.now(timezone.utc).date()
     for option in brief.options:
         if brief.horizon_months is None:
             continue
@@ -67,17 +80,28 @@ def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
             continue
         calculations.append(calculation.model_dump(mode="json"))
         constraints = []
+        bounds = None
         for requirement in brief.hard_requirements:
-            result = "unknown"
-            reason = "This requirement needs supplied evidence or human verification; simulation cannot establish it."
-            refs = []
-            if requirement.metric == "total_cost" and calculation.output is not None and requirement.threshold is not None:
-                left, right = Decimal(calculation.output), Decimal(requirement.threshold)
-                passes = {"lte": left <= right, "gte": left >= right, "eq": left == right}.get(requirement.operator)
-                if passes is not None:
-                    result = "pass" if passes else "fail"
-                    reason = f"Checked {brief.horizon_months}-month cost {left} {brief.currency} {requirement.operator} {right} {brief.currency}."
-                    refs = [calculation.id]
+            result, reason, refs = "unknown", UNASSESSED_REASON, []
+            if requirement.metric == "total_cost" and requirement.threshold is not None:
+                right = Decimal(requirement.threshold)
+                if calculation.output is not None:
+                    left = Decimal(calculation.output)
+                    passes = {"lte": left <= right, "gte": left >= right, "eq": left == right}.get(requirement.operator)
+                    if passes is not None:
+                        result = "pass" if passes else "fail"
+                        reason = f"Checked {brief.horizon_months}-month cost {left} {brief.currency} {requirement.operator} {right} {brief.currency}."
+                        refs = [calculation.id]
+                else:
+                    reason = f"The {brief.horizon_months}-month total is incomplete, so this requirement is not settled until its missing cost entries are confirmed."
+                    if requirement.operator in {"lte", "eq"}:
+                        if bounds is None:
+                            bounds = cost_bounds(option, brief.currency, brief.horizon_months, as_of=as_of)
+                        if bounds.lower is not None and bounds.lower > right:
+                            limit = "the limit of" if requirement.operator == "lte" else "the required total of"
+                            result, refs = "fail", [calculation.id]
+                            reason = (f"Even the lowest possible {brief.horizon_months}-month cost, {bounds.lower:f} {brief.currency}, exceeds {limit} "
+                                      f"{right} {brief.currency}: the current priced lines already total that, and nothing still open can lower it.")
             constraints.append(ConstraintResult(requirement_id=requirement.id, result=result, reason=reason, basis_refs=refs, method="deterministic_calculation" if refs else "fixture_assessment").model_dump(mode="json"))
         comparisons.append(OptionComparison(option_id=option.id, label=option.label, role=option.role, total=calculation.output, known_subtotal=calculation.known_subtotal, missing_components=calculation.missing_components, currency=brief.currency, horizon_months=brief.horizon_months, constraint_results=[ConstraintResult.model_validate(item) for item in constraints], calculation_id=calculation.id, caveat="Entered costs are arithmetic inputs, not independently verified supplier facts.").model_dump(mode="json"))
     return comparisons, calculations

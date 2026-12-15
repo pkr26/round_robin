@@ -412,11 +412,17 @@ def test_a_provably_over_budget_option_fails_the_budget_with_open_lines():
                          horizon=24, budget="3000").model_dump(mode="json")
     report = publish_stub(brief, chosen="candidate_a", resolve=True)
     rows = {row["option_id"]: row for row in report["comparison"]}
-    assert rows["candidate_a"]["total"] is None and rows["candidate_a"]["known_subtotal"] == "5000.00"
-    budget = {item["requirement_id"]: item["result"] for item in rows["candidate_a"]["constraint_results"]}["requirement_budget"]
-    assert_corrected(budget == "fail", "A known non-negative subtotal of USD 5000 against a USD 3000 budget is reported as an unknown budget result")
+    for option_id in ("candidate_a", "candidate_b"):
+        assert rows[option_id]["total"] is None and rows[option_id]["known_subtotal"] == "5000.00"
+        budget = {item["requirement_id"]: item for item in rows[option_id]["constraint_results"]}["requirement_budget"]
+        assert_corrected(budget["result"] == "fail",
+                         f"A known non-negative subtotal of USD 5000 against a USD 3000 budget is reported as an unknown budget result ({option_id})")
+        assert_corrected(budget["basis_refs"] == [rows[option_id]["calculation_id"]], f"The budget failure of {option_id} does not cite its calculation")
     assert_corrected((report.get("recommendation") or {}).get("option_id") != "candidate_a",
                      "A provably over-budget option stays the headline recommendation")
+    assert_corrected(report["readiness"] == "no_feasible_option",
+                     f"Two offers that both provably break the budget are published as {report['readiness']}, not no_feasible_option")
+    assert_corrected("simulation cannot establish it" not in json.dumps(report), "A live report says 'simulation cannot establish it'")
 
 
 def attested_brief(**changes) -> dict:

@@ -3,12 +3,11 @@
 from dataclasses import dataclass
 from decimal import Context, Decimal, Inexact, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, localcontext
 
-from round_robin.research.calculator import CalculationError, lifecycle_total
+from round_robin.research.calculator import STANDARD_COST_KINDS, LINE_AMOUNT_LIMIT, cost_bounds, cost_interval
 from round_robin.research.currencies import minor_units
 from round_robin.schemas.common import checked_decimal
 
 
-STANDARD_COST_KINDS = ("upfront", "installation", "recurring", "maintenance", "tax_delivery")
 _INFINITY = Decimal("Infinity")
 _ZERO = Decimal(0)
 _RELATION = {"lte": "at most", "gte": "at least", "eq": "exactly"}
@@ -56,48 +55,41 @@ class _Quote:
     upper: Decimal
 
 
-def _cost_gaps(option, row, as_of):
+def _cost_gaps(option, row, entries):
+    """One request per open entry (research/calculator.py open_costs), then the option-level gaps."""
     gaps = []
-    expired_groups = {}
     labels = [component.label.casefold() for component in option.cost_components]
-    for component in option.cost_components:
-        direction = -1 if component.kind == "discount" else 1
-        if Decimal(component.quantity) == 0:
-            direction = 0
+
+    def subject_of(component):
         subject = component.label
         if labels.count(subject.casefold()) > 1:
             subject += f" (line {component.id})"
-        units = Decimal(component.quantity) * (row["horizon_months"] if component.frequency == "monthly" else 1)
-        if component.quote_valid_until and component.quote_valid_until < as_of:
-            key = (component.source_ref, component.quote_valid_until)
-            expired_groups.setdefault(key, []).append((component, direction, subject, units))
-            continue
-        frequency = "monthly" if component.frequency == "monthly" else "one-time"
-        if component.status == "excluded":
-            question = f"What amount, if any, applies to {subject} for {option.label}? The quote excludes it."
-            detail = "Confirm the applicable amount or document why this excluded entry does not apply."
-        elif component.status == "included" and component.amount is None:
-            question = f"What is the {subject} amount for {option.label}?"
-            detail = f"The entered quote records this amount as unknown. {component.unknown_reason}"
-        else:
-            continue
-        detail += f" Confirm the {frequency} amount in {component.currency} and quantity {component.quantity}."
-        gaps.append(CostGap(question, detail, (component.source_ref,), direction, 0, units, component.frequency,
-                            subject=subject, line_label=component.label))
+        return subject
 
-    for (source_ref, expiry), entries in expired_groups.items():
-        names = ", ".join(sorted(name for _, _, name, _ in entries))
-        priced = [entry for entry in entries if entry[1]]
-        subject = ", ".join(sorted(entry[2] for entry in priced)) or names
-        directions = {entry[1] for entry in priced}
-        direction = next(iter(directions), 0) if len(directions) <= 1 else None
-        question = f"Can {option.label} renew the quote for {_excerpt(subject, 620)} that expired on {expiry}?"
+    for entry in entries:
+        if entry.expiry is None:
+            component, = entry.lines
+            subject = subject_of(component)
+            frequency = "monthly" if component.frequency == "monthly" else "one-time"
+            if component.status == "excluded":
+                question = f"What amount, if any, applies to {subject} for {option.label}? The quote excludes it."
+                detail = "Confirm the applicable amount or document why this excluded entry does not apply."
+            else:
+                question = f"What is the {subject} amount for {option.label}?"
+                detail = f"The entered quote records this amount as unknown. {component.unknown_reason}"
+            detail += f" Confirm the {frequency} amount in {component.currency} and quantity {component.quantity}."
+            gaps.append(CostGap(question, detail, (component.source_ref,), entry.direction, 0, entry.units, component.frequency,
+                                subject=subject, line_label=component.label))
+            continue
+        names = ", ".join(sorted(subject_of(line) for line in entry.lines))
+        subject = ", ".join(sorted(subject_of(line) for line in entry.priced)) or names
+        question = f"Can {option.label} renew the quote for {_excerpt(subject, 620)} that expired on {entry.expiry}?"
         detail = f"Supply current amounts, exclusions and applicability for {names}, with a new validity date."
-        ancillary = all(entry[0].status == "not_applicable" for entry in entries)
-        single = priced[0] if len(priced) == 1 else None
-        gaps.append(CostGap(question, _excerpt(detail, 1800), (source_ref,), direction, int(ancillary),
-                            single[3] if single else None, single[0].frequency if single else None,
-                            subject=subject, expiry=str(expiry), line_label=single[0].label if single else ""))
+        ancillary = all(line.status == "not_applicable" for line in entry.lines)
+        single = entry.priced[0] if len(entry.priced) == 1 else None
+        gaps.append(CostGap(question, _excerpt(detail, 1800), (entry.lines[0].source_ref,), entry.direction, int(ancillary),
+                            entry.units, single.frequency if single else None,
+                            subject=subject, expiry=str(entry.expiry), line_label=single.label if single else ""))
 
     if row["known_subtotal"] is None:
         question = f"Can {option.label} provide corrected cost inputs for a total in {row['currency']}?"
@@ -118,19 +110,17 @@ def _cost_gaps(option, row, as_of):
     return gaps
 
 
-def _current_subtotal(option, row, as_of):
+def _current_subtotal(option, row, as_of, bounds=None):
+    """The current known subtotal and whether it kept every input digit (research/calculator.py cost_bounds).
+
+    A historical lifecycle subtotal includes expired known amounts; this one leaves them out, so it can bound a cost.
+    The flag lets an exact unit price be quoted only when the subtotal retained all input precision.
+    """
     if row["known_subtotal"] is None:
         return None, False
-    current = [part for part in option.cost_components if part.quote_valid_until is None or part.quote_valid_until >= as_of]
-    # A historical lifecycle subtotal includes expired known amounts. Remove
-    # them before deriving a cost bound. Keep the rounding flag so an exact
-    # unit price is quoted only when the subtotal retained all input precision.
-    try:
-        calc = lifecycle_total(option.model_copy(update={"cost_components": current}), row["horizon_months"],
-                               row["currency"], calculation_id=row["calculation_id"], as_of=as_of)
-        return Decimal(calc.known_subtotal), not calc.flags
-    except (CalculationError, ValueError):
-        return None, False
+    if bounds is None:
+        bounds = cost_bounds(option, row["currency"], row["horizon_months"], as_of=as_of)
+    return bounds.subtotal, bounds.exact
 
 
 def _cost_limits(requirements, currency):
@@ -158,18 +148,13 @@ def _can_cross(requirement, lower, upper):
 
 
 def _range(subtotal, gaps):
-    if subtotal is None:
-        return _ZERO, _INFINITY
-    with localcontext() as context:
-        context.prec = 64
-        lower = upper = subtotal
-        for gap in gaps:
-            maximum = _INFINITY if gap.units is None else Decimal("1e12") * gap.units
-            if gap.direction in {None, -1}:
-                lower = max(_ZERO, lower - maximum)
-            if gap.direction in {None, 1}:
-                upper += maximum
-        return lower, upper
+    """The cost interval with these gaps open (research/calculator.py cost_interval), with no limit as 0 or Infinity.
+
+    An open charge with a unit count is capped at the largest amount a line can hold, so ranking can compare intervals.
+    An open discount removes the lower limit, as it does for the report's cost verdicts.
+    """
+    lower, upper = cost_interval(subtotal, [(gap.direction, gap.units) for gap in gaps], charge_limit=LINE_AMOUNT_LIMIT)
+    return (_ZERO if lower is None else lower), (_INFINITY if upper is None else upper)
 
 
 def _spans_price(lower, upper, peer_cost):
@@ -328,8 +313,11 @@ def _ranked_questions(brief, comparisons, insights, as_of, chosen):
     fixed_failures = {}
     for row in comparisons:
         identity = row["option_id"]
-        gaps = _cost_gaps(options[identity], row, as_of)
-        subtotal, exact = _current_subtotal(options[identity], row, as_of)
+        # The option's open entries, current subtotal and interval arithmetic are those behind its cost verdict
+        # (orchestration/reporting.py comparison_data), so "Even its lowest possible total" rests on the same bound.
+        bounds = cost_bounds(options[identity], row["currency"], row["horizon_months"], as_of=as_of)
+        gaps = _cost_gaps(options[identity], row, bounds.open)
+        subtotal, exact = _current_subtotal(options[identity], row, as_of, bounds)
         lower, upper = _range(subtotal, gaps)
         quotes[identity] = _Quote(gaps, subtotal, exact, lower, upper)
         interval = max(lower, cost_min), min(upper, cost_max)

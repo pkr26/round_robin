@@ -1,17 +1,23 @@
 """Bounded Decimal arithmetic; formulas are descriptive output, never executable input."""
 
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Context, Decimal, Inexact, InvalidOperation, Overflow, ROUND_HALF_EVEN, localcontext
-from typing import Literal, Self
+from typing import Iterable, Literal, Self
 
 from pydantic import Field, model_validator
 
-from round_robin.schemas.briefs import Option
+from round_robin.schemas.briefs import CostComponent, Option
 from round_robin.schemas.common import Contract, checked_decimal
 from round_robin.schemas.evidence import Calculation, CalculationInput
 from .currencies import minor_units
 
 MAX_INTERMEDIATE = Decimal("1e30")
+#: The charge categories a complete quote states, each as an amount or as not applicable. An option without a line of
+#: one of these kinds may still owe that charge, so its entered lines cannot prove the charge zero.
+STANDARD_COST_KINDS = ("upfront", "installation", "recurring", "maintenance", "tax_delivery")
+#: The largest amount one cost line can hold per unit (schemas/common.py ``money``).
+LINE_AMOUNT_LIMIT = Decimal("1000000000000")
 
 
 class CalculationError(ValueError):
@@ -153,6 +159,134 @@ def lifecycle_total(option: Option, horizon_months: int, currency: str, *, calcu
         flags = ["final currency rounding"] if context.flags[Inexact] else []
         known = format(rounded, f".{places}f")
     return Calculation(id=calculation_id, label=f"{_label(option.label, 470)}: {horizon_months}-month cost", operation="lifecycle_total", inputs=inputs, formula=" ".join(terms).lstrip("+ ") or "No included cost amounts", output=None if missing else known, unit=currency, currency=currency, horizon_months=horizon_months, rounding=f"{currency} minor unit ({places} decimal places), ROUND_HALF_EVEN (after exact component arithmetic)", flags=flags, missing_components=missing, known_subtotal=known)
+
+
+# --- What an incomplete quote proves (calculation-readiness-4) ------------------------------------------------------
+#
+# A quote with open lines has no total, but its current priced lines can still bound one. Every amount is a nonnegative
+# decimal (schemas/common.py) and only a discount subtracts (lifecycle_total), so an open charge can only raise the total
+# and an open discount can only lower it. The report's cost verdicts (orchestration/reporting.py comparison_data) and its
+# question ranking (reports/questions.py) take the open entries, the current subtotal and the interval arithmetic from
+# here, so a failed cost limit and the questions' "lowest possible total" come from one lower bound.
+
+
+def cost_direction(component: CostComponent) -> int:
+    """How an amount on this line moves the total: 1 for a charge, -1 for a discount, 0 when its quantity is zero."""
+    if Decimal(component.quantity) == 0:
+        return 0
+    return -1 if component.kind == "discount" else 1
+
+
+def charged_units(component: CostComponent, horizon_months: int) -> Decimal:
+    """How many times the total counts the line's amount: its quantity, times the horizon's months for a monthly line."""
+    return Decimal(component.quantity) * (horizon_months if component.frequency == "monthly" else 1)
+
+
+@dataclass(frozen=True)
+class OpenCost:
+    """An entry that can still change an option's total.
+
+    It is either one current line whose amount is unknown or that the quote excludes, or the renewal of every line that
+    one expired quote covered: the lines that share a source and an expiry date, whatever their status, because a current
+    quote may price, exclude or apply each of them differently.
+    """
+
+    lines: tuple[CostComponent, ...]
+    #: The lines whose amount can move the total (a nonzero quantity).
+    priced: tuple[CostComponent, ...]
+    #: 1 if the entry can only raise the total, -1 if it can only lower it, 0 if it cannot move it, and None if it can
+    #: move it either way (the renewal of a quote that covered both charges and discounts).
+    direction: int | None
+    #: The charged units of its one priced line, or None when it has several or none.
+    units: Decimal | None
+    #: The date its quote expired, for the renewal of an expired quote.
+    expiry: date | None = None
+
+
+def open_costs(option: Option, horizon_months: int, *, as_of: date) -> list[OpenCost]:
+    """The option's open entries: its unknown or excluded current lines in order, then one per expired quote."""
+    if type(as_of) is not date:
+        raise CalculationError("Quote freshness requires an explicit calendar date")
+    entries, expired = [], {}
+    for component in option.cost_components:
+        if component.quote_valid_until is not None and component.quote_valid_until < as_of:
+            expired.setdefault((component.source_ref, component.quote_valid_until), []).append(component)
+        elif component.status == "excluded" or component.status == "included" and component.amount is None:
+            direction = cost_direction(component)
+            entries.append(OpenCost((component,), (component,) if direction else (), direction, charged_units(component, horizon_months)))
+    for (_, expiry), lines in expired.items():
+        priced = tuple(line for line in lines if cost_direction(line))
+        directions = {cost_direction(line) for line in priced}
+        direction = next(iter(directions), 0) if len(directions) <= 1 else None
+        entries.append(OpenCost(tuple(lines), priced, direction, charged_units(priced[0], horizon_months) if len(priced) == 1 else None, expiry))
+    return entries
+
+
+def cost_interval(subtotal: Decimal | None, moves: Iterable[tuple[int | None, Decimal | None]], *,
+                  charge_limit: Decimal | None = None) -> tuple[Decimal | None, Decimal | None]:
+    """The lowest and highest totals that a known subtotal can reach once its open entries are settled.
+
+    Each move is an entry's ``(direction, units)``. None stands for no limit on that side. The lower bound has none once
+    any move can lower the total: only the input ceiling limits an unknown discount, and a lowest possible total never
+    rests on that ceiling. The upper bound has none once any move can raise it, unless ``charge_limit`` caps each raising
+    move that has a unit count at that amount per unit. Question ranking passes ``LINE_AMOUNT_LIMIT`` so that its
+    intervals stay finite; cost_bounds, which the verdicts use, passes no cap.
+    """
+    if subtotal is None:
+        return None, None
+    lower = upper = subtotal
+    with localcontext(Context(prec=64, rounding=ROUND_HALF_EVEN)):
+        for direction, units in moves:
+            if direction in {None, -1}:
+                lower = None
+            if direction in {None, 1} and upper is not None:
+                upper = None if charge_limit is None or units is None else upper + charge_limit * units
+    return lower, upper
+
+
+@dataclass(frozen=True)
+class CostBounds:
+    """What an option's entered lines prove about its lifecycle total at a horizon, on a date."""
+
+    #: The current known subtotal: the included, priced lines whose quotes have not expired, net of their discounts and
+    #: rounded as lifecycle_total rounds. None when lifecycle_total refuses the lines (for example mixed currencies, or
+    #: discounts larger than the charges they reduce).
+    subtotal: Decimal | None
+    #: True when the subtotal kept every input digit (no final currency rounding).
+    exact: bool
+    #: The lowest total that a settlement of the open entries can give: the subtotal, or None (no lower limit) when an
+    #: open entry can lower the total, such as an unknown, excluded or expired discount, or when there is no subtotal.
+    lower: Decimal | None
+    #: The highest such total: the subtotal, or None (no upper limit) when an open entry, a missing standard charge
+    #: category or the lack of any included or excluded line can raise it, or when there is no subtotal.
+    upper: Decimal | None
+    #: The open entries, as open_costs gives them.
+    open: tuple[OpenCost, ...]
+
+
+def cost_bounds(option: Option, currency: str, horizon_months: int, *, as_of: date) -> CostBounds:
+    """Bound the option's total at ``horizon_months`` from its current priced lines, as of ``as_of``.
+
+    If lifecycle_total refuses the option's lines, or its current lines alone, there is no subtotal and neither bound.
+    Otherwise the lower bound is the current known subtotal unless an open entry can lower the total, and the upper bound
+    is the same subtotal unless something can raise it. ``as_of`` must be a calendar date (CalculationError otherwise).
+    """
+    entries = tuple(open_costs(option, horizon_months, as_of=as_of))
+    current = [part for part in option.cost_components if part.quote_valid_until is None or part.quote_valid_until >= as_of]
+    try:
+        lifecycle_total(option, horizon_months, currency, calculation_id="calc_cost_bounds", as_of=as_of)
+        calculation = lifecycle_total(option.model_copy(update={"cost_components": current}), horizon_months, currency,
+                                      calculation_id="calc_cost_bounds", as_of=as_of)
+    except (CalculationError, ValueError):
+        return CostBounds(None, False, None, None, entries)
+    moves = [(entry.direction, entry.units) for entry in entries]
+    present = {part.kind for part in option.cost_components}
+    moves.extend((1, None) for kind in STANDARD_COST_KINDS if kind not in present)
+    if not any(part.status in {"included", "excluded"} for part in option.cost_components):
+        moves.append((1, None))
+    subtotal = Decimal(calculation.known_subtotal)
+    lower, upper = cost_interval(subtotal, moves)
+    return CostBounds(subtotal, not calculation.flags, lower, upper, entries)
 
 
 def cost_schedule(option: Option, currency: str, *, as_of: date) -> tuple[Decimal, Decimal]:
