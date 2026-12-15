@@ -377,7 +377,7 @@ def test_a_manual_retry_after_a_refused_automatic_retry_sends_the_ladders_rung(a
     with monkeypatch.context() as patch:
         if refusal == "capacity":
             # Every provider slot looks held for longer than the run has left.
-            patch.setattr(tasks, "capacity_delay_seconds", lambda session: 10_000.0)
+            patch.setattr(tasks, "capacity_delay_seconds", lambda session, run_id=None: 10_000.0)
         drain(api_factory, registry)
     with api_factory() as session:
         run = session.get(Run, run_id)
@@ -421,7 +421,7 @@ def test_a_truncated_step_with_no_rung_left_offers_no_manual_retry(api_factory, 
     cap = frozen["stages"]["audit"]["max_output_tokens"]
     registry = {name: VendorAdviser(name, lambda request, n: request.stage == "audit", bound=cap, efforts=["low"]) for name in PROVIDERS}
     with monkeypatch.context() as patch:
-        patch.setattr(tasks, "capacity_delay_seconds", lambda session: 10_000.0)
+        patch.setattr(tasks, "capacity_delay_seconds", lambda session, run_id=None: 10_000.0)
         drain(api_factory, registry)
     with api_factory() as session:
         run = session.get(Run, run_id)
@@ -490,7 +490,7 @@ def test_after_any_truncation_the_steps_next_request_differs_or_it_is_never_sent
                 "reason": "max_output_tokens", "output_tokens": sent[0], "reasoning_tokens": int(sent[0] * share), "max_output_tokens": sent[0],
                 "output_token_limit": min(bound, MAX_OUTPUT_TOKENS_CEILING), "reasoning_effort": sent[1], "reasoning_efforts": accepted})
             with pytest.MonkeyPatch.context() as patch:
-                patch.setattr(tasks, "capacity_delay_seconds", lambda session: delay)
+                patch.setattr(tasks, "capacity_delay_seconds", lambda session, run_id=None: delay)
                 tasks._settle_failure(session, run, step, failure, request=SimpleNamespace(max_output_tokens=frozen_cap, reasoning_effort=frozen_effort))
             # A path may send the step again: its automatic retry is scheduled, or an owner's Retry may reopen it.
             again = step.status == "pending" or (stage in {"synthesis", "audit"} and step.error_code in MANUAL_RETRY_CODES and step.calls < 2)

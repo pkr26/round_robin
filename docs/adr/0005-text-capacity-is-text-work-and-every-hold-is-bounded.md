@@ -27,4 +27,4 @@ This is the third occurrence of the class that [ADR 0003](0003-one-runs-failure-
 - Text calls no longer wait for image calls. The image worker still starts a call only while text calls leave room under the same limits (three in flight, two per provider), so an image call that started first can now be in flight beside three text calls. Provider rate limits are unchanged.
 - The image worker's check still fails closed on a visual record it cannot read. That now blocks image work only.
 - A call in flight when its design is deleted still ends `persistence_unconfirmed`, and its tombstone stays in the table until D2's deletion migration. After its bound nothing counts it.
-- Fix #13 (x-orchestration-control-2) narrows `capacity_delay_seconds` further, so that a run's own sibling proposals stop counting as delay.
+- Fix #13 (x-orchestration-control-2) narrows `capacity_delay_seconds` further, so that a run's own sibling proposals stop counting as delay. (Done 2026-12-15 in [ADR 0009](0009-a-sent-proposal-is-never-skipped.md): a run's own calls in flight are never its delay, the cutoff never skips a sent proposal, and a delay never cuts below quorum.)

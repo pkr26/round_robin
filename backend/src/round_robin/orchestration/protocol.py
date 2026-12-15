@@ -96,6 +96,43 @@ def optional_cutoff_reached(*, remaining_seconds, reserved_finish_seconds=190, c
     return remaining_seconds <= mandatory_tail_seconds("proposal", reserved_finish_seconds) + delay + POLICY["persistence_margin_seconds"]
 
 
+#: The statuses of a proposal whose call was not sent: the finish cutoff may skip these, and only these. A step that is
+#: ``authorized`` may already have been sent and paid for, so it is never skipped (orchestration-control-2; docs/adr/0009).
+UNSENT_STATUSES = frozenset({"pending", "claimed"})
+
+
+def unsent_proposals_cut(*, remaining_seconds, reserved_finish_seconds=190, capacity_delay_seconds=0, sent_providers=(),
+                         profile="independent_review"):
+    """Whether the proposal stage's finish cutoff skips its unsent proposals now (orchestration-control-2; docs/adr/0009).
+
+    The cutoff never skips a sent proposal: its deadline already ends before the mandatory tail (worker/tasks.py
+    build_request), so the stage's barrier waits for its result. ``sent_providers`` are the distinct providers whose
+    proposal succeeded or is in flight. Once the remaining time leaves no room before the tail for another proposal call
+    (the threshold without any capacity delay, where the worker would refuse to send it with finish_time_reserve), the
+    unsent proposals are skipped. Before that, a capacity delay skips them only while the sent ones can still reach the
+    quorum: a cut below quorum ends the meeting without the finish that the cutoff exists to protect.
+    """
+    if not optional_cutoff_reached(remaining_seconds=remaining_seconds, reserved_finish_seconds=reserved_finish_seconds,
+                                   capacity_delay_seconds=capacity_delay_seconds):
+        return False
+    if optional_cutoff_reached(remaining_seconds=remaining_seconds, reserved_finish_seconds=reserved_finish_seconds):
+        return True
+    return len(set(sent_providers)) >= POLICY["profiles"][profile]["minimum_proposals"]
+
+
+def minimum_active_seconds(reserved_finish_seconds=190):
+    """The least active time a meeting can be configured with (orchestration-control-2; docs/adr/0009).
+
+    It holds the stages before the mandatory finish at their full request timeouts (providers/base.py STAGE_REQUESTS:
+    intake, then the proposals, which run side by side), then the mandatory tail with the persistence margin that every
+    pre-finish deadline keeps (worker/tasks.py build_request). With less, a slow intake leaves the proposals less than
+    their own timeout, or none at all.
+    """
+    from round_robin.providers.base import STAGE_REQUESTS
+    return (STAGE_REQUESTS["intake"].timeout_seconds + STAGE_REQUESTS["proposal"].timeout_seconds
+            + mandatory_tail_seconds("proposal", reserved_finish_seconds) + POLICY["persistence_margin_seconds"])
+
+
 def correction_required(*, audit_passed, critical_defects=(), iteration=0, open_objections=()):
     if iteration >= POLICY["maximum_corrections"]:
         return False

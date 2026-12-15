@@ -19,7 +19,7 @@ from round_robin.schemas.briefs import DraftBrief, deadline_requirement_descript
 from .admission import PAUSES, TERMINAL, admit_run, capacity_delay_seconds, check_eligible
 from .budget import BudgetDenied, _exact_money, _policy_checks, amount, aware, checked_finish_hold, freeze_active, validate_run_ledger, operations_exposure, release_unused_finish, remaining_active
 from .reporting import build_invalid_brief_report, build_report
-from .protocol import correction_required, next_stage, optional_cutoff_reached
+from .protocol import UNSENT_STATUSES, correction_required, next_stage, unsent_proposals_cut
 from .saved_state import SavedStateUnreadable
 
 logger = logging.getLogger(__name__)
@@ -327,7 +327,7 @@ def _reserve_correction(session, run):
     if sum(operation.metadata_json.get("model_call") is True for operation in operations) + 2 > min(24, limits.get("max_requests", 24)):
         return False
     finish = run.configuration.get("finish_policy", {})
-    if remaining_active(run) <= max(190, int(finish.get("reserved_active_seconds", 190))) + capacity_delay_seconds(session) + 25:
+    if remaining_active(run) <= max(190, int(finish.get("reserved_active_seconds", 190))) + capacity_delay_seconds(session, run.id) + 25:
         return False
     try:
         hold = checked_finish_hold(session, run, lock=True)
@@ -602,6 +602,29 @@ def isolate_transition(session, run, transition, *, where, retried=()):
     return None
 
 
+def _cut_unsent_proposals(session, run, steps):
+    """The proposal stage's finish cutoff: skip the proposals that were not sent, when the finish needs their time.
+
+    Only a pending or claimed proposal is ever skipped. A sent one (``authorized``) was paid for, and its deadline already
+    ends before the mandatory tail, so the barrier waits for it; it settles with its own receipt, or with its lapsed lease
+    if its worker is lost. The run's own proposals in flight never count in its capacity delay, so they never move its
+    cutoff, and a delay never cuts below quorum (protocol.unsent_proposals_cut; orchestration-control-2, docs/adr/0009).
+    """
+    unsent = [step for step in steps if step.status in UNSENT_STATUSES]
+    if not unsent:
+        return
+    sent = [step.provider for step in steps if step.status in {"succeeded", "authorized"}]
+    if not unsent_proposals_cut(remaining_seconds=remaining_active(run),
+                                reserved_finish_seconds=run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190),
+                                capacity_delay_seconds=capacity_delay_seconds(session, run.id), sent_providers=sent):
+        return
+    for step in unsent:
+        step.status, step.error_code = "skipped", "mandatory_finish_cutoff"
+        step.lease_owner, step.lease_expires_at = None, None
+        append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage,
+            "provider": step.provider, "error_code": "mandatory_finish_cutoff"})
+
+
 def advance_run(session, run):
     if run.status == "cancel_requested":
         finalize_cancelled_safely(session, run)
@@ -619,15 +642,8 @@ def advance_run(session, run):
                 raise BudgetDenied("confirmed_brief_incomplete")
             prepare_evidence(session, run)
         steps = _ensure_steps(session, run)
-        if run.stage == "proposals" and optional_cutoff_reached(remaining_seconds=remaining_active(run),
-                reserved_finish_seconds=run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190),
-                capacity_delay_seconds=capacity_delay_seconds(session)):
-            for step in steps:
-                if step.status in {"pending", "claimed", "authorized"}:
-                    step.status, step.error_code = "skipped", "mandatory_finish_cutoff"
-                    step.lease_owner, step.lease_expires_at = None, None
-                    append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage,
-                        "provider": step.provider, "error_code": "mandatory_finish_cutoff"})
+        if run.stage == "proposals":
+            _cut_unsent_proposals(session, run, steps)
         if not steps or any(step.status not in {"succeeded", "failed", "skipped"} for step in steps):
             return
         key = f"{run.stage}:{run.recovery_generation}:{run.configuration.get('stage_iteration', 0)}"

@@ -90,23 +90,47 @@ def ensure_queue_capacity(session, owner_id, *, owner_limit=3, run_id=None):
         raise BudgetDenied("deployment_queue_limit")
 
 
-def capacity_delay_seconds(session):
-    """The longest remaining lease of a text call that may still hold a provider slot.
+def capacity_delay_seconds(session, run_id=None):
+    """The longest remaining lease of a text call, other than the asking run's own calls in flight, that may still hold
+    a provider slot.
 
     A conservative occupied-capacity bound, not an availability prediction. It reads text calls only, never an optional
     subsystem's work (docs/adr/0005). A call whose lease cannot be inspected makes it infinite (capacity_state_invalid):
     retries and corrections then refuse, but the proposal cutoff never skips optional work on it
     (protocol.optional_cutoff_reached).
+
+    ``run_id`` is the run that asks. Its own call in flight, the current call of one of its authorized steps
+    (_awaited_by_its_run), is never its delay (orchestration-control-2; docs/adr/0009): its stage's barrier waits for that
+    call anyway, the call's deadline already ends before the run's mandatory tail (worker/tasks.py build_request), and the
+    heartbeat keeps renewing its lease to 150 seconds ahead, so counting it made a meeting skip its own sent proposals.
+    Any other call counts, the run's own orphans included. Every caller in a run passes its ID; without one, every call
+    counts.
     """
     now = utcnow()
     delays = [0.0]
     for attempt in _authorized_attempts(session):
+        if run_id is not None and attempt.run_id == run_id and _awaited_by_its_run(session, attempt):
+            continue
         try:
             expiry = _attempt_capacity_expiry(session, attempt)
         except BudgetDenied:
             return float("inf")
         delays.append(max(0.0, (expiry - now).total_seconds()))
     return max(delays)
+
+
+def _awaited_by_its_run(session, attempt):
+    """Whether ``attempt`` is the call in flight of an authorized step of its own run, which that run's barrier waits for.
+
+    The step must be the attempt's own (same run and provider) and hold the attempt's lease. A call whose step was
+    settled, re-claimed or skipped without it, or whose step cannot be read, is not awaited, so it still counts as delay.
+    """
+    try:
+        step = session.get(Step, attempt.step_id, populate_existing=True)
+        return (_attempt_step_scoped(attempt, step) and step.status == "authorized"
+                and attempt.lease_owner is not None and step.lease_owner == attempt.lease_owner)
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 def admit_run(session, run) -> bool:

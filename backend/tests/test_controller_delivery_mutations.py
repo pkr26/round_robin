@@ -67,18 +67,22 @@ def test_draining_admission_schedules_a_five_second_retry(factory, monkeypatch):
 
 
 @pytest.mark.parametrize("tail,delay,remaining,cutoff", [
-    (350, 0, 300, True), (190, 150, 300, True),
+    (350, 0, 300, True), (190, 150, 300, False),
     (None, 0, 215, True), (None, 0, 215.1, False),
 ])
 def test_optional_cutoff_preserves_configured_finish_tail_and_capacity(factory, monkeypatch, tail, delay, remaining, cutoff):
+    """The cutoff keeps the configured finish tail, and skips only the unsent proposals: the claimed and the pending one.
+    The authorized (sent) proposal keeps its status and lease, whatever the remaining time; and a capacity delay alone
+    never cuts below quorum, here one sent proposal (orchestration-control-2; docs/adr/0009)."""
     run_id, steps = proposals(factory)
+    lease_end = datetime(2026, 11, 17, tzinfo=timezone.utc)
     with factory.begin() as session:
         run = lock_work_run(session, run_id)
         claimed = session.get(Step, steps["openai"])
         claimed.status, claimed.lease_owner = "claimed", "worker-claimed"
         authorized = session.get(Step, steps["anthropic"])
         authorized.status, authorized.lease_owner = "authorized", "worker-authorized"
-        claimed.lease_expires_at = authorized.lease_expires_at = datetime(2026, 11, 17, tzinfo=timezone.utc)
+        claimed.lease_expires_at = authorized.lease_expires_at = lease_end
         configuration = dict(run.configuration)
         if tail is None:
             configuration.pop("finish_policy", None)
@@ -86,26 +90,29 @@ def test_optional_cutoff_preserves_configured_finish_tail_and_capacity(factory, 
             configuration["finish_policy"] = {**configuration["finish_policy"], "reserved_active_seconds": tail}
         run.configuration = configuration
         monkeypatch.setattr("round_robin.orchestration.controller.remaining_active", lambda _: remaining)
-        monkeypatch.setattr("round_robin.orchestration.controller.capacity_delay_seconds", lambda _: delay)
+        monkeypatch.setattr("round_robin.orchestration.controller.capacity_delay_seconds", lambda _session, _run_id=None: delay)
 
         advance_run(session, run)
 
-        assert all(
-            (session.get(Step, step_id).error_code == "mandatory_finish_cutoff") is cutoff
-            for step_id in steps.values()
-        )
+        unsent = (steps["openai"], steps["google"])
+        assert all((session.get(Step, step_id).error_code == "mandatory_finish_cutoff") is cutoff for step_id in unsent)
+        assert (authorized.status, authorized.error_code, authorized.lease_owner, aware(authorized.lease_expires_at)) == (
+            "authorized", None, "worker-authorized", lease_end)
+        events = list(session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "step.skipped")))
         if cutoff:
-            assert all(session.get(Step, step_id).status == "skipped" for step_id in steps.values())
+            assert all(session.get(Step, step_id).status == "skipped" for step_id in unsent)
             assert claimed.lease_owner is None and claimed.lease_expires_at is None
-            assert authorized.lease_owner is None and authorized.lease_expires_at is None
-            events = list(session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "step.skipped")))
-            assert {event.payload["step_id"] for event in events} == set(steps.values())
+            assert {event.payload["step_id"] for event in events} == set(unsent)
             for event in events:
                 step = session.get(Step, event.payload["step_id"])
                 assert event.payload == {
                     "step_id": step.id, "stage": step.stage, "provider": step.provider,
                     "error_code": "mandatory_finish_cutoff",
                 }
+            # The barrier waits for the sent proposal's own receipt.
+            assert run.stage == "proposals" and run.status == "running"
+        else:
+            assert (claimed.status, session.get(Step, steps["google"]).status, events) == ("claimed", "pending", [])
 
 
 def test_new_iteration_is_not_blocked_by_prior_closed_barrier(factory):

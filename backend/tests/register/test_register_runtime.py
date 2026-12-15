@@ -565,7 +565,12 @@ def test_a_late_task_shortens_or_yields_its_call_and_an_interrupted_call_keeps_i
 
 
 @finding("orchestration-control-2")
-def test_the_cutoff_never_skips_a_runs_own_sent_proposals(factory):
+@pytest.mark.parametrize("elapsed", [240.0, 245.0])
+@pytest.mark.parametrize("path", ["dispatcher_pass", "sibling_receipt"])
+def test_the_cutoff_never_skips_a_runs_own_sent_proposals(factory, path, elapsed):
+    """The finding's two paths to the cutoff, with the default 600/190 s budget and the three proposals still in flight
+    at 240 and 245 s of active time (the audit's probes S1 and A): a dispatcher pass, and the advance that one proposal's
+    own receipt runs while its two siblings are still in flight (the audit's probe W1, with no dispatcher pass)."""
     configuration = run_configuration(Settings(), "simulated")
     configuration["limits"] = {**configuration["limits"], "active_seconds": 600}
     run_id = seed(factory, config=configuration)
@@ -591,33 +596,47 @@ def test_the_cutoff_never_skips_a_runs_own_sent_proposals(factory):
     threads = [threading.Thread(target=execute_step, args=(step_id,), kwargs={"session_factory": factory, "adapter_registry": registry}) for step_id in proposals]
     for thread in threads:
         thread.start()
-    deadline, authorized = time.monotonic() + 30, 0
-    while time.monotonic() < deadline:
-        with factory() as session:
-            authorized = session.scalar(select(func.count()).select_from(Attempt).where(Attempt.run_id == run_id, Attempt.status == "authorized"))
-        if authorized == 3:
-            break
-        time.sleep(0.05)
-    if authorized != 3:  # release the gated proposals before failing the arrangement
+    try:
+        deadline, authorized = time.monotonic() + 30, 0
+        while time.monotonic() < deadline:
+            with factory() as session:
+                authorized = session.scalar(select(func.count()).select_from(Attempt).where(Attempt.run_id == run_id, Attempt.status == "authorized"))
+            if authorized == 3:
+                break
+            time.sleep(0.05)
+        assert authorized == 3, f"arrangement: all three proposals must be sent and in flight before the cutoff runs ({authorized} authorized)"
+        with factory.begin() as session:
+            run = lock_work_run(session, run_id)
+            run.active_seconds, run.active_started_at = elapsed, utcnow()
+        if path == "dispatcher_pass":
+            reconcile_once(session_factory=factory)
+        else:
+            # One proposal returns first: its receipt advances the run while its two siblings are still in flight.
+            with factory() as session:
+                first = session.get(Step, proposals[0]).provider
+            gates[first].set()
+            threads[0].join(60)
+            assert not threads[0].is_alive()
+            with factory() as session:
+                in_flight = session.scalar(select(func.count()).select_from(Attempt).where(Attempt.run_id == run_id, Attempt.status == "authorized"))
+            assert in_flight == 2, f"arrangement: the first receipt must advance the run while both siblings are in flight ({in_flight})"
+    finally:
         for gate in gates.values():
             gate.set()
         for thread in threads:
             thread.join(60)
-    assert authorized == 3, f"arrangement: all three proposals must be sent and in flight before the cutoff runs ({authorized} authorized)"
-    with factory.begin() as session:
-        run = lock_work_run(session, run_id)
-        run.active_seconds, run.active_started_at = 245.0, utcnow()
-    reconcile_once(session_factory=factory)
-    for gate in gates.values():
-        gate.set()
-    for thread in threads:
-        thread.join(60)
     drain(factory, registry)
     with factory() as session:
         run = session.get(Run, run_id)
-        skipped = [step.error_code for step in session.scalars(select(Step).where(Step.run_id == run_id, Step.stage == "proposal")) if step.status == "skipped"]
-    assert_corrected(not skipped, f"With 355 s left, the cutoff counted the run's own in-flight proposals and skipped them: {skipped}")
+        proposal_steps = list(session.scalars(select(Step).where(Step.run_id == run_id, Step.stage == "proposal")))
+        skipped = [step.error_code for step in proposal_steps if step.status == "skipped"]
+        outcomes = sorted((step.provider, step.status) for step in proposal_steps)
+        discarded = sorted(attempt.provider for attempt in session.scalars(select(Attempt).where(Attempt.run_id == run_id))
+                           if isinstance(attempt.response_json, dict) and attempt.response_json.get("content_discarded"))
+    assert_corrected(not skipped, f"With {600 - elapsed:g} s left, the cutoff counted the run's own in-flight proposals and skipped them: {skipped}")
     assert_corrected(run.status == "completed", f"The meeting failed ({run.stop_reason}) after its paid proposals were discarded")
+    assert_corrected(outcomes == [(provider, "succeeded") for provider in sorted(gates)] and not discarded,
+                     f"Paid proposals were thrown away: proposals {outcomes}, content discarded for {discarded}")
 
 
 @finding("budget-admission-1")

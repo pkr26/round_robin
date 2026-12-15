@@ -128,7 +128,7 @@ def test_reasoning_has_a_budget_and_a_truncated_reply_is_not_resent_unchanged(fa
     registry = {provider: TruncatingAudit(provider) for provider in ("openai", "anthropic", "google")}
     with monkeypatch.context() as patch:
         # Every provider slot looks held for longer than the run has left, so the automatic retry does not fit.
-        patch.setattr(tasks, "capacity_delay_seconds", lambda session: 10_000.0)
+        patch.setattr(tasks, "capacity_delay_seconds", lambda session, run_id=None: 10_000.0)
         run_id = seed(factory, suffix="pce1_manual")
         drain(factory, registry)
     with factory() as session:

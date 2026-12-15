@@ -459,3 +459,34 @@ def test_a_worker_claim_stalled_on_a_lock_gives_up_within_its_lock_timeout_witho
         assert session.scalar(select(func.count()).select_from(Attempt).where(Attempt.run_id == run_id)) == 0
     assert adviser.calls == 0
     assert execute_step(step_id, session_factory=factory, adapter_registry=registry)["status"] == "persisted" and adviser.calls == 1
+
+
+@pytest.mark.parametrize("path", ["dispatcher_pass", "sibling_receipt"])
+def test_a_runs_own_proposals_in_flight_never_cut_it_off_on_postgres(postgres_app, path):
+    """orchestration-control-2 on PostgreSQL (docs/adr/0009). Three proposals are sent through the real worker, each in
+    its own thread and connection, and held in flight at 245 s of active time, their leases renewed by the heartbeat's
+    beat. Before the fix their own leases moved the cutoff to about 365 s left, and a dispatcher pass, or the receipt of
+    the first proposal to return, skipped the others and failed the meeting. Now they never count as the run's own
+    capacity delay, nothing is skipped, and the meeting completes with all three proposals."""
+    from backend.tests.register.register_support import drain
+    from backend.tests.test_proposal_cutoff import PROVIDERS, beat, flight, freeze_remaining, outcome, proposals, to_proposals
+    from round_robin.orchestration.admission import capacity_delay_seconds
+
+    factory = postgres_app.state.session_factory
+    run_id = to_proposals(factory, suffix="own_calls")
+    with flight(factory, run_id) as held:
+        held.send(*PROVIDERS)
+        freeze_remaining(factory, run_id, 355.0)
+        beat(factory, run_id)
+        with factory() as session:
+            assert 145 <= capacity_delay_seconds(session) <= 150 and capacity_delay_seconds(session, run_id) == 0
+        if path == "dispatcher_pass":
+            reconcile_once(session_factory=factory)
+            assert proposals(factory, run_id) == {provider: ("authorized", None) for provider in PROVIDERS}
+        else:
+            held.release("openai")
+            assert proposals(factory, run_id) == {"openai": ("succeeded", None), "anthropic": ("authorized", None), "google": ("authorized", None)}
+        held.release(*PROVIDERS)
+    drain(factory, held.registry)
+    assert outcome(factory, run_id) == ("completed", "protocol_complete", [])
+    assert proposals(factory, run_id) == {provider: ("succeeded", None) for provider in PROVIDERS}

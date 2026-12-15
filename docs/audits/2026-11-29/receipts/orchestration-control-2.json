@@ -1,0 +1,241 @@
+{
+  "schema_version": 1,
+  "entry": "orchestration-control-2",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_the_cutoff_never_skips_a_runs_own_sent_proposals",
+  "legacy_check": null,
+  "closed_by": "x-orchestration-control-2",
+  "inputs": {
+    "sha256": "31529b900b7e53b427ccc2f1312efb7b0f2531e0be77f5584dfab6aaf9f8c449",
+    "files": 1206
+  },
+  "recorded_at": "2026-12-15T08:51:47+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_the_cutoff_never_skips_a_runs_own_sent_proposals"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T08:50:17+00:00",
+      "seconds": 2.778,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_the_cutoff_never_skips_a_runs_own_sent_proposals[dispatcher_pass-240.0]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_the_cutoff_never_skips_a_runs_own_sent_proposals[dispatcher_pass-245.0]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_the_cutoff_never_skips_a_runs_own_sent_proposals[sibling_receipt-240.0]": "passed",
+        "backend/tests/register/test_register_runtime.py::test_the_cutoff_never_skips_a_runs_own_sent_proposals[sibling_receipt-245.0]": "passed"
+      },
+      "files": {},
+      "output_sha256": "972890033a39b232661060c2a9e9f75b8f15fd37325f27644f76598e96e60c74",
+      "output_tail": "....                                                                     [100%]\naudit register: 369 entries (51 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 15 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 3 (3 requires-live-conformance); legacy checks 0\n4 passed in 2.51s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "=== S1 shipped, default 600 s",
+        "--require",
+        "=== S5 shipped, operator-valid active_seconds=360",
+        "--require",
+        "[final] run status=completed stop_reason=protocol_complete stage=finished",
+        "--forbid",
+        "mandatory_finish_cutoff",
+        "--forbid",
+        "late_result_fenced",
+        "--forbid",
+        "insufficient_independent_proposals",
+        "--forbid",
+        "skipped",
+        "--forbid",
+        "status=failed",
+        "--forbid",
+        "completed_with_limitations",
+        "<kit>/probes/audit/verify/orchestration-control-2/probe_verify.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T08:50:20+00:00",
+      "seconds": 2.271,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0ab4fca583d4a5292abc47f099a727dbab7174b5279bd8a1152393ece08845f",
+        "<kit>/probes/audit/verify/orchestration-control-2/probe_verify.py": "5935af98453a22fcb97cc9645544011bdafdfcf985be7031c3c6e900e2802986"
+      },
+      "output_sha256": "e01e2dd32d5f7bffefe2d011ce9c764d4b4787ff9c59cd430e8ea1cea8c94482",
+      "output_tail": ", remaining-215)): {'anthropic': 144.99616200000003, 'google': 144.944633, 'openai': 144.91428000000002}\n  at check: remaining_active=355.0s; authorized in-flight attempts=3 (run_ids=['run_one']); shipped capacity_delay_seconds=150.0s\n  optional_cutoff_reached(shipped delay)=True  | with delay=0: False  | threshold shipped=365.0s vs own-run-excluded=215.0s\n  dispatcher reconcile_once() changed=0\n  [after dispatcher pass] run status=running stop_reason=None stage=proposals\n  [after dispatcher pass]   intake    openai    succeeded  error=None\n  [after dispatcher pass]   proposal  openai    authorized error=None\n  [after dispatcher pass]   proposal  anthropic authorized error=None\n  [after dispatcher pass]   proposal  google    authorized error=None\n  this run's authorized in-flight attempts (step status ['authorized']) still occupy capacity: [True, True, True]; capacity_delay_seconds now=150.0s\n  proposals still in flight until elapsed=90.0s (remaining 270.0s) -> releasing\n  worker results: {'anthropic': 'persisted', 'google': 'persisted', 'openai': 'persisted'}\n    attempt anthropic status=succeeded usage_certainty=reported ledger=settled content_discarded=False\n    attempt google    status=succeeded usage_certainty=reported ledger=settled content_discarded=False\n    attempt openai    status=succeeded usage_certainty=reported ledger=settled content_discarded=False\n  [final] run status=completed stop_reason=protocol_complete stage=finished\n  [final]   intake    openai    succeeded  error=None\n  [final]   proposal  openai    succeeded  error=None\n  [final]   proposal  anthropic succeeded  error=None\n  [final]   proposal  google    succeeded  error=None\n  [final]   synthesis openai    succeeded  error=None\n  [final]   audit     anthropic succeeded  error=None\n  [final]   report v1 execution_status=completed readiness=insufficient_evidence\n  final active elapsed=270.1s of 360s; tail timeouts granted={'openai:synthesis': 149.95538699999997, 'anthropic:audit': 154.936297}\n"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[R1 shipped] remaining=400.0s",
+        "--require",
+        "openai step(status, error, run status, stop)=('pending', 'schema_invalid', 'running', None)",
+        "--require",
+        "proposals=[('anthropic', 'authorized', None), ('google', 'authorized', None), ('openai', 'succeeded', None)]; run=running/None",
+        "--require",
+        "remaining workers: [('anthropic', 'persisted'), ('google', 'persisted'), ('openai', 'persisted')]",
+        "--forbid",
+        "mandatory_finish_cutoff",
+        "--forbid",
+        "late_result_fenced",
+        "--forbid",
+        "insufficient_independent_proposals",
+        "--forbid",
+        "('failed', 'schema_invalid'",
+        "<kit>/probes/audit/verify/orchestration-control-2/probe_retry_and_worker_path.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T08:50:22+00:00",
+      "seconds": 1.393,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0ab4fca583d4a5292abc47f099a727dbab7174b5279bd8a1152393ece08845f",
+        "<kit>/probes/audit/verify/orchestration-control-2/probe_retry_and_worker_path.py": "1f073d5c45942299dc006e2035b7e6691ec6133b999ccd4e9100e57859ce891a"
+      },
+      "output_sha256": "316931b700c8cf1b8733ec34e927a52918cb13b58183dfa53a3e23ce1ed45981",
+      "output_tail": "run_kit_probe: the probe itself exited 0\n[R1 shipped] remaining=400.0s, 2 sibling proposals in flight, shipped capacity_delay=150.0s; openai proposal fails schema_invalid -> worker=persisted; openai step(status, error, run status, stop)=('pending', 'schema_invalid', 'running', None)\n[R1c own-run excluded] remaining=400.0s, 2 sibling proposals in flight, shipped capacity_delay=150.0s; openai proposal fails schema_invalid -> worker=persisted; openai step(status, error, run status, stop)=('pending', 'schema_invalid', 'running', None)\n[R2 intake retry] remaining=400.0s, capacity_delay before call=0.0s; intake fails schema_invalid -> worker=persisted; intake step(status, error, run status, stop)=('pending', 'schema_invalid', 'running', None)  (pending => retry was admitted)\n[W1 worker path] remaining=360.0s; openai worker=persisted; proposals=[('anthropic', 'authorized', None), ('google', 'authorized', None), ('openai', 'succeeded', None)]; run=running/None\n[W1 worker path] remaining workers: [('anthropic', 'persisted'), ('google', 'persisted'), ('openai', 'persisted')]"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[A default-600s final] run.status=completed stop_reason=protocol_complete",
+        "--require",
+        "[B active_seconds=360 final] run.status=completed stop_reason=protocol_complete",
+        "--require",
+        "[C control-for-A (own attempts excluded) final] run.status=completed stop_reason=protocol_complete",
+        "--forbid",
+        "mandatory_finish_cutoff",
+        "--forbid",
+        "late_result_fenced",
+        "--forbid",
+        "insufficient_independent_proposals",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_cutoff_inflight.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T08:50:23+00:00",
+      "seconds": 1.861,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0ab4fca583d4a5292abc47f099a727dbab7174b5279bd8a1152393ece08845f",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_cutoff_inflight.py": "a8374573df37925625e2241536cf009994085932b7af21d52d2d93c366fcee5f"
+      },
+      "output_sha256": "6f90196ba2797d3455bb6ca76f148ab0f9d1070cd9510fa1d4e953ac8307e729",
+      "output_tail": "ter dispatcher pass] run.status=running stop_reason=None stage=proposals\n[C control-for-A (own attempts excluded) after dispatcher pass]   step intake    openai    status=succeeded error=None calls=1\n[C control-for-A (own attempts excluded) after dispatcher pass]   step proposal  openai    status=authorized error=None calls=1\n[C control-for-A (own attempts excluded) after dispatcher pass]   step proposal  anthropic status=authorized error=None calls=1\n[C control-for-A (own attempts excluded) after dispatcher pass]   step proposal  google    status=authorized error=None calls=1\n[C control-for-A (own attempts excluded) after dispatcher pass]   attempts: [('anthropic', 'authorized'), ('google', 'authorized'), ('openai', 'authorized'), ('openai', 'succeeded')]\n[C control-for-A (own attempts excluded)] worker results for in-flight proposals: ['persisted', 'persisted', 'persisted']\n[C control-for-A (own attempts excluded) final] run.status=completed stop_reason=protocol_complete stage=finished\n[C control-for-A (own attempts excluded) final]   step intake    openai    status=succeeded error=None calls=1\n[C control-for-A (own attempts excluded) final]   step proposal  openai    status=succeeded error=None calls=1\n[C control-for-A (own attempts excluded) final]   step proposal  anthropic status=succeeded error=None calls=1\n[C control-for-A (own attempts excluded) final]   step proposal  google    status=succeeded error=None calls=1\n[C control-for-A (own attempts excluded) final]   step synthesis openai    status=succeeded error=None calls=1\n[C control-for-A (own attempts excluded) final]   step audit     anthropic status=succeeded error=None calls=1\n[C control-for-A (own attempts excluded) final]   attempts: [('anthropic', 'succeeded'), ('anthropic', 'succeeded'), ('google', 'succeeded'), ('openai', 'succeeded'), ('openai', 'succeeded'), ('openai', 'succeeded')]\n[C control-for-A (own attempts excluded) final]   report v1: readiness=insufficient_evidence synthesis_valid=True\n"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "image op in flight=True: capacity_delay_seconds=0 -> run running/None",
+        "--forbid",
+        "mandatory_finish_cutoff",
+        "--forbid",
+        "late_result_fenced",
+        "--forbid",
+        "insufficient_independent_proposals",
+        "<kit>/probes/audit/side/units/worker-dispatch/probes/p09_live_image_op_cuts_off_proposals.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T08:50:25+00:00",
+      "seconds": 1.01,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "a0ab4fca583d4a5292abc47f099a727dbab7174b5279bd8a1152393ece08845f",
+        "<kit>/probes/audit/side/units/worker-dispatch/probes/p09_live_image_op_cuts_off_proposals.py": "47c8b7583c00c78542479c898d9be41b6441aa1c9abf50b71e1533d045281e4b"
+      },
+      "output_sha256": "d19c94aa6576042b04a619c85e6d64dd5128d9493ae41952adef37cc2a3fee3f",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nimage op in flight=False: capacity_delay_seconds=0 -> run running/None; proposals: [('openai', 'pending', None), ('anthropic', 'pending', None), ('google', 'pending', None)]\nimage op in flight=True: capacity_delay_seconds=0 -> run running/None; proposals: [('openai', 'pending', None), ('anthropic', 'pending', None), ('google', 'pending', None)]"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_proposal_cutoff.py",
+        "backend/tests/test_controller_delivery_mutations.py",
+        "backend/tests/test_capacity_isolation.py",
+        "backend/tests/test_runtime_algorithm_fixes.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T08:50:26+00:00",
+      "seconds": 16.61,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "83361ddcf259857a48a754fe6545ca25884fa1a86773b5d20d80b29955920a08",
+      "output_tail": "........................................................................ [ 97%]\n..                                                                       [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (51 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 15 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 3 (3 requires-live-conformance); legacy checks 0\n74 passed, 2 warnings in 16.01s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "env",
+        "ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/integration/test_audit_runtime_postgres.py::test_a_runs_own_proposals_in_flight_never_cut_it_off_on_postgres"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T08:50:43+00:00",
+      "seconds": 3.158,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "f2f66fd56ba5d927519474638a10b01addedc7bb9243d07fcf690cb683e996c2",
+      "output_tail": "..                                                                       [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (51 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 15 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 3 (3 requires-live-conformance); legacy checks 0\n2 passed, 2 warnings in 2.83s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T08:50:46+00:00",
+      "seconds": 60.842,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "0b6083e8d3394e31dc9dee80ae01f566e66900813aa335627867388d26dc3dd8",
+      "output_tail": ".0, full_completed_pct=94.0, failed_pct=0.0, intake_unavailable_pct=0.0, correct_pick_pct=0.0, wrong_pick_pct=96.0, missed_pct=2.0, proposal_correct_pct=83.33, correction_pct=39.0, mean_calls=6.78, mean_repairs=0, mean_identical_body_retries=0, over_footprint_first_attempt_pct=0.0, median_first_footprint=7135\n   status {'completed': 94, 'completed_with_limitations': 6}; stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 7 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 7 chaos scenario(s) in 60.5s on 8 worker processes."
+    }
+  ]
+}

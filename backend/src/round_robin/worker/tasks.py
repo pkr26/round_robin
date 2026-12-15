@@ -240,7 +240,8 @@ def _settle_failure(session, run, step, failure, *, request=None):
         resend_allowed = rung is not None
     synthesizer = session.scalar(select(Step.provider).where(Step.run_id == run.id, Step.stage == "synthesis", Step.status == "succeeded").order_by(Step.stage_iteration.desc()).limit(1))
     logical_steps = read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.stage == step.stage, Step.round == step.round, Step.role_slot_id == step.role_slot_id))
-    recovery = plan_recovery(run, step, failure, synthesizer=synthesizer, logical_calls=sum(prior.calls for prior in logical_steps), logical_claims=sum(prior.infrastructure_claims for prior in logical_steps), capacity_delay_seconds=capacity_delay_seconds(session),
+    # The run's own calls in flight, such as a failed proposal's siblings, are never its capacity delay (docs/adr/0009).
+    recovery = plan_recovery(run, step, failure, synthesizer=synthesizer, logical_calls=sum(prior.calls for prior in logical_steps), logical_claims=sum(prior.infrastructure_claims for prior in logical_steps), capacity_delay_seconds=capacity_delay_seconds(session, run.id),
                              resend_allowed=resend_allowed)
     step.lease_owner, step.lease_expires_at = None, None
     if recovery.retry:

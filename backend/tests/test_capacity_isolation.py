@@ -149,17 +149,19 @@ def test_no_capacity_estimate_that_cannot_be_trusted_skips_optional_work(estimat
 @pytest.mark.parametrize("estimate", [math.inf, math.nan, -math.inf])
 def test_a_meeting_whose_capacity_estimate_cannot_be_trusted_still_runs_its_proposals(factory, monkeypatch, estimate):
     """Before fix #5 an infinite estimate skipped every proposal (mandatory_finish_cutoff), so every meeting failed."""
-    monkeypatch.setattr(controller, "capacity_delay_seconds", lambda session: estimate)
+    monkeypatch.setattr(controller, "capacity_delay_seconds", lambda session, run_id=None: estimate)
     assert meeting_outcome(factory, "untrusted_estimate") == COMPLETED
 
 
 def test_a_real_capacity_delay_still_cuts_optional_work(factory, monkeypatch):
     """The control: the guard ignores only estimates that cannot be trusted. A finite delay that leaves no time for the
-    finish still skips the proposals, as the cutoff requires."""
-    monkeypatch.setattr(controller, "capacity_delay_seconds", lambda session: 10_000.0)
+    finish still skips an unsent proposal, as the cutoff requires, but since fix #13 (orchestration-control-2;
+    docs/adr/0009) never below quorum: the first two proposals are sent, and only the third, unsent, is skipped."""
+    monkeypatch.setattr(controller, "capacity_delay_seconds", lambda session, run_id=None: 10_000.0)
     status, reason, proposals = meeting_outcome(factory, "real_delay")
-    assert (status, reason) == ("failed", "insufficient_independent_proposals")
-    assert proposals == [(provider, "skipped", "mandatory_finish_cutoff") for provider in sorted(PROVIDERS)]
+    assert (status, reason) == ("completed_with_limitations", "protocol_complete")
+    assert [outcome for _, *outcome in proposals].count(["succeeded", None]) == 2
+    assert [outcome for _, *outcome in proposals].count(["skipped", "mandatory_finish_cutoff"]) == 1
 
 
 def image_capacity_at(session, monkeypatch, moment, *, kind="generation", provider="openai"):

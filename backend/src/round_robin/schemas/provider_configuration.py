@@ -116,6 +116,12 @@ class ProviderConfiguration(Contract):
             raise ValueError("Declare bounded moderator fallback ordering")
         if Decimal(self.finish_policy.reserved_usd) > Decimal(self.limits.per_run_usd) or self.finish_policy.reserved_requests > self.limits.max_requests or self.finish_policy.reserved_active_seconds > self.limits.active_seconds:
             raise ValueError("Protected finishing resources must fit inside original run limits")
+        # The active time must hold intake and the proposals at their full stage timeouts, then the mandatory tail and its
+        # margin (orchestration-control-2; docs/adr/0009): a shorter one leaves a slow meeting's proposals short or none.
+        from round_robin.orchestration.protocol import minimum_active_seconds
+        least = minimum_active_seconds(self.finish_policy.reserved_active_seconds)
+        if self.limits.active_seconds < least:
+            raise ValueError(f"Active time must hold intake and the proposals at their stage timeouts plus the mandatory finish tail: at least {least:g} seconds")
         if any(Decimal(value) <= 0 for value in self.aggregate_funding.model_dump().values()):
             raise ValueError("Explicit aggregate funding limits must be positive")
         from round_robin.providers.base import stage_requests
