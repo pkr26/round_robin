@@ -146,8 +146,9 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
     if not failure.retryable or not resend_allowed:
         # Moderator transport/config unavailability can use only the existing
         # second call. Refusal never falls back to evade refusal. A truncated answer that its own provider could only be
-        # sent unchanged again moves to another provider instead, whose request differs.
-        permanent_unavailable = failure.code in {"authentication", "credit_exhausted", "model_unavailable", "capability_unverified", "provider_configuration_invalid", "circuit_open"}
+        # sent unchanged again moves to another provider instead, whose request differs. An account the vendor limited or
+        # disabled (Gemini PUP_LIMITED_DISABLED, providers/http.py STOP_REASONS) is unavailable like a refused key.
+        permanent_unavailable = failure.code in {"authentication", "credit_exhausted", "model_unavailable", "capability_unverified", "provider_configuration_invalid", "circuit_open", "account_restricted"}
         if step.stage in {"intake", "synthesis", "audit"} and (permanent_unavailable or failure.retryable and not resend_allowed):
             options = run.configuration.get("fallbacks", {}).get(step.stage, [])
             for provider in options:

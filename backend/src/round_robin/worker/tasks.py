@@ -673,11 +673,15 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                                 # The stop reason, the output and reasoning tokens, and the cap and effort the call was sent
                                 # with: the record of why the retry differs (prompt-context-engineering-1).
                                 attempt.response_json = {**attempt.response_json, "truncation": failure.truncation}
+                            if failure.stop_reason:
+                                # The vendor's own reason for any other stop, such as SPII behind a refusal (prompt-context-engineering-12).
+                                attempt.response_json = {**attempt.response_json, "stop_reason": failure.stop_reason}
                             follow_up = _settle_failure(session, run, step, failure, request=request)
                 except SavedStateUnreadable:
                     from round_robin.orchestration.controller import fence_unreadable_saved_state
                     fence_unreadable_saved_state(session, run)
-                    safe_codes = {"refusal", "authentication", "credit_exhausted", "model_unavailable", "rate_limit", "transient", "provider_rejected_request", "connection_failure", "timeout", "transport_failure", "malformed_response", "schema_invalid", "invalid_reference", "response_limit", "truncated", "unclassified_provider_failure"}
+                    safe_codes = {"refusal", "authentication", "credit_exhausted", "model_unavailable", "rate_limit", "transient", "provider_rejected_request", "connection_failure", "timeout", "transport_failure", "malformed_response", "schema_invalid", "invalid_reference", "response_limit", "truncated", "unclassified_provider_failure",
+                                  "provider_stop", "account_restricted", "context_limit"}
                     provider_code = failure.code if failure and failure.code in safe_codes else "provider_failure" if failure else None
                     attempt.response_json = {"content_discarded": True, "error_code": "saved_state_integrity_failed", "provider_error_code": provider_code}
                     return {"status": "receipt_persisted_state_unavailable", "attempt_id": attempt_id}

@@ -1,0 +1,220 @@
+{
+  "schema_version": 1,
+  "entry": "prompt-context-engineering-12",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_providers.py::test_stop_reasons_cached_tokens_and_the_reported_model_map_correctly",
+  "legacy_check": null,
+  "closed_by": "x-prompt-context-engineering-12",
+  "inputs": {
+    "sha256": "8ece2ba7294ab2b5bc899605c936530541a29147104675e595d7ffeaf024f107",
+    "files": 1204
+  },
+  "recorded_at": "2026-12-15T06:58:57+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_providers.py::test_stop_reasons_cached_tokens_and_the_reported_model_map_correctly"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T06:57:40+00:00",
+      "seconds": 2.027,
+      "nodes": {
+        "backend/tests/register/test_register_providers.py::test_stop_reasons_cached_tokens_and_the_reported_model_map_correctly": "passed"
+      },
+      "files": {},
+      "output_sha256": "b838eec1e5b5d5500cec3beec33bb5b99d66198d338d6379e8400e43d0f49ff1",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (52 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 14 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 3 (3 requires-live-conformance); legacy checks 0\n1 passed in 1.79s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "SPII               -> refusal retryable=False",
+        "--require",
+        "LANGUAGE           -> provider_stop retryable=False",
+        "--require",
+        "OTHER              -> provider_stop retryable=False",
+        "--require",
+        "MALFORMED_RESPONSE -> provider_stop retryable=False",
+        "--require",
+        "IMAGE_SAFETY       -> refusal retryable=False",
+        "--require",
+        "cached_tokens= 1024 -> reported cost=0.017",
+        "--require",
+        "anthropic response.model='claude-reported-snapshot' -> recorded 'claude-reported-snapshot'",
+        "--require",
+        "google modelVersion='gemini-reported-version' -> recorded 'gemini-reported-version'",
+        "--forbid",
+        "retryable=True",
+        "--forbid",
+        "cost=None",
+        "--forbid",
+        "recorded 'configured-alias'",
+        "<kit>/probes/audit/lenses/prompt-context-engineering/probe_adapter_conformance.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T06:57:42+00:00",
+      "seconds": 0.28,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "07dd3f409540b66ef2f83254b94f032c45a866ceb71974cfd1c36113a1dfa177",
+        "<kit>/probes/audit/lenses/prompt-context-engineering/probe_adapter_conformance.py": "2e103f6cc9fbac2920b2d32e0374f70f3a8b8efe0a877a3a267ffb2758771ff6"
+      },
+      "output_sha256": "ce1dcf6bb4853b8439cdf588ca97e152fccadd25ed9d128568b1cefcd6a70aa7",
+      "output_tail": "run_kit_probe: the probe itself exited 0\n1) Gemini finishReason mapping (documented enum values):\n   SPII               -> refusal retryable=False\n   LANGUAGE           -> provider_stop retryable=False\n   OTHER              -> provider_stop retryable=False\n   MALFORMED_RESPONSE -> provider_stop retryable=False\n   IMAGE_SAFETY       -> refusal retryable=False\n   PROHIBITED_CONTENT -> refusal retryable=False\n2) OpenAI usage with automatically cached prompt tokens:\n   cached_tokens=    0 -> reported cost=0.017  actual_model recorded='provider-reported-snapshot-2026-11-01'\n   cached_tokens= 1024 -> reported cost=0.017  actual_model recorded='provider-reported-snapshot-2026-11-01'\n3) Anthropic/Gemini provider-reported model identity:\n   anthropic response.model='claude-reported-snapshot' -> recorded 'claude-reported-snapshot'\n   google modelVersion='gemini-reported-version' -> recorded 'gemini-reported-version'\n4) Repair request: what does the model receive?\n   repair instruction tail: se short statements. Repair the previous invalid response using repair_diagnostics. Check JSON paths and permitted IDs. Return a complete corrected object; diagnostics grant no new evidence or permissions.\n   packet keys: ['allowed_reference_ids', 'assessments', 'brief', 'calculations', 'claims', 'cost_as_of', 'evidence', 'open_objections', 'peer_outputs', 'repair', 'repair_diagnostics', 'role', 'stage']\n   previous invalid output present in request?: False | diagnostics: [{'code': 'invalid_reference', 'path': '$'}]\n5) Prompt caching / reasoning controls in any payload:\n   openai    cache_control=False prompt_cache_key=False reasoning=True thinking=False effort=True temperature=False\n   anthropic cache_control=False prompt_cache_key=False reasoning=False thinking=True effort=True temperature=False\n   google    cache_control=False prompt_cache_key=False reasoning=False thinking=True effort=False temperature=False"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "incomplete: content_filter                       -> ProviderFailure('refusal', retryable=False",
+        "--require",
+        "automatic prompt-cache hit (cached_tokens>0)     -> OK  cost_usd=0.014",
+        "--require",
+        "408 request timeout                              -> ProviderFailure('timeout', retryable=True",
+        "--require",
+        "stop_reason model_context_window_exceeded        -> ProviderFailure('context_limit', retryable=False",
+        "--require",
+        "stop_reason pause_turn                           -> ProviderFailure('provider_stop', retryable=False",
+        "--require",
+        "tool_use block + stop_reason tool_use            -> ProviderFailure('provider_stop', retryable=False",
+        "--require",
+        "finishReason SPII                                -> ProviderFailure('refusal', retryable=False",
+        "--require",
+        "finishReason missing (2.5 bug)                   -> ProviderFailure('provider_stop', retryable=False",
+        "--forbid",
+        "OK  cost_usd=None",
+        "<kit>/probes/audit/lenses/real-llm-robustness/probe_adapters.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T06:57:42+00:00",
+      "seconds": 0.319,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "07dd3f409540b66ef2f83254b94f032c45a866ceb71974cfd1c36113a1dfa177",
+        "<kit>/probes/audit/lenses/real-llm-robustness/probe_adapters.py": "8efbf84bfdace219d82324e8924c4ee4b7543c48f87bf19770adade750a7eb79"
+      },
+      "output_sha256": "64f7eaa0f6302d3ed60d9cabe5a2084037faf43a7965bbc07bc19e959912e08c",
+      "output_tail": "viderFailure('rate_limit', retryable=True, retry_after=15.0, cost_usd=None, may_have_sent=True)\n  tool_use block + stop_reason tool_use            -> ProviderFailure('provider_stop', retryable=False, retry_after=None, cost_usd=0.0064, may_have_sent=True)\n  redacted_thinking + text                         -> OK  cost_usd=0.009  (None => usage 'unknown', reservation never settles)\n\n### google\n  text part with thoughtSignature                  -> OK  cost_usd=0.015  (None => usage 'unknown', reservation never settles)\n  thought part + text part                         -> OK  cost_usd=0.009  (None => usage 'unknown', reservation never settles)\n  MAX_TOKENS, no parts (thinking consumed)         -> ProviderFailure('truncated', retryable=True, retry_after=None, cost_usd=0.02648, may_have_sent=True)\n  promptFeedback.blockReason                       -> ProviderFailure('refusal', retryable=False, retry_after=None, cost_usd=0.006, may_have_sent=True)\n  finishReason SPII                                -> ProviderFailure('refusal', retryable=False, retry_after=None, cost_usd=0.006, may_have_sent=True)\n  finishReason missing (2.5 bug)                   -> ProviderFailure('provider_stop', retryable=False, retry_after=None, cost_usd=0.02648, may_have_sent=True)\n  implicit cache hit (cachedContentTokenCount)     -> OK  cost_usd=0.014  (None => usage 'unknown', reservation never settles)\n  429 RESOURCE_EXHAUSTED retryDelay=37s (body only) -> ProviderFailure('rate_limit', retryable=True, retry_after=3.0, cost_usd=None, may_have_sent=True)\n  503 UNAVAILABLE overloaded                       -> ProviderFailure('transient', retryable=True, retry_after=None, cost_usd=None, may_have_sent=True)\n  functionCall part only                           -> ProviderFailure('empty', retryable=True, retry_after=None, cost_usd=0.0064, may_have_sent=True)\n  two candidates, first truncated                  -> ProviderFailure('truncated', retryable=True, retry_after=None, cost_usd=0.01, may_have_sent=True)"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "=== X: OpenAI cached_tokens=3072 on proposal/synthesis (owner+deployment daily cap $1) ===",
+        "--require",
+        "day 5: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6",
+        "--forbid",
+        "carried in=$0.",
+        "--forbid",
+        "deployment_daily_budget_exhausted",
+        "--forbid",
+        "completed_with_limitations",
+        "--forbid",
+        "run.status=failed",
+        "<kit>/probes/audit/verify/batch-prompt-context-engineering-12/probe_unknown_accumulation.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T06:57:43+00:00",
+      "seconds": 2.396,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "07dd3f409540b66ef2f83254b94f032c45a866ceb71974cfd1c36113a1dfa177",
+        "<kit>/probes/audit/verify/batch-prompt-context-engineering-12/probe_unknown_accumulation.py": "8f9088e8c5e25991b045a8acf59e89eede9b9013dbad352723a5e8dce77202b2"
+      },
+      "output_sha256": "2ae09bb2868434c1d8207ce0401375ec9a1082e09afd444021cfd8de8f4da590",
+      "output_tail": "run_kit_probe: the probe itself exited 0\n\n=== Y: OpenAI cached_tokens=0 (owner+deployment daily cap $1) ===\n  day 0: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n  day 1: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n  day 2: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n  day 3: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n  day 4: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n  day 5: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n\n=== X: OpenAI cached_tokens=3072 on proposal/synthesis (owner+deployment daily cap $1) ===\n  day 0: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n  day 1: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n  day 2: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n  day 3: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n  day 4: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6\n  day 5: daily exposure carried in=$0 (unknown ops so far=0) -> run.status=completed stop_reason=protocol_complete succeeded_steps=6"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_provider_outcomes.py",
+        "backend/tests/test_exhaustive_runtime_provider_boundaries.py",
+        "backend/tests/test_provider_retry_after_mutations.py",
+        "backend/tests/test_providers.py",
+        "backend/tests/test_deep_runtime.py",
+        "backend/tests/test_reasoning_budget.py",
+        "backend/tests/test_plan_recovery_fallback_regressions.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T06:57:45+00:00",
+      "seconds": 10.624,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "ef361c70adc2a88a5145f5d71c634d2c699863ae1eaa5e909345d18e63f65515",
+      "output_tail": "........................................................................ [ 12%]\n........................................................................ [ 24%]\n........................................................................ [ 36%]\n........................................................................ [ 48%]\n........................................................................ [ 60%]\n........................................................................ [ 72%]\n........................................................................ [ 84%]\n........................................................................ [ 96%]\n.......................                                                  [100%]\n=============================== warnings summary ===============================\nbackend/tests/test_reasoning_budget.py::test_operator_stage_efforts_are_frozen_with_the_run_and_must_be_ones_each_model_accepts\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/test_reasoning_budget.py::test_operator_stage_efforts_are_frozen_with_the_run_and_must_be_ones_each_model_accepts\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (52 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 14 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 3 (3 requires-live-conformance); legacy checks 0\n599 passed, 2 warnings in 10.19s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "env",
+        "ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/integration/test_provider_transport.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T06:57:56+00:00",
+      "seconds": 1.42,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "b3d40e7ca3eddea918386f2f8252e61e65590a348913f518ed598ec33b10e220",
+      "output_tail": "...                                                                      [100%]\naudit register: 369 entries (52 expected-failure, 1 requires-live-conformance, 247 needs-port, 55 needs-reproduction, 14 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 3 (3 requires-live-conformance); legacy checks 0\n3 passed in 1.24s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T06:57:57+00:00",
+      "seconds": 59.472,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "2a37cf1234737536c142172936ae9b1de188e94dc3dd2d31b06e3bdf8e0efd78",
+      "output_tail": ".0, full_completed_pct=94.0, failed_pct=0.0, intake_unavailable_pct=0.0, correct_pick_pct=0.0, wrong_pick_pct=96.0, missed_pct=2.0, proposal_correct_pct=83.33, correction_pct=39.0, mean_calls=6.78, mean_repairs=0, mean_identical_body_retries=0, over_footprint_first_attempt_pct=0.0, median_first_footprint=7135\n   status {'completed': 94, 'completed_with_limitations': 6}; stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 7 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 7 chaos scenario(s) in 59.2s on 8 worker processes."
+    }
+  ]
+}

@@ -38,7 +38,10 @@ def test_billable_failure_preserves_valid_usage_and_request_identity(provider, f
         if failure == "refusal":
             raw["output"][0]["content"] = [{"type": "refusal", "refusal": "Unavailable"}]
         elif failure == "truncated":
+            # OpenAI's documented truncation: an incomplete response stopped at the output limit (an incomplete response
+            # without a reason is not a truncation, prompt-context-engineering-12).
             raw["status"] = "incomplete"
+            raw["incomplete_details"] = {"reason": "max_output_tokens"}
         else:
             raw["output"] = []
     elif provider == "anthropic":

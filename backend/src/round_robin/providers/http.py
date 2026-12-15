@@ -47,10 +47,51 @@ KEY_NAMES = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "goog
 #: `reasoning_efforts: []`, and its requests carry none; Gemini's thinkingBudget is never sent.
 REASONING_CONTROLS = {"openai": "reasoning.effort", "anthropic": "output_config.effort + thinking.type=adaptive",
                       "google": "generationConfig.thinkingConfig.thinkingLevel (LOW, MEDIUM, HIGH)"}
+#: The class of every stop reason each vendor documents (prompt-context-engineering-12; docs/adr/0008). Sources, read
+#: 2026-12-14: OpenAI Responses `incomplete_details.reason` for a response whose status is `incomplete`
+#: (developers.openai.com/api/reference/resources/responses); Anthropic Messages `stop_reason` (the claude-api skill;
+#: platform.claude.com); Gemini `Candidate.finishReason` (aistudio.google.com/api-reference/generate-content). Only a stop
+#: at a token limit is ``truncated``, which the ladder retries with a changed request (docs/adr/0007; Gemini's CONTINUATION
+#: is its per-request token limit, IMPROVEMENT_PLAN 4.3). A safety or policy stop is a ``refusal``: no retry and no
+#: fallback (FAILURE_HANDLING PRV-06). An account the vendor limited or disabled is ``account_restricted``, which a
+#: moderator role meets like a refused key, on its fallback provider. A context-window stop is a ``context_limit``. Every
+#: other stop, listed here or not (an unspecified, unknown, unsupported-language, malformed, tool or image-only stop), is
+#: ``provider_stop``: the vendor's own reason is recorded and no automatic retry repeats the call. Success is OpenAI status
+#: `completed`, Anthropic `end_turn` or `stop_sequence`, and Gemini `STOP`.
+STOP_REASONS = {
+    "openai": {"max_output_tokens": "truncated", "content_filter": "refusal",
+               "max_messages": "provider_stop", "steered": "provider_stop", "reasoning_deadline_exceeded": "provider_stop"},
+    "anthropic": {"max_tokens": "truncated", "refusal": "refusal", "model_context_window_exceeded": "context_limit",
+                  "tool_use": "provider_stop", "pause_turn": "provider_stop"},
+    "google": {"MAX_TOKENS": "truncated", "CONTINUATION": "truncated",
+               "SAFETY": "refusal", "RECITATION": "refusal", "BLOCKLIST": "refusal", "PROHIBITED_CONTENT": "refusal", "SPII": "refusal",
+               "IMAGE_SAFETY": "refusal", "IMAGE_PROHIBITED_CONTENT": "refusal", "IMAGE_RECITATION": "refusal", "ESCALATION": "refusal",
+               "PUP_LIMITED_DISABLED": "account_restricted",
+               "FINISH_REASON_UNSPECIFIED": "provider_stop", "LANGUAGE": "provider_stop", "OTHER": "provider_stop",
+               "MALFORMED_RESPONSE": "provider_stop", "MALFORMED_FUNCTION_CALL": "provider_stop", "UNEXPECTED_TOOL_CALL": "provider_stop",
+               "TOO_MANY_TOOL_CALLS": "provider_stop", "MISSING_THOUGHT_SIGNATURE": "provider_stop", "IMAGE_OTHER": "provider_stop",
+               "NO_IMAGE": "provider_stop"},
+}
+#: OpenAI's prompt-cache tariff (prompt-context-engineering-12; developers.openai.com/api/docs/guides/prompt-caching, read
+#: 2026-12-14). Caching is on by default; a cached read (input_tokens_details.cached_tokens) and a cache write
+#: (cache_write_tokens) are parts of input_tokens. A cached read costs less than the input rate on every model (0.1x,
+#: 0.05x on some GPT-6.x models, a model-dependent discount before GPT-5.6), so it is priced at the input rate, an upper
+#: bound that books no saving until measured (IMPROVEMENT_PLAN 4.1, 4.7). A cache write costs 1.25x the input rate for the
+#: default 30-minute lifetime and 2.5x for the 12-hour one on GPT-5.6 and later (nothing extra before), and is priced at
+#: those multipliers, split by cache_write_tokens_details. These requests never ask for the 12-hour lifetime, so a write
+#: the response does not split is a 30-minute write.
+OPENAI_CACHE_WRITE_MULTIPLIERS = {"ttl_30m_tokens": Decimal("1.25"), "ttl_12h_tokens": Decimal("2.5")}
+#: The largest response body read, in bytes; more is ``response_limit``. Running out of the total deadline is ``timeout``.
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 def _count(value: object) -> int | None:
     return value if type(value) is int and 0 <= value <= 2 ** 63 - 1 else None
+
+
+def _identifier(value: object, limit: int = 80) -> str | None:
+    """A vendor's stop reason or model name when it is a plain identifier, safe to store; otherwise None."""
+    return value if isinstance(value, str) and re.fullmatch(rf"[A-Za-z0-9._:/-]{{1,{limit}}}", value) else None
 
 
 def _decimal(value: object) -> Decimal:
@@ -243,6 +284,7 @@ class HTTPProvider:
         public_text = None
         reported_cost = None
         validated_output = False
+        actual_model = self.model
         try:
             transport = self.transport or DeadlineHTTPTransport(start + request.timeout_seconds)
             with preserve_primary_http_error(httpx.Client(transport=transport, timeout=request.timeout_seconds, follow_redirects=False, trust_env=False)) as client:
@@ -258,13 +300,21 @@ class HTTPProvider:
                     count = 0
                     for chunk in response.iter_bytes():
                         count += len(chunk)
-                        if count > 2 * 1024 * 1024 or time.monotonic() - start > request.timeout_seconds:
+                        # The total deadline is checked first: running out of time is always a timeout, the same label the
+                        # transport gives when its own deadline ends a read, and response_limit only ever means too many
+                        # bytes (NEW-FINDINGS N10; known baseline failure B4).
+                        if time.monotonic() - start > request.timeout_seconds:
+                            raise ProviderFailure("timeout", retryable=True)
+                        if count > MAX_RESPONSE_BYTES:
                             raise ProviderFailure("response_limit", retryable=True)
                         chunks.append(chunk)
                     raw = json.loads(b"".join(chunks))
                     candidate_identity = raw.get("id") or raw.get("responseId")
                     if request_identity is None and isinstance(candidate_identity, str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", candidate_identity):
                         request_identity = candidate_identity
+                    # The model the vendor reports it ran (OpenAI and Anthropic `model`, Gemini `modelVersion`), which an
+                    # alias may resolve to a newer snapshot; the configured model when it reports none.
+                    actual_model = _identifier(raw.get("modelVersion" if self.provider == "google" else "model"), 128) or self.model
                     # Usage and request identity are accounting evidence even when the
                     # model refuses, truncates, or returns an unusable content envelope.
                     usage = self._usage(raw)
@@ -279,7 +329,7 @@ class HTTPProvider:
                         errors = exc.errors(include_input=False, include_context=False) if isinstance(exc, ValidationError) else []
                         diagnostics = tuple({"code": str(error.get("type", "schema_invalid"))[:80], "path": ".".join(str(part) for part in error.get("loc", ()))[:200]} for error in errors[:8])
                         raise ProviderFailure("schema_invalid", retryable=True, diagnostics=diagnostics or ({"code": "schema_invalid", "path": "$"},)) from exc
-            return ProviderResult(output, reported_cost, usage, False, self.provider, self.model, request_identity, public_text)
+            return ProviderResult(output, reported_cost, usage, False, self.provider, actual_model, request_identity, public_text)
         except ProviderFailure as failure:
             failure.provider_request_id = failure.provider_request_id or request_identity
             failure.raw_text = failure.raw_text or public_text
@@ -295,7 +345,7 @@ class HTTPProvider:
                 # The entire body and its scoped output were accepted before
                 # cleanup failed; repeating a paid inference would lose that result.
                 logging.getLogger(__name__).warning("Provider response completed; connection cleanup was unavailable.")
-                return ProviderResult(output, reported_cost, usage, False, self.provider, self.model, request_identity, public_text)
+                return ProviderResult(output, reported_cost, usage, False, self.provider, actual_model, request_identity, public_text)
             code = "connection_failure" if isinstance(exc, httpx.ConnectError) else "timeout" if isinstance(exc, httpx.TimeoutException) else "transport_failure"
             raise ProviderFailure(code, retryable=True, cost_usd=reported_cost, provider_request_id=request_identity, raw_text=public_text) from exc
         except BaseException as exc:
@@ -323,7 +373,14 @@ class HTTPProvider:
             raise ProviderFailure("credit_exhausted")
         if status == 404:
             raise ProviderFailure("model_unavailable")
-        if status >= 500:
+        # A request timeout (408) and a conflict (409: a lock timeout to OpenAI and Anthropic, whose error type is
+        # `conflict_error`, and google.rpc ABORTED, "retry at a higher level") are transient (IMPROVEMENT_PLAN 4.6), so they
+        # take the step's one retry rather than failing it. The OpenAI and Anthropic SDKs retry both, as they retry 429 and
+        # 5xx, and Google's retries 408 (openai-python and anthropic-sdk-python _base_client.py, python-genai _api_client.py
+        # and googleapis google/rpc/code.proto, read 2026-12-14).
+        if status == 408:
+            raise ProviderFailure("timeout", retryable=True)
+        if status == 409 or status >= 500:
             raise ProviderFailure("transient", retryable=True)
         raise ProviderFailure("provider_rejected_request")
 
@@ -347,32 +404,42 @@ class HTTPProvider:
         stop = str(reason)[:80] if isinstance(reason, str) and reason else None
         return ProviderFailure("truncated", retryable=True, truncation={"reason": stop, "output_tokens": output, "reasoning_tokens": reasoning})
 
+    def _stopped(self, raw: dict, reason: object) -> ProviderFailure:
+        """The failure for an answer the vendor stopped for ``reason``: its class in STOP_REASONS, ``provider_stop`` for a
+        reason the vendor does not document. Only a truncation is retryable; every class records the vendor's reason."""
+        kind = STOP_REASONS[self.provider].get(reason, "provider_stop") if isinstance(reason, str) else "provider_stop"
+        if kind == "truncated":
+            return self._truncated(raw, reason)
+        return ProviderFailure(kind, stop_reason=_identifier(reason))
+
     def _extract(self, raw: dict) -> tuple[str, dict]:
         if self.provider == "openai":
-            if raw.get("status") not in {None, "completed"}:
+            status = raw.get("status")
+            if status == "incomplete":
                 details = raw.get("incomplete_details")
-                raise self._truncated(raw, details.get("reason") if isinstance(details, dict) else raw.get("status"))
+                raise self._stopped(raw, details.get("reason") if isinstance(details, dict) else None)
+            if status is not None and status != "completed":
+                # failed, cancelled, queued or in_progress: no answer, and nothing a resend of this request would change.
+                raise ProviderFailure("provider_stop", stop_reason=_identifier(status))
             blocks = [block for item in raw.get("output", []) if item.get("type") == "message" for block in item.get("content", [])]
             if any(block.get("type") == "refusal" for block in blocks):
-                raise ProviderFailure("refusal")
+                raise ProviderFailure("refusal", stop_reason="refusal")
             text = "".join(block.get("text", "") for block in blocks if block.get("type") == "output_text")
         elif self.provider == "anthropic":
-            if raw.get("stop_reason") == "refusal":
-                raise ProviderFailure("refusal")
-            if raw.get("stop_reason") not in {"end_turn", "stop_sequence"}:
-                raise self._truncated(raw, raw.get("stop_reason"))
+            reason = raw.get("stop_reason")
+            if reason not in ("end_turn", "stop_sequence"):
+                raise self._stopped(raw, reason)
             text = "".join(block.get("text", "") for block in raw.get("content", []) if block.get("type") == "text")
         else:
-            if raw.get("promptFeedback", {}).get("blockReason"):
-                raise ProviderFailure("refusal")
+            blocked = raw.get("promptFeedback", {}).get("blockReason")
+            if blocked:
+                raise ProviderFailure("refusal", stop_reason=_identifier(blocked))
             candidates = raw.get("candidates") or []
             if not candidates:
                 raise ProviderFailure("empty", retryable=True)
             reason = candidates[0].get("finishReason")
-            if reason in {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT"}:
-                raise ProviderFailure("refusal")
             if reason != "STOP":
-                raise self._truncated(raw, reason)
+                raise self._stopped(raw, reason)
             text = "".join(part.get("text", "") for part in candidates[0].get("content", {}).get("parts", []) if not part.get("thought"))
         if not text:
             raise ProviderFailure("empty", retryable=True)
@@ -410,20 +477,37 @@ class HTTPProvider:
                     # would falsely settle (and may undercount) actual usage.
                     if cache_creation or cache_read:
                         return None
-                if self.provider == "openai":
-                    details = usage.get("input_tokens_details", {})
-                    cached = details.get("cached_tokens", 0) if isinstance(details, dict) else None
-                    if type(cached) is not int or cached != 0:
-                        return None
             if type(inputs) is not int or type(outputs) is not int or not 0 <= inputs <= 2 ** 63 - 1 or not 0 <= outputs <= 2 ** 63 - 1:
                 return None
             with localcontext(Context(prec=64)) as context:
                 context.prec = 64
-                return (Decimal(inputs) * _decimal(self.pricing["input_usd_per_million"]) + Decimal(outputs) * _decimal(self.pricing["output_usd_per_million"])) / Decimal(1_000_000)
+                billed_inputs = self._openai_billed_inputs(usage, inputs) if self.provider == "openai" else Decimal(inputs)
+                if billed_inputs is None:
+                    return None
+                return (billed_inputs * _decimal(self.pricing["input_usd_per_million"]) + Decimal(outputs) * _decimal(self.pricing["output_usd_per_million"])) / Decimal(1_000_000)
         except (TypeError, ValueError, ArithmeticError):
             # Malformed usage does not invalidate otherwise valid content or
             # justify another paid inference. Hold conservative unknown exposure.
             return None
+
+    @staticmethod
+    def _openai_billed_inputs(usage: dict, inputs: int) -> Decimal | None:
+        """OpenAI's input tokens weighted by OPENAI_CACHE_WRITE_MULTIPLIERS, or None when its cache counts are malformed or
+        do not add up (more cached and written tokens than input tokens, or a write split that differs from the total).
+
+        A cached read stays in the input-rate count, so a call that only reads the cache costs what it would cost uncached.
+        """
+        details = usage.get("input_tokens_details", {})
+        if not isinstance(details, dict):
+            return None
+        cached, written = _count(details.get("cached_tokens", 0)), _count(details.get("cache_write_tokens", 0))
+        split = details.get("cache_write_tokens_details", {"ttl_30m_tokens": written, "ttl_12h_tokens": 0})
+        if not isinstance(split, dict):
+            return None
+        lifetimes = {name: _count(split.get(name, 0)) for name in OPENAI_CACHE_WRITE_MULTIPLIERS}
+        if cached is None or written is None or None in lifetimes.values() or sum(lifetimes.values()) != written or cached + written > inputs:
+            return None
+        return Decimal(inputs - written) + sum((Decimal(tokens) * OPENAI_CACHE_WRITE_MULTIPLIERS[name] for name, tokens in lifetimes.items()), Decimal(0))
 
 
 def configured_provider(provider: str, configuration: dict):

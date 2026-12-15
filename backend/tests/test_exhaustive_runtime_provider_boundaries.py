@@ -111,7 +111,7 @@ def test_http_failure_shapes_retain_uncertainty_and_safe_public_codes(kind):
     if kind == 'compressed': headers['content-encoding'] = 'br'
     if kind == 'oversized': body = b' ' * (2 * 1024 * 1024 + 1)
     if kind == 'identity': raw['id'] = 'response_owned_123'
-    if kind == 'unexpected_status': status = 409
+    if kind == 'unexpected_status': status = 418
     if kind == 'invalid_retry': status = 429; headers['retry-after'] = 'not-a-duration'
     if kind == 'google_feedback': raw['promptFeedback'] = {'blockReason':'SAFETY'}
     seen = []
@@ -246,8 +246,10 @@ def test_response_stream_and_transport_own_lifecycle(monkeypatch):
     assert closed==['body','body','pool']
 
 
-@pytest.mark.parametrize('cached', [1,True,False,'0',None])
-def test_unconfigured_cached_input_cannot_be_reported_as_final_ordinary_price(cached):
+@pytest.mark.parametrize('cached', [True,False,'0',None,-1])
+def test_malformed_cached_input_counts_cannot_be_reported_as_a_final_price(cached):
+    # A well-formed cached count is priced (prompt-context-engineering-12, backend/tests/test_provider_outcomes.py); a
+    # malformed one keeps the call's exposure unknown, and its raw usage is kept for reconciliation.
     raw=response_for('openai')
     raw['usage']['input_tokens_details']={'cached_tokens':cached}
     adapter=HTTPProvider('openai',configuration('openai'),api_key='synthetic',transport=httpx.MockTransport(lambda _:httpx.Response(200,json=raw)))

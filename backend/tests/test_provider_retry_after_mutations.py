@@ -24,7 +24,8 @@ def test_text_provider_rate_limit_retry_after_is_bounded(header, expected):
     ("status", "code", "retryable"),
     [(400, "provider_rejected_request", False), (401, "authentication", False),
      (402, "credit_exhausted", False), (403, "authentication", False),
-     (404, "model_unavailable", False), (500, "transient", True), (503, "transient", True)],
+     (404, "model_unavailable", False), (408, "timeout", True), (409, "transient", True),
+     (500, "transient", True), (503, "transient", True)],
 )
 def test_text_provider_http_failure_categories_do_not_disclose_response(status, code, retryable):
     response = httpx.Response(status, content=b"synthetic-private-response")

@@ -1862,6 +1862,15 @@
       "settled_by": "x-audit-history-trajectory-1-live",
       "status": "requires-live-conformance",
       "evidence": null
+    },
+    {
+      "id": "LC-3",
+      "finding": "prompt-context-engineering-12",
+      "what": "Whether each vendor's real responses carry the stop reasons, HTTP statuses, cache counts and reported-model fields as their public references describe: OpenAI incomplete_details.reason, input_tokens_details.cached_tokens, cache_write_tokens and cache_write_tokens_details; Anthropic stop_reason; Gemini finishReason, including CONTINUATION, and modelVersion. The offline checks prove the adapter maps every documented value and prices the documented cache tariff, but only recorded vendor responses show the shapes as sent.",
+      "live_check": "Phase 0b calibration (IMPROVEMENT_PLAN 4.10, A0b.5): commit scrubbed per-vendor cassettes of a success, a truncation, a refusal, a 4xx, a 429 or 5xx and every stop reason that can be induced, and an OpenAI call that reads and writes the prompt cache; replayed through HTTPProvider they must give the classes and costs this entry's tests assert, and a shape that differs reopens the entry.",
+      "settled_by": "x-audit-history-trajectory-1-live",
+      "status": "requires-live-conformance",
+      "evidence": null
     }
   ],
   "entries": [
@@ -2144,7 +2153,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 8,
-      "status": "expected-failure",
+      "status": "passing",
       "test": "backend/tests/register/test_register_providers.py::test_stop_reasons_cached_tokens_and_the_reported_model_map_correctly",
       "legacy_check": null,
       "probes": [
@@ -2156,11 +2165,11 @@
       "location": "backend/src/round_robin/providers/http.py:255",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base b9137c9: python -m pytest --runxfail backend/tests/register/test_register_providers.py::test_stop_reasons_cached_tokens_and_the_reported_model_map_correctly fails with DefectStillPresent: Safety, policy and account stops are retried as if truncated: ['ESCALATION', 'IMAGE_SAFETY', 'LANGUAGE', 'MALFORMED_RESPONSE', 'OTHER', 'PUP_LIMITED_DISABLED', 'SPII', 'openai content_filter']. At b9137c9 the kit probes reproduce their recorded outputs: probe_adapter_conformance maps SPII, LANGUAGE, OTHER, MALFORMED_RESPONSE and IMAGE_SAFETY to retryable truncated, books cached_tokens=1024 at cost None and records the configured alias for all three vendors; probe_adapters also retries OpenAI content_filter, Anthropic model_context_window_exceeded, pause_turn and tool_use and a missing Gemini finishReason as truncated, and makes a 408 a terminal provider_rejected_request; probe_unknown_accumulation's cached scenario carries $0.19, $0.39, $0.48 and $0.58 of unknown exposure into days 1 to 4, cuts the day 2 and 3 meetings short and fails days 4 and 5 with no step (deployment_daily_budget_exhausted), while its uncached scenario completes every day. Fixed by x-prompt-context-engineering-12 (docs/adr/0008-only-a-token-limit-stop-is-retried-as-a-truncation.md). providers/http.py classifies every stop reason each vendor documents (STOP_REASONS, from the vendors' public references, read 2026-12-14): only a token-limit stop (OpenAI max_output_tokens, Anthropic max_tokens, Gemini MAX_TOKENS and CONTINUATION) is a retryable truncation; the safety and policy stops (OpenAI content_filter; Anthropic refusal; Gemini SAFETY, RECITATION, BLOCKLIST, PROHIBITED_CONTENT, SPII, ESCALATION and the image safety stops) are refusals, never retried or moved to another vendor; Anthropic model_context_window_exceeded is context_limit; Gemini PUP_LIMITED_DISABLED is account_restricted, which hands a moderator role to its fallback provider; every other or undocumented stop is provider_stop. None of them is retried, and each attempt records the vendor's reason. HTTP 408 is a retryable timeout and 409 a retryable transient failure. An OpenAI success that reports cached or written input tokens settles as reported: cached reads at the input rate, cache writes at 1.25x (30-minute) or 2.5x (12-hour) of it, as OpenAI's prompt-caching guide prices them; malformed or inconsistent counts stay unknown. The recorded model is the one the vendor reports (model, modelVersion), or the configured one when it reports none. The check passes, strengthened: no listed stop is accepted or retried, the safety stops are refusals, the cached cost is no higher than the uncached cost, and the OpenAI and Gemini adapters record their reported models. backend/tests/test_provider_outcomes.py holds the acceptance: every documented stop of each vendor takes its class in one request, and any undocumented one (a property) is provider_stop; of the statuses 300 to 599 only 408, 409, 429 and 5xx are retried; live meetings through the real worker spend one call on each listed stop, hand an account-restricted moderator to its fallback, retry a 408 or 409 once and never send a third time, and settle every cached OpenAI call as reported with no unknown exposure; a property shows a cached call never settles below what OpenAI charges. On the fix the kit probes show: probe_adapter_conformance maps SPII and IMAGE_SAFETY to refusal and LANGUAGE, OTHER and MALFORMED_RESPONSE to provider_stop, none retryable, prices cached_tokens=1024 at 0.017 and records every reported model; probe_adapters makes content_filter a refusal, the context-window stop a context_limit, the tool and pause stops and the missing finishReason provider_stop, the cache hit 0.014 and the 408 a retryable timeout; probe_unknown_accumulation completes all six days of both scenarios with no unknown operation. What this closure covers: the finding's alias clause is fixed in the adapter, because the registered check asserts it; storing the requested and the reported model separately, reasoning tokens and an event when the reported model changes stay with prior-audit-recheck-b-3 (fix #16). The per-image vision labels stay with the visual subsystem (D2). An OpenAI 400 context_length_exceeded stays a non-retryable provider_rejected_request, which spends no second call, until budget-admission-1 (fix #15) parses error bodies.",
       "live_check": null,
       "item_key": "x-prompt-context-engineering-12",
-      "closed_by": null,
-      "notes": "The check covers the stop-reason mapping (Gemini safety, policy and account stops, and OpenAI content_filter), cached-token pricing, the reported model and HTTP 408/409. The per-image vision labels in the finding (providers/images.py:304-310) belong to the visual subsystem and close with D2."
+      "closed_by": "x-prompt-context-engineering-12",
+      "notes": "The check covers the stop-reason mapping (Gemini safety, policy and account stops, and OpenAI content_filter), cached-token pricing, the reported model and HTTP 408/409. The per-image vision labels in the finding (providers/images.py:304-310) belong to the visual subsystem and close with D2. Its live half, whether each vendor's real responses carry these stop reasons, statuses, cache counts and model fields as their public references describe (the per-vendor cassettes of IMPROVEMENT_PLAN 4.10), is the register's live check LC-3, settled by x-audit-history-trajectory-1-live (Phase 0b calibration, A0b.5)."
     },
     {
       "id": "real-llm-robustness-1",

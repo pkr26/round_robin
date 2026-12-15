@@ -245,7 +245,7 @@ class ProviderResult:
 
 
 class ProviderFailure(RuntimeError):
-    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = (), truncation: dict | None = None):
+    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = (), truncation: dict | None = None, stop_reason: str | None = None):
         # Exception text is deliberately content/credential free.
         super().__init__(code)
         self.code = code
@@ -259,6 +259,9 @@ class ProviderFailure(RuntimeError):
         # For a truncated answer: the vendor's stop reason, the output and reasoning tokens it reported, and the cap,
         # effort and cap limit the request was sent with (providers/http.py), which the truncation ladder reads.
         self.truncation = truncation
+        # For any other answer the vendor stopped (a refusal, a context-window or account stop, or provider_stop): its own
+        # stop reason as a plain identifier (providers/http.py STOP_REASONS), recorded with the attempt.
+        self.stop_reason = stop_reason
 
 
 def validate_output(output: ProviderOutput, request: ProviderRequest) -> ProviderOutput:

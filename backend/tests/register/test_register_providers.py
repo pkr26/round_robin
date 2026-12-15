@@ -153,25 +153,41 @@ def test_stop_reasons_cached_tokens_and_the_reported_model_map_correctly():
     stops.append(("openai content_filter", "openai", {"status": "incomplete", "incomplete_details": {"reason": "content_filter"},
                                                       "output": [{"type": "message", "content": [{"type": "output_text", "text": answer_text()[:40]}]}],
                                                       "usage": {"input_tokens": 3000, "output_tokens": 30}}))
-    retried = {}
+    retried, outcomes = {}, {}
     for label, provider, response in stops:
-        adapter, _ = capture(provider, response)
+        adapter, sent = capture(provider, response)
         outcome = failure_of(adapter, request_for())
+        outcomes[label] = (outcome, len(sent))
         if isinstance(outcome, ProviderFailure) and outcome.code == "truncated" and outcome.retryable:
             retried[label] = outcome.code
     assert_corrected(not retried, f"Safety, policy and account stops are retried as if truncated: {sorted(retried)}")
+    # Strengthened by x-prompt-context-engineering-12: none of these stops takes a second paid call under any other code
+    # either, and the safety and policy stops are refusals (FAILURE_HANDLING PRV-06).
+    second = {label: getattr(outcome, "code", "accepted") for label, (outcome, calls) in outcomes.items()
+              if calls != 1 or not isinstance(outcome, ProviderFailure) or outcome.retryable}
+    assert_corrected(not second, f"A safety, policy or account stop is accepted or retried, which spends a second paid call: {second}")
+    refusals = {label: getattr(outcome, "code", "accepted") for label, (outcome, _) in outcomes.items()
+                if label in {"SPII", "IMAGE_SAFETY", "ESCALATION", "openai content_filter"} and getattr(outcome, "code", None) != "refusal"}
+    assert_corrected(not refusals, f"A safety or policy stop is not recorded as a refusal: {refusals}")
 
     cached = {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": answer_text()}]}],
               "usage": {"input_tokens": 2048, "output_tokens": 50, "input_tokens_details": {"cached_tokens": 1024}}}
     adapter, _ = capture("openai", cached)
     result = adapter.generate(request_for())
     assert_corrected(result.cost_usd is not None, "An OpenAI success that reports cached tokens is booked as unknown cost")
+    uncached = (Decimal(2048) * 2 + Decimal(50) * 10) / Decimal(1_000_000)
+    assert_corrected(result.cost_usd <= uncached, f"A cached OpenAI success costs {result.cost_usd}, above the {uncached} it would cost uncached")
 
     reported = {"stop_reason": "end_turn", "model": "claude-reported-snapshot", "content": [{"type": "text", "text": answer_text()}],
                 "usage": {"input_tokens": 100, "output_tokens": 50}}
     adapter, _ = capture("anthropic", reported)
     assert_corrected(adapter.generate(request_for()).actual_model == "claude-reported-snapshot",
                      "The adapter records the configured alias instead of the model the provider reports")
+    for provider, response, model in (("openai", {**cached, "model": "gpt-reported-snapshot"}, "gpt-reported-snapshot"),
+                                      ("google", {**google("STOP"), "modelVersion": "gemini-reported-version"}, "gemini-reported-version")):
+        adapter, _ = capture(provider, response)
+        recorded = adapter.generate(request_for()).actual_model
+        assert_corrected(recorded == model, f"The {provider} adapter records {recorded!r} instead of the reported {model!r}")
 
     terminal = {}
     for status in (408, 409):
