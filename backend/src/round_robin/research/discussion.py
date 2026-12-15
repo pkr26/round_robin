@@ -189,10 +189,17 @@ def verify_discussion_provenance(session, run):
 
 
 def discussion_issues(run, steps=()):
-    """Return a full bounded ledger, including old contributions without a ledger."""
+    """Return a full bounded ledger, including old contributions without a ledger.
+
+    A run that adopted the obligation journal already holds every obligation its contributions opened, recorded when each
+    was committed, under the rules then in force. They are not re-derived from its saved contributions later, so a report
+    re-published after a rule change (an owner's attestation) cannot gain an obligation its journal never recorded, which
+    its own reader would refuse (exports-read-adapters-3; docs/adr/0012).
+    """
     current_hash = input_hash(run)
     issues = saved_discussion_issues(run)
-    for step in steps:
+    journaled = isinstance(run.configuration, dict) and run.configuration.get("discussion_policy_version") == "scoped_obligations_v1"
+    for step in () if journaled else steps:
         if step.status != "succeeded" or not step.result_json:
             continue
         for item in _openings(run, step, step.result_json["output"]):

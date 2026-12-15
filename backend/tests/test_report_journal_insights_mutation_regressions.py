@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from backend.tests.test_orchestration import drain, seed
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
+from report_seals import reseal
 
 
 def _redacted_partial(factory):
@@ -82,6 +83,7 @@ def test_legacy_partial_without_insights_remains_readable(factory, tmp_path):
         legacy.pop('decision_insights', None)
         RuntimeDecisionReport.model_validate(legacy)
         row.content = legacy
+        reseal(session, run_id)  # A partial saved before insights existed, sealed as stored (docs/adr/0012).
     response = _read_current_report(factory, tmp_path, run_id)
     assert response.status_code == 200, response.text
     assert response.json()['decision_insights']['cost_frontier_option_ids'] == []

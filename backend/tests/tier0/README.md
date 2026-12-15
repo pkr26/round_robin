@@ -151,11 +151,16 @@ jumps to the next due work, republication, lease, deadline or owner reply.
 `chaos_0_no_fault` is the control that proves the runner: no fault, and both
 meetings must match their solo runs. `--sabotage break-meeting-b` proves the
 runner notices when B cannot complete. Later fixes add their scenarios to `CHAOS`
-in the change that makes them pass (fix #17 and #19), with an
+in the change that makes them pass (fix #19 is still to come), with an
 `inject(context)` that patches product code for meeting A only (`context.patch`,
 `context.a.run`). An operator's recovery goes in `context.operator`, which the
-runner calls before every dispatcher tick, and a problem the injection observes
-goes in `context.problems`, which fails the scenario.
+runner calls before every dispatcher tick, a problem the injection observes
+goes in `context.problems`, which fails the scenario, and a check of the settled
+meetings goes in `context.after`, which the runner calls before it removes the
+scenario's patches. A scenario that deploys a new release mid-run names it in
+`release`: the injection deploys it (`context.release(context.patch)`) when its
+moment comes, and meeting B, which then runs entirely under it, runs under it in
+its solo run too, so "B ends exactly as it ends alone" still holds.
 
 `chaos_1_report_value_error` (fix #3, x-complexity-metrics-1) makes
 `controller.build_report` raise a `ValueError` for meeting A every time. Before
@@ -231,6 +236,20 @@ Before the fix this failed exactly as the audit describes: the paid proposal was
 discarded and its step left `authorized`, and after the lease the reconciler raised
 before A's deadline on every pass. A stayed `running` with no report, the meetings
 never settled within 6 simulated hours, and B failed with `admission_expired`.
+
+`chaos_10_rule_change_with_saved_reports` (fix #17, x-exports-read-adapters-3)
+deploys a release that changes three decision rules once meeting A's report is
+saved and while meeting B is still queued: the audit kit's stricter readiness rule,
+an extra objection opening (adviser dissent becomes material, and every contribution
+opens one more obligation) and the status quo treated as a baseline
+(`backend/tests/golden/reports/golden_support.py policy_drift`). On every later tick
+A's saved report must read back, and render as JSON and Markdown, exactly as it did
+before the release; B runs entirely under the release and must end exactly as it
+ends alone under it, and its report must read back. Before the fix this failed
+exactly as the audit describes: once the release was in, every read of A's report
+failed ("Saved report could not be safely read at its original version and
+cutoff"). Fix #18 adds the in-flight half: a meeting already running when the rules
+change keeps the version it pinned.
 
 ## Running it
 

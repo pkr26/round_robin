@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 from backend.tests.test_orchestration import seed
+from report_seals import reseal
 
 
 @pytest.mark.parametrize("has_issue", [False, True])
@@ -52,6 +53,8 @@ def test_legacy_missing_journal_never_silently_loses_a_committed_defect(factory,
         # A historical committed contribution may predate the attempt ID key.
         opening = session.get(Step, opening_id)
         opening.result_json = {key: value for key, value in opening.result_json.items() if key != "attempt_id"}
+        # ...and was sealed as it stands when seals were added (docs/adr/0012).
+        reseal(session, run_id)
         next_id = session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "proposal", Step.status == "pending").limit(1))
 
     execute_step(next_id, session_factory=factory, adapter_registry={name: Spy(name) for name in ("openai", "anthropic", "google")})

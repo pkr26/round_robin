@@ -8,6 +8,7 @@ from round_robin.fixtures import sample_brief
 from sqlalchemy import text
 
 from backend.tests.test_artifacts_api import artifacts as artifacts  # noqa: PLC0414
+from report_seals import reseal
 
 
 @pytest.mark.parametrize(
@@ -140,6 +141,8 @@ def test_legacy_scope_bound_and_sorted_identity_order(artifacts, total):
                 )
             )
             ids.append(identity)
+        # A report saved before reports listed their evidence, sealed as the upgrade seals it (docs/adr/0012).
+        reseal(session, run_id)
     response = client.get(f"/api/runs/{run_id}/report")
     assert response.status_code == (200 if total == 24 else 503), response.text
     if total == 24:

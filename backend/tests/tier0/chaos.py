@@ -6,8 +6,9 @@ scenarios to ``CHAOS``, each in the change that makes it pass: fix #3
 state), fix #4 (x-concurrency-durability-1, chaos 7, a worker killed after
 authorization, and chaos 9, a pause that lands mid-call), fix #5
 (x-budget-admission-2, chaos 2, a purge tombstone), fix #6
-(x-docs-eng-failure-ops-2, chaos 3, ENOSPC and EMFILE), fix #17 (a rule change
-while saved reports exist) and fix #19 (an oversized backup). A scenario injects its fault
+(x-docs-eng-failure-ops-2, chaos 3, ENOSPC and EMFILE), fix #17
+(x-exports-read-adapters-3, chaos 10, a rule change while saved reports and a queued
+meeting exist) and fix #19 (an oversized backup). A scenario injects its fault
 into meeting A only (``ChaosContext.patch`` replaces a product function for the
 run and checks ``ChaosContext.a`` itself) and may state what A must show. An
 operator's recovery runs before a dispatcher tick (``ChaosContext.operator``),
@@ -73,7 +74,8 @@ class ChaosContext:
     """What an injection sees: both meetings' identities, the shared database and clock, and a patch helper.
 
     ``operator`` holds an operator's actions, which the runner calls before every dispatcher tick; ``problems`` collects
-    what an injection observed going wrong, and fails the scenario.
+    what an injection observed going wrong, and fails the scenario; ``after`` holds checks the runner calls once both
+    meetings have settled, while the scenario's patches are still in place.
     """
 
     a: MeetingIds
@@ -83,6 +85,10 @@ class ChaosContext:
     undo: list = field(default_factory=list)
     operator: list = field(default_factory=list)
     problems: list = field(default_factory=list)
+    #: Checks the runner calls once both meetings have settled, before it removes the scenario's patches.
+    after: list = field(default_factory=list)
+    #: The scenario's release (``ChaosScenario.release``), which the injection deploys when its moment comes.
+    release: Callable | None = None
 
     def patch(self, target, name: str, value):
         """Replace ``target.name`` for this run only; the runner restores it afterwards. Returns the original."""
@@ -101,6 +107,9 @@ class ChaosScenario:
     inject: Callable[[ChaosContext], None] | None = None
     #: (A's outcome in the shared run, A's outcome alone) -> a problem, or None.
     expect_a: Callable[[dict, dict], str | None] | None = None
+    #: A new release of the product that the scenario rolls out after meeting A's report is saved, installed with
+    #: ``release(patch)``. Meeting B, still queued then, runs entirely under it, so B's solo run does too (chaos 10).
+    release: Callable[[Callable], None] | None = None
 
 
 def same_as_alone(outcome: dict, alone: dict) -> str | None:
@@ -411,6 +420,68 @@ def paused_and_resumed(outcome: dict, alone: dict) -> str | None:
     return "; ".join(problem for problem in problems if problem) or None
 
 
+def release_n_plus_1(patch) -> None:
+    """Chaos 10's release: the audit kit's rule changes (backend/tests/golden/reports/golden_support.py), a stricter
+    readiness rule, an extra objection opening and the status quo treated as a baseline, all at once."""
+    from backend.tests.golden.reports.golden_support import policy_drift
+    policy_drift(patch, "release_n_plus_1")
+
+
+def rule_change_while_reports_are_saved(context: ChaosContext) -> None:
+    """Chaos 10 (fix #17, x-exports-read-adapters-3): once meeting A's report is saved, and while meeting B is still queued,
+    the operator deploys a release that changes three decision rules. A's saved report must read back, and export, exactly
+    as before on every tick after that, and B, which then runs entirely under the release, must publish a report that
+    reads back too. Before the fix every read of A's report failed once the release was in."""
+    from round_robin.database.models import ReportVersion
+    from round_robin.reports.exports import render_saved_report
+    from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report
+    state = {"released": False, "saved": None, "noted": set()}
+
+    def note(problem):
+        if problem not in state["noted"]:
+            state["noted"].add(problem)
+            context.problems.append(problem)
+
+    def read(run_id):
+        with context.factory() as session:
+            row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id).order_by(ReportVersion.version.desc()).limit(1))
+            if row is None:
+                return None
+            report = read_runtime_report(session, row)
+        return report, render_saved_report(report, "json", title="Meeting A")[0], render_saved_report(report, "markdown", title="Meeting A")[0]
+
+    def check_a():
+        try:
+            if read(context.a.run) != state["saved"]:
+                note("meeting A's saved report reads or exports differently after the rule change")
+        except UnreadableReport as error:
+            note(f"meeting A's saved report became unreadable after the rule change ({error})")
+
+    def operator():
+        if not state["released"]:
+            saved = read(context.a.run)
+            if saved is None:
+                return
+            state["saved"] = saved
+            context.release(context.patch)
+            state["released"] = True
+        check_a()
+
+    def after():
+        if not state["released"]:
+            note("the release was never deployed: meeting A saved no report")
+            return
+        check_a()
+        try:
+            if read(context.b.run) is None:
+                note("meeting B saved no report under the release")
+        except UnreadableReport as error:
+            note(f"meeting B's report, published under the release, cannot be read ({error})")
+
+    context.operator.append(operator)
+    context.after.append(after)
+
+
 CHAOS = {scenario.name: scenario for scenario in (
     ChaosScenario("chaos_0_no_fault", "No fault: the control that proves the runner. Both meetings share one database, the dispatcher and the "
                   "worker, and each must end exactly as it ends alone.", "x-tooling-ci-contracts-1", inject=None, expect_a=same_as_alone),
@@ -440,6 +511,11 @@ CHAOS = {scenario.name: scenario for scenario in (
                   "cannot be written, so the deployment is paused. A keeps the paid proposal, nothing is sent while paused, and once the "
                   "operator clears the gate and unlocks spending A resumes and ends exactly as alone. B completes.",
                   "x-concurrency-durability-1", inject=pause_lands_mid_call, expect_a=paused_and_resumed),
+    ChaosScenario("chaos_10_rule_change_with_saved_reports", "Once meeting A's report is saved, and while meeting B is still "
+                  "queued, a release changes three decision rules (a stricter readiness rule, an extra objection opening and the "
+                  "status quo as a baseline). A's saved report reads and exports exactly as before on every later tick, and B runs "
+                  "entirely under the release, exactly as it runs alone under it, and its report reads back.",
+                  "x-exports-read-adapters-3", inject=rule_change_while_reports_are_saved, expect_a=same_as_alone, release=release_n_plus_1),
 )}
 
 
@@ -600,8 +676,11 @@ def drive(factory, meetings: dict, clock, router, registry, operator=()) -> dict
     return stats
 
 
-def run_meetings(labelled: dict, *, directory: Path, inject=None, broken=()) -> dict:
-    """Run the meetings ``labelled`` ({label: brief index}) in one database through the dispatcher and worker."""
+def run_meetings(labelled: dict, *, directory: Path, inject=None, broken=(), release=None) -> dict:
+    """Run the meetings ``labelled`` ({label: brief index}) in one database through the dispatcher and worker.
+
+    ``release`` is installed from the start when there is no injection (a solo run under the scenario's release); with an
+    injection, the injection decides when to deploy it (``ChaosContext.release``)."""
     from round_robin.providers.http import HTTPProvider
     from round_robin.worker import tasks
     from .briefs import make_brief
@@ -628,9 +707,15 @@ def run_meetings(labelled: dict, *, directory: Path, inject=None, broken=()) -> 
         registry = {provider: HTTPProvider(provider, configuration, transport=httpx.MockTransport(router.handler(provider)), api_key="tier0-synthetic")
                     for provider in PROVIDERS}
         if inject is not None:
-            context = ChaosContext(meetings["a"][0], meetings["b"][0], factory, clock)
+            context = ChaosContext(meetings["a"][0], meetings["b"][0], factory, clock, release=release)
             inject(context)
+        elif release is not None:
+            only = next(iter(meetings.values()))[0]
+            context = ChaosContext(only, only, factory, clock)
+            release(context.patch)
         stats = drive(factory, meetings, clock, router, registry, operator=context.operator if context is not None else ())
+        for check in context.after if context is not None else ():
+            check()
         outcomes = {label: outcome(factory, ids, model, stats["worker_errors"].get(label, [])) for label, (ids, model) in meetings.items()}
         from round_robin.database.models import Meeting, Run
         with factory() as session:
@@ -660,7 +745,8 @@ def run_scenario(name: str, *, workdir: Path | None = None, sabotage: str | None
     try:
         def alone(label, index):
             directories.append(_scratch(workdir, f"{label}{index}"))
-            ran = run_meetings({label: index}, directory=directories[-1])
+            # Meeting B runs entirely under the scenario's release, if it has one, so its solo run does too.
+            ran = run_meetings({label: index}, directory=directories[-1], release=scenario.release if label == "b" else None)
             return ran["outcomes"][label], ran["dispatcher"]
 
         a_alone, _ = alone("a", A_INDEX)
@@ -675,7 +761,7 @@ def run_scenario(name: str, *, workdir: Path | None = None, sabotage: str | None
             b_index = B_CANDIDATES.start
             b_alone, _ = alone("b", b_index)
         directories.append(_scratch(workdir, "pair"))
-        shared = run_meetings({"a": A_INDEX, "b": b_index}, directory=directories[-1], inject=scenario.inject, broken=broken)
+        shared = run_meetings({"a": A_INDEX, "b": b_index}, directory=directories[-1], inject=scenario.inject, broken=broken, release=scenario.release)
         a_shared, b_shared, stats = shared["outcomes"]["a"], shared["outcomes"]["b"], shared["dispatcher"]
         result.update(meetings={"a": {"brief_index": A_INDEX, "shared": a_shared, "alone": a_alone}, "b": {"brief_index": b_index, "shared": b_shared, "alone": b_alone}},
                       dispatcher=stats)

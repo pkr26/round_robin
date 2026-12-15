@@ -2465,7 +2465,7 @@
       "severity": "high",
       "class": "a1",
       "fix_order": 17,
-      "status": "expected-failure",
+      "status": "passing",
       "test": "backend/tests/register/test_register_decisions.py::test_a_saved_report_stays_readable_after_a_decision_rule_change",
       "legacy_check": null,
       "probes": [
@@ -2475,11 +2475,11 @@
       "location": "backend/src/round_robin/reports/read_adapters.py:225",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Fixed by x-exports-read-adapters-3 (fix #17; docs/adr/0012): a saved report is read as it was published. Every read and export first checks the report's seal (content_sha256 and an HMAC under ROUND_ROBIN_COMMAND_HASH_KEY, chained into its publication event) and the seals of the contributions it rests on, then re-checks only structure, references and arithmetic; readiness, the cost ranking and the objection openings and statuses are decision rules checked once, at publication, against the reducers that publish the report, and never re-derived on read. The registered check, narrowed to the audit's symptom as its notes required and extended to the snapshot, calculation and export, failed at the parent 7e7a8b8 with DefectStillPresent 'A decision-rule change makes the saved report unreadable (GET report returns 503)' and passes now. The golden suite (backend/tests/golden/reports, the kit's changed readiness rule, extra objection opening and status-quo baseline), backend/tests/test_report_integrity.py and Tier 0 chaos_10 carry the rest of the finding.",
       "live_check": null,
       "item_key": "x-exports-read-adapters-3",
-      "closed_by": null,
-      "notes": "The check treats any status other than 200 as the defect (test_register_decisions.py:578, through api_client's raise_server_exceptions=False client, register_support.py:554), so a broken arrangement would pass as the expected failure; today it fails with the audit's symptom, 503. Before flipping the entry, the item that closes this finding narrows the check to that symptom: a plain assert that the status is 200 or that 503, then assert_corrected on 200 with the body unchanged (round-3 review of x-audit-history-trajectory-4)."
+      "closed_by": "x-exports-read-adapters-3",
+      "notes": "The check now asserts the audit's symptom plainly (503 or 200 on the report and snapshot, 409 or 200 on the calculation and export) before its corrected-behaviour assertions, as the round-3 review of x-audit-history-trajectory-4 required."
     },
     {
       "id": "persistence-schema-5",
@@ -2488,8 +2488,8 @@
       "severity": "medium",
       "class": "a",
       "fix_order": 17,
-      "status": "needs-port",
-      "test": null,
+      "status": "passing",
+      "test": "backend/tests/register/test_register_runtime.py::test_an_altered_saved_report_or_contribution_is_refused_on_read_and_on_export",
       "legacy_check": null,
       "probes": [
         "probes/audit/side/tests/slice-5/probes/probe_journal_downgrade.out",
@@ -2506,10 +2506,10 @@
       "location": "backend/src/round_robin/database/models.py:184",
       "audit_status": "confirmed",
       "theme": "T8 Security and privacy outside hosted mode",
-      "evidence": null,
+      "evidence": "Ported and fixed in one change by x-exports-read-adapters-3 (fix #17; docs/adr/0012). The check ports the kit probes probe_report_integrity.py, f5_integrity_probe.py, probe_unverified_decision_fields.py, probe_journal_downgrade.py and probe_journal_downgrade_full.py: seven direct SQL edits of saved state, each with every unkeyed digest recomputed. At the parent 7e7a8b8, with the entry set to expected-failure in a copy, `pytest --runxfail backend/tests/register/test_register_runtime.py::test_an_altered_saved_report_or_contribution_is_refused_on_read_and_on_export` failed with DefectStillPresent: Altered saved state is served and exported as the original: {'prose': ['report', 'snapshot', 'export'], 'subtotals': ['report', 'snapshot', 'export'], 'legacy_tags': ['report', 'snapshot', 'export'], 'contribution': ['messages'], 'evidence': ['snapshot', 'export'], 'journal_hatch': ['report', 'snapshot', 'export'], 'attempt_hatch': ['report', 'snapshot', 'export']}. Now every saved report version and committed contribution carries content_sha256/result_sha256 and an HMAC-SHA256 seal under ROUND_ROBIN_COMMAND_HASH_KEY, chained into its report.published, report.reassessed or content.committed event and, for a report, binding the evidence rows it cites; every read, export and contribution page checks them first and refuses a mismatch as report_integrity_failed, so the old escape hatches (deleted journal rows, stripped attempt identities, stripped legacy fields) no longer reach any forged field.",
       "live_check": null,
       "item_key": "x-exports-read-adapters-3",
-      "closed_by": null,
+      "closed_by": "x-exports-read-adapters-3",
       "notes": null
     },
     {

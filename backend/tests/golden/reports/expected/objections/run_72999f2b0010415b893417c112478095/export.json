@@ -1,0 +1,760 @@
+{
+  "schema_version": "1.0",
+  "id": "report_73919211188a4ae5b9be4ddb565b23da",
+  "run_id": "run_72999f2b0010415b893417c112478095",
+  "parent_report_id": null,
+  "version": 1,
+  "valuation_date": "2026-12-15",
+  "valuation_timezone": "America/Phoenix",
+  "evidence_valid_through": null,
+  "event_cutoff": 39,
+  "fictional": true,
+  "simulated": true,
+  "execution_status": "completed_with_limitations",
+  "recommendation": null,
+  "readiness": "insufficient_evidence",
+  "readiness_reasons": [
+    "No defensible preferred option with a feasibility basis has been established."
+  ],
+  "readiness_unavailable_reason": null,
+  "main_reasons": [
+    "Comparable cost uses bounded Decimal calculations from this run's supplied inputs.",
+    "Comparable costs or hard-requirement evidence remain unresolved for: Keep handwritten labels, Option A · lower upfront, Option B · lower recurring."
+  ],
+  "tradeoff": "The amount to include for Option A · lower upfront’s maintenance is unresolved. Option A · lower upfront has no complete current total for 12 months. Its current subtotal is USD 1600.00. Option B · lower recurring has no complete current total for 12 months. Its current subtotal is USD 1840.00. The saved 2099-12-15 deadline assessment is unknown for Option A · lower upfront, Option B · lower recurring.",
+  "tradeoff_basis_refs": [
+    "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c",
+    "calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91"
+  ],
+  "largest_uncertainty": "No defensible preferred option with a feasibility basis has been established.",
+  "what_would_change_answer": "Option A · lower upfront has a 12-month current subtotal of USD 1600.00. If other open entries on both offers net to zero, a USD 240.00 increase for maintenance over the horizon would match Option B · lower recurring's current subtotal of USD 1840.00. An eligible total that rounds higher favors Option B · lower recurring on cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most USD 2500.",
+  "next_action": "Does maintenance apply to Option A · lower upfront, and what is the amount?",
+  "comparison": [
+    {
+      "option_id": "option_a",
+      "label": "Option A · lower upfront",
+      "role": "candidate",
+      "total": null,
+      "known_subtotal": "1600.00",
+      "missing_components": [
+        "Confirm whether maintenance applies; no explicit component or not-applicable entry exists.",
+        "Confirm whether tax delivery applies; no explicit component or not-applicable entry exists."
+      ],
+      "currency": "USD",
+      "horizon_months": 12,
+      "constraint_results": [
+        {
+          "requirement_id": "requirement_budget",
+          "result": "unknown",
+          "basis_refs": [],
+          "method": "fixture_assessment",
+          "assessor": "offline fixture",
+          "reason": "This requirement needs supplied evidence or human verification; simulation cannot establish it.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        },
+        {
+          "requirement_id": "requirement_goal",
+          "result": "unknown",
+          "basis_refs": [],
+          "method": "fixture_assessment",
+          "assessor": "offline fixture",
+          "reason": "This requirement needs supplied evidence or human verification; simulation cannot establish it.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        },
+        {
+          "requirement_id": "requirement_server_deadline",
+          "result": "unknown",
+          "basis_refs": [],
+          "method": "fixture_assessment",
+          "assessor": "offline fixture",
+          "reason": "This requirement needs supplied evidence or human verification; simulation cannot establish it.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        }
+      ],
+      "calculation_id": "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c",
+      "caveat": "Entered costs are arithmetic inputs, not independently verified supplier facts."
+    },
+    {
+      "option_id": "option_b",
+      "label": "Option B · lower recurring",
+      "role": "candidate",
+      "total": null,
+      "known_subtotal": "1840.00",
+      "missing_components": [
+        "Confirm whether maintenance applies; no explicit component or not-applicable entry exists.",
+        "Confirm whether tax delivery applies; no explicit component or not-applicable entry exists."
+      ],
+      "currency": "USD",
+      "horizon_months": 12,
+      "constraint_results": [
+        {
+          "requirement_id": "requirement_budget",
+          "result": "unknown",
+          "basis_refs": [],
+          "method": "fixture_assessment",
+          "assessor": "offline fixture",
+          "reason": "This requirement needs supplied evidence or human verification; simulation cannot establish it.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        },
+        {
+          "requirement_id": "requirement_goal",
+          "result": "unknown",
+          "basis_refs": [],
+          "method": "fixture_assessment",
+          "assessor": "offline fixture",
+          "reason": "This requirement needs supplied evidence or human verification; simulation cannot establish it.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        },
+        {
+          "requirement_id": "requirement_server_deadline",
+          "result": "unknown",
+          "basis_refs": [],
+          "method": "fixture_assessment",
+          "assessor": "offline fixture",
+          "reason": "This requirement needs supplied evidence or human verification; simulation cannot establish it.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        }
+      ],
+      "calculation_id": "calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91",
+      "caveat": "Entered costs are arithmetic inputs, not independently verified supplier facts."
+    },
+    {
+      "option_id": "option_status_quo",
+      "label": "Keep handwritten labels",
+      "role": "status_quo",
+      "total": null,
+      "known_subtotal": "0.00",
+      "missing_components": [
+        "Confirm whether installation applies; no explicit component or not-applicable entry exists.",
+        "Confirm whether recurring applies; no explicit component or not-applicable entry exists.",
+        "Confirm whether maintenance applies; no explicit component or not-applicable entry exists.",
+        "Confirm whether tax delivery applies; no explicit component or not-applicable entry exists."
+      ],
+      "currency": "USD",
+      "horizon_months": 12,
+      "constraint_results": [
+        {
+          "requirement_id": "requirement_budget",
+          "result": "unknown",
+          "basis_refs": [],
+          "method": "fixture_assessment",
+          "assessor": "offline fixture",
+          "reason": "This requirement needs supplied evidence or human verification; simulation cannot establish it.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        },
+        {
+          "requirement_id": "requirement_goal",
+          "result": "unknown",
+          "basis_refs": [],
+          "method": "fixture_assessment",
+          "assessor": "offline fixture",
+          "reason": "This requirement needs supplied evidence or human verification; simulation cannot establish it.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        },
+        {
+          "requirement_id": "requirement_server_deadline",
+          "result": "unknown",
+          "basis_refs": [],
+          "method": "fixture_assessment",
+          "assessor": "offline fixture",
+          "reason": "This requirement needs supplied evidence or human verification; simulation cannot establish it.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        }
+      ],
+      "calculation_id": "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4",
+      "caveat": "Entered costs are arithmetic inputs, not independently verified supplier facts."
+    }
+  ],
+  "calculations": [
+    {
+      "id": "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c",
+      "label": "Option A · lower upfront: 12-month cost",
+      "operation": "lifecycle_total",
+      "inputs": [
+        {
+          "label": "Upfront purchase",
+          "amount": "1000",
+          "unit": "USD",
+          "source_ref": "evidence_c375e06cbed93b642189415b6e6c03ee3d3894f8"
+        },
+        {
+          "label": "Monthly supplies and service",
+          "amount": "50",
+          "unit": "USD",
+          "source_ref": "evidence_c375e06cbed93b642189415b6e6c03ee3d3894f8"
+        },
+        {
+          "label": "Installation (explicitly included)",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_c375e06cbed93b642189415b6e6c03ee3d3894f8"
+        }
+      ],
+      "formula": "1000 × 1 + 50 × 1 × 12 months + 0 × 1",
+      "output": null,
+      "unit": "USD",
+      "currency": "USD",
+      "horizon_months": 12,
+      "rounding": "USD minor unit (2 decimal places), ROUND_HALF_EVEN (after exact component arithmetic)",
+      "decimal_precision": 64,
+      "flags": [],
+      "missing_components": [
+        "Confirm whether maintenance applies; no explicit component or not-applicable entry exists.",
+        "Confirm whether tax delivery applies; no explicit component or not-applicable entry exists."
+      ],
+      "known_subtotal": "1600.00"
+    },
+    {
+      "id": "calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91",
+      "label": "Option B · lower recurring: 12-month cost",
+      "operation": "lifecycle_total",
+      "inputs": [
+        {
+          "label": "Upfront purchase",
+          "amount": "1600",
+          "unit": "USD",
+          "source_ref": "evidence_9092016242de129d2a4cba92fa16f8dfbce4d8d3"
+        },
+        {
+          "label": "Monthly supplies and service",
+          "amount": "20",
+          "unit": "USD",
+          "source_ref": "evidence_9092016242de129d2a4cba92fa16f8dfbce4d8d3"
+        },
+        {
+          "label": "Required installation",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_9092016242de129d2a4cba92fa16f8dfbce4d8d3"
+        }
+      ],
+      "formula": "1600 × 1 + 20 × 1 × 12 months + 0 × 1",
+      "output": null,
+      "unit": "USD",
+      "currency": "USD",
+      "horizon_months": 12,
+      "rounding": "USD minor unit (2 decimal places), ROUND_HALF_EVEN (after exact component arithmetic)",
+      "decimal_precision": 64,
+      "flags": [],
+      "missing_components": [
+        "Confirm whether maintenance applies; no explicit component or not-applicable entry exists.",
+        "Confirm whether tax delivery applies; no explicit component or not-applicable entry exists."
+      ],
+      "known_subtotal": "1840.00"
+    },
+    {
+      "id": "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4",
+      "label": "Keep handwritten labels: 12-month cost",
+      "operation": "lifecycle_total",
+      "inputs": [
+        {
+          "label": "New spending (explicit zero)",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_45b315f4b9f072fa55f2002066b54ea780ab053e"
+        }
+      ],
+      "formula": "0 × 1",
+      "output": null,
+      "unit": "USD",
+      "currency": "USD",
+      "horizon_months": 12,
+      "rounding": "USD minor unit (2 decimal places), ROUND_HALF_EVEN (after exact component arithmetic)",
+      "decimal_precision": 64,
+      "flags": [],
+      "missing_components": [
+        "Confirm whether installation applies; no explicit component or not-applicable entry exists.",
+        "Confirm whether recurring applies; no explicit component or not-applicable entry exists.",
+        "Confirm whether maintenance applies; no explicit component or not-applicable entry exists.",
+        "Confirm whether tax delivery applies; no explicit component or not-applicable entry exists."
+      ],
+      "known_subtotal": "0.00"
+    }
+  ],
+  "hard_requirement_ids": [
+    "requirement_budget",
+    "requirement_goal",
+    "requirement_server_deadline"
+  ],
+  "evidence_ids": [
+    "evidence_45b315f4b9f072fa55f2002066b54ea780ab053e",
+    "evidence_9092016242de129d2a4cba92fa16f8dfbce4d8d3",
+    "evidence_c375e06cbed93b642189415b6e6c03ee3d3894f8"
+  ],
+  "contribution_ids": [
+    "step_de9bf54b63944e67a33576c67f56e680",
+    "step_59823fe67b5141c59f00d0e86300f43d",
+    "step_ccbe1811a40b44bf824b5cbdeab6104b",
+    "step_8faf74452c5c41699f9595e20d8e3c0f",
+    "step_75e496268dee4d17885fe7a166c10413",
+    "step_4abe7c74d3fb459aa24a91b81029192a",
+    "step_9c4870fa42274dd4a1cb382c0b1926b9",
+    "step_063c4cce6efe4f9eb74be0c815cca1f3"
+  ],
+  "claim_ids": [],
+  "essential_dependencies": [
+    {
+      "id": "dependency_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c",
+      "description": "All applicable cost components for Option A · lower upfront must be supplied and current.",
+      "status": "unverified",
+      "accepted_scoped_support": false,
+      "reference_ids": [
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c",
+        "evidence_c375e06cbed93b642189415b6e6c03ee3d3894f8"
+      ],
+      "origin": "user_supplied"
+    },
+    {
+      "id": "dependency_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91",
+      "description": "All applicable cost components for Option B · lower recurring must be supplied and current.",
+      "status": "unverified",
+      "accepted_scoped_support": false,
+      "reference_ids": [
+        "calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91",
+        "evidence_9092016242de129d2a4cba92fa16f8dfbce4d8d3"
+      ],
+      "origin": "user_supplied"
+    },
+    {
+      "id": "dependency_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4",
+      "description": "All applicable cost components for Keep handwritten labels must be supplied and current.",
+      "status": "unverified",
+      "accepted_scoped_support": false,
+      "reference_ids": [
+        "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4",
+        "evidence_45b315f4b9f072fa55f2002066b54ea780ab053e"
+      ],
+      "origin": "user_supplied"
+    },
+    {
+      "id": "dependency_actual_review",
+      "description": "Simulated advisers provide no independent provider review or verification.",
+      "status": "unverified",
+      "accepted_scoped_support": false,
+      "reference_ids": [],
+      "origin": "user_supplied"
+    }
+  ],
+  "dissent": [
+    "Installation inclusion needs independent review.",
+    "Delivery dates may slip in the first quarter."
+  ],
+  "next_evidence": [
+    {
+      "id": "next_evidence_1",
+      "question": "Does maintenance apply to Option A · lower upfront, and what is the amount?",
+      "affected_conclusion": "Option A · lower upfront has a 12-month current subtotal of USD 1600.00. If other open entries on both offers net to zero, a USD 240.00 increase for maintenance over the horizon would match Option B · lower recurring's current subtotal of USD 1840.00. An eligible total that rounds higher favors Option B · lower recurring on cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most USD 2500.",
+      "basis_refs": [
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c",
+        "calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91"
+      ],
+      "verification_method": "Obtain a current itemized quote with a validity date.",
+      "request_text": "Does maintenance apply to Option A · lower upfront, and what is the amount? The saved quote has no maintenance entry. Give the charge or explicitly confirm that it does not apply.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_2",
+      "question": "Does tax delivery apply to Option A · lower upfront, and what is the amount?",
+      "affected_conclusion": "Option A · lower upfront has a 12-month current subtotal of USD 1600.00. If other open entries on both offers net to zero, a USD 240.00 increase for tax delivery over the horizon would match Option B · lower recurring's current subtotal of USD 1840.00. An eligible total that rounds higher favors Option B · lower recurring on cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most USD 2500.",
+      "basis_refs": [
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c",
+        "calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91"
+      ],
+      "verification_method": "Obtain a current itemized quote with a validity date.",
+      "request_text": "Does tax delivery apply to Option A · lower upfront, and what is the amount? The saved quote has no tax delivery entry. Give the charge or explicitly confirm that it does not apply.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_3",
+      "question": "Does installation apply to Keep handwritten labels, and what is the amount?",
+      "affected_conclusion": "Keep handwritten labels has a 12-month current subtotal of USD 0.00. If other open entries on both offers net to zero, a USD 1600.00 increase for installation over the horizon would match Option A · lower upfront's current subtotal of USD 1600.00. An eligible total that rounds higher favors Option A · lower upfront on cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most USD 2500.",
+      "basis_refs": [
+        "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4",
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c"
+      ],
+      "verification_method": "Obtain a current itemized quote with a validity date.",
+      "request_text": "Does installation apply to Keep handwritten labels, and what is the amount? The saved quote has no installation entry. Give the charge or explicitly confirm that it does not apply.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_4",
+      "question": "Does maintenance apply to Keep handwritten labels, and what is the amount?",
+      "affected_conclusion": "Keep handwritten labels has a 12-month current subtotal of USD 0.00. If other open entries on both offers net to zero, a USD 1600.00 increase for maintenance over the horizon would match Option A · lower upfront's current subtotal of USD 1600.00. An eligible total that rounds higher favors Option A · lower upfront on cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most USD 2500.",
+      "basis_refs": [
+        "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4",
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c"
+      ],
+      "verification_method": "Obtain a current itemized quote with a validity date.",
+      "request_text": "Does maintenance apply to Keep handwritten labels, and what is the amount? The saved quote has no maintenance entry. Give the charge or explicitly confirm that it does not apply.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_5",
+      "question": "Does recurring apply to Keep handwritten labels, and what is the amount?",
+      "affected_conclusion": "Keep handwritten labels has a 12-month current subtotal of USD 0.00. If other open entries on both offers net to zero, a USD 1600.00 increase for recurring over the horizon would match Option A · lower upfront's current subtotal of USD 1600.00. An eligible total that rounds higher favors Option A · lower upfront on cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most USD 2500.",
+      "basis_refs": [
+        "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4",
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c"
+      ],
+      "verification_method": "Obtain a current itemized quote with a validity date.",
+      "request_text": "Does recurring apply to Keep handwritten labels, and what is the amount? The saved quote has no recurring entry. Give the charge or explicitly confirm that it does not apply.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_6",
+      "question": "Does tax delivery apply to Keep handwritten labels, and what is the amount?",
+      "affected_conclusion": "Keep handwritten labels has a 12-month current subtotal of USD 0.00. If other open entries on both offers net to zero, a USD 1600.00 increase for tax delivery over the horizon would match Option A · lower upfront's current subtotal of USD 1600.00. An eligible total that rounds higher favors Option A · lower upfront on cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most USD 2500.",
+      "basis_refs": [
+        "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4",
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c"
+      ],
+      "verification_method": "Obtain a current itemized quote with a validity date.",
+      "request_text": "Does tax delivery apply to Keep handwritten labels, and what is the amount? The saved quote has no tax delivery entry. Give the charge or explicitly confirm that it does not apply.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_7",
+      "question": "Does Option A · lower upfront meet the hard requirement “Complete by 2099-12-15; obtain a committed applicable supplier or project schedule.”?",
+      "affected_conclusion": "Option A · lower upfront can qualify only if “Complete by 2099-12-15; obtain a committed applicable supplier or project schedule.” passes or is confirmed inapplicable. With its open entries, Option B · lower recurring costs at least USD 1840.00. The comparison depends on the other offer meeting its hard requirements.",
+      "basis_refs": [
+        "calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91"
+      ],
+      "verification_method": "Obtain a dated statement or exact passage that establishes the requirement for this option.",
+      "request_text": "Does Option A · lower upfront meet the hard requirement “Complete by 2099-12-15; obtain a committed applicable supplier or project schedule.”? Identify the applicable offer, scope and exceptions.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_8",
+      "question": "Does Option A · lower upfront meet the hard requirement “Replace handwritten labels with a repeatable label system.”?",
+      "affected_conclusion": "Option A · lower upfront can qualify only if “Replace handwritten labels with a repeatable label system.” passes or is confirmed inapplicable. With its open entries, Option B · lower recurring costs at least USD 1840.00. The comparison depends on the other offer meeting its hard requirements.",
+      "basis_refs": [
+        "calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91"
+      ],
+      "verification_method": "Obtain a dated statement or exact passage that establishes the requirement for this option.",
+      "request_text": "Does Option A · lower upfront meet the hard requirement “Replace handwritten labels with a repeatable label system.”? Identify the applicable offer, scope and exceptions.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_9",
+      "question": "Does Option B · lower recurring meet the hard requirement “Complete by 2099-12-15; obtain a committed applicable supplier or project schedule.”?",
+      "affected_conclusion": "Option B · lower recurring can qualify only if “Complete by 2099-12-15; obtain a committed applicable supplier or project schedule.” passes or is confirmed inapplicable. With its open entries, Option A · lower upfront costs at least USD 1600.00. The comparison depends on the other offer meeting its hard requirements.",
+      "basis_refs": [
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c"
+      ],
+      "verification_method": "Obtain a dated statement or exact passage that establishes the requirement for this option.",
+      "request_text": "Does Option B · lower recurring meet the hard requirement “Complete by 2099-12-15; obtain a committed applicable supplier or project schedule.”? Identify the applicable offer, scope and exceptions.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_10",
+      "question": "Does Option B · lower recurring meet the hard requirement “Replace handwritten labels with a repeatable label system.”?",
+      "affected_conclusion": "Option B · lower recurring can qualify only if “Replace handwritten labels with a repeatable label system.” passes or is confirmed inapplicable. With its open entries, Option A · lower upfront costs at least USD 1600.00. The comparison depends on the other offer meeting its hard requirements.",
+      "basis_refs": [
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c"
+      ],
+      "verification_method": "Obtain a dated statement or exact passage that establishes the requirement for this option.",
+      "request_text": "Does Option B · lower recurring meet the hard requirement “Replace handwritten labels with a repeatable label system.”? Identify the applicable offer, scope and exceptions.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_11",
+      "question": "Does Keep handwritten labels meet the hard requirement “Complete by 2099-12-15; obtain a committed applicable supplier or project schedule.”?",
+      "affected_conclusion": "Keep handwritten labels can qualify only if “Complete by 2099-12-15; obtain a committed applicable supplier or project schedule.” passes or is confirmed inapplicable. With its open entries, Option A · lower upfront costs at least USD 1600.00. The comparison depends on the other offer meeting its hard requirements.",
+      "basis_refs": [
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c"
+      ],
+      "verification_method": "Obtain a dated statement or exact passage that establishes the requirement for this option.",
+      "request_text": "Does Keep handwritten labels meet the hard requirement “Complete by 2099-12-15; obtain a committed applicable supplier or project schedule.”? Identify the applicable offer, scope and exceptions.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_12",
+      "question": "Does Keep handwritten labels meet the hard requirement “Replace handwritten labels with a repeatable label system.”?",
+      "affected_conclusion": "Keep handwritten labels can qualify only if “Replace handwritten labels with a repeatable label system.” passes or is confirmed inapplicable. With its open entries, Option A · lower upfront costs at least USD 1600.00. The comparison depends on the other offer meeting its hard requirements.",
+      "basis_refs": [
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c"
+      ],
+      "verification_method": "Obtain a dated statement or exact passage that establishes the requirement for this option.",
+      "request_text": "Does Keep handwritten labels meet the hard requirement “Replace handwritten labels with a repeatable label system.”? Identify the applicable offer, scope and exceptions.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_13",
+      "question": "Does maintenance apply to Option B · lower recurring, and what is the amount?",
+      "affected_conclusion": "Option B · lower recurring has a 12-month current subtotal of USD 1840.00. With its open entries, Option A · lower upfront costs at least USD 1600.00. The comparison depends on the other offer meeting its hard requirements. The required total is at most USD 2500.",
+      "basis_refs": [
+        "calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91",
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c"
+      ],
+      "verification_method": "Obtain a current itemized quote with a validity date.",
+      "request_text": "Does maintenance apply to Option B · lower recurring, and what is the amount? The saved quote has no maintenance entry. Give the charge or explicitly confirm that it does not apply.",
+      "responsible_person": null,
+      "revisit_date": null
+    },
+    {
+      "id": "next_evidence_14",
+      "question": "Does tax delivery apply to Option B · lower recurring, and what is the amount?",
+      "affected_conclusion": "Option B · lower recurring has a 12-month current subtotal of USD 1840.00. With its open entries, Option A · lower upfront costs at least USD 1600.00. The comparison depends on the other offer meeting its hard requirements. The required total is at most USD 2500.",
+      "basis_refs": [
+        "calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91",
+        "calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c"
+      ],
+      "verification_method": "Obtain a current itemized quote with a validity date.",
+      "request_text": "Does tax delivery apply to Option B · lower recurring, and what is the amount? The saved quote has no tax delivery entry. Give the charge or explicitly confirm that it does not apply.",
+      "responsible_person": null,
+      "revisit_date": null
+    }
+  ],
+  "next_evidence_count": 14,
+  "coverage": [
+    {
+      "provider": "openai",
+      "role": "intake",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "openai",
+      "role": "proposal",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "anthropic",
+      "role": "proposal",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "google",
+      "role": "proposal",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "openai",
+      "role": "synthesis",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "anthropic",
+      "role": "audit",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "openai",
+      "role": "synthesis",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "anthropic",
+      "role": "audit",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    }
+  ],
+  "assessment": {
+    "proposal_providers": [
+      "google",
+      "anthropic",
+      "openai"
+    ],
+    "synthesizer": "openai",
+    "auditor": "anthropic",
+    "synthesis_valid": true,
+    "audit_succeeded": true,
+    "unresolved_critical_defect": true
+  },
+  "usage": {
+    "simulated": true,
+    "status": "reported",
+    "actual_cost": "0",
+    "conservative_exposure_usd": "0",
+    "unknown_operation_ids": [],
+    "request_count": 8,
+    "currency": "USD"
+  },
+  "stop_reason": "independent_audit_incomplete_or_negative",
+  "change_summary": [],
+  "research_summary": {
+    "status": "not_requested",
+    "queries": 0,
+    "pages": 0,
+    "source_count": null,
+    "reason": null,
+    "limitations": [],
+    "objectives": []
+  },
+  "algorithm_policy_version": "comparable_cost_choices_v2",
+  "issues": [
+    {
+      "id": "objection_298e26507ec39af8e1a14321bf8293fcc0b6a84db8c60cd4",
+      "concern": "Installation inclusion needs independent review.",
+      "severity": "material",
+      "target_reference_id": null,
+      "option_id": null,
+      "requirement_id": null,
+      "reference_ids": [
+        "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4"
+      ],
+      "status": "answered_pending_review",
+      "origin": "structured",
+      "source_step_id": "step_59823fe67b5141c59f00d0e86300f43d",
+      "source_provider": "openai",
+      "source_stage": "proposal",
+      "events": [
+        {
+          "id": "issueevent_7b8e749637293b3baa24fc0953ff63dcc9c9c6bedff90694",
+          "step_id": "step_59823fe67b5141c59f00d0e86300f43d",
+          "provider": "openai",
+          "stage": "proposal",
+          "disposition": "opened",
+          "response": "Installation inclusion needs independent review.",
+          "reference_ids": [
+            "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4"
+          ],
+          "input_hash": "ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca"
+        },
+        {
+          "id": "issueevent_50b489f0b98941f49fc772501fb2076119fd9b346d89081c",
+          "step_id": "step_75e496268dee4d17885fe7a166c10413",
+          "provider": "openai",
+          "stage": "synthesis",
+          "disposition": "answered",
+          "response": "The supplied passage addresses it.",
+          "reference_ids": [
+            "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4"
+          ],
+          "input_hash": "ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca"
+        },
+        {
+          "id": "issueevent_addc69e6c29089fbe30010d0f9fc123d9d8fe3f6aa146092",
+          "step_id": "step_4abe7c74d3fb459aa24a91b81029192a",
+          "provider": "anthropic",
+          "stage": "audit",
+          "disposition": "answered",
+          "response": "The supplied passage addresses it.",
+          "reference_ids": [
+            "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4"
+          ],
+          "input_hash": "ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca"
+        },
+        {
+          "id": "issueevent_40e505d88c6c6094df61f5ad455ab578769c2442893515fb",
+          "step_id": "step_9c4870fa42274dd4a1cb382c0b1926b9",
+          "provider": "openai",
+          "stage": "synthesis",
+          "disposition": "answered",
+          "response": "The supplied passage addresses it.",
+          "reference_ids": [
+            "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4"
+          ],
+          "input_hash": "ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca"
+        },
+        {
+          "id": "issueevent_b4bed7250c6a269574d2aae65df4b14545d065ebb93e35ef",
+          "step_id": "step_063c4cce6efe4f9eb74be0c815cca1f3",
+          "provider": "anthropic",
+          "stage": "audit",
+          "disposition": "answered",
+          "response": "The supplied passage addresses it.",
+          "reference_ids": [
+            "calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4"
+          ],
+          "input_hash": "ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca"
+        }
+      ]
+    },
+    {
+      "id": "objection_66a3af6a36df96fbc913a8d330c9d97d8058c16221a78d9c",
+      "concern": "Delivery dates may slip in the first quarter.",
+      "severity": "minor",
+      "target_reference_id": null,
+      "option_id": null,
+      "requirement_id": null,
+      "reference_ids": [],
+      "status": "open",
+      "origin": "dissent",
+      "source_step_id": "step_59823fe67b5141c59f00d0e86300f43d",
+      "source_provider": "openai",
+      "source_stage": "proposal",
+      "events": [
+        {
+          "id": "issueevent_ffe660e93421c291033e33e7a984b3821bc802a51c15a39e",
+          "step_id": "step_59823fe67b5141c59f00d0e86300f43d",
+          "provider": "openai",
+          "stage": "proposal",
+          "disposition": "opened",
+          "response": "Delivery dates may slip in the first quarter.",
+          "reference_ids": [],
+          "input_hash": "ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca"
+        }
+      ]
+    }
+  ],
+  "dissent_overflow_count": 0,
+  "evidence_assessments": [],
+  "readiness_dimensions": {
+    "complete_comparison": false,
+    "checked_arithmetic": false,
+    "scoped_cost_support": false,
+    "requirements_assessed": false,
+    "distinct_review": true,
+    "material_objections_resolved": false,
+    "basis_scope": "Exact supplied inputs and explicit owner attestations; model review is attributed and is not independent factual certification."
+  },
+  "decision_insights": {
+    "failed_option_ids": [],
+    "cost_comparison_blocker": "unresolved_options",
+    "tied_lowest_cost_option_ids": [],
+    "cost_frontier_option_ids": [],
+    "dominated_option_ids": [],
+    "unresolved_option_ids": [
+      "option_a",
+      "option_b",
+      "option_status_quo"
+    ],
+    "sensitivity": [],
+    "preference_order": [
+      "preference_cost",
+      "preference_reversible"
+    ],
+    "limitations": [
+      "Cost frontier compares supplied totals only among options with matching assessed hard-requirement results; it is not an overall utility ranking.",
+      "Preference ranks are ordinal. No cardinal weights, probability of correctness, or trade-off scores were invented."
+    ]
+  }
+}

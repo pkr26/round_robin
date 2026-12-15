@@ -15,6 +15,7 @@ from round_robin.orchestration.policies import retryable_steps
 from round_robin.schemas.application import Clarification, RetryStage, RunCommand
 from round_robin.schemas.views import EventPage, MessagePage, RunView, Snapshot
 from round_robin.schemas.runtime import RuntimeDecisionReport
+from round_robin.reports import integrity
 from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report, read_stored_evidence
 from .auth import get_db, require_owner
 from .commands import aware, command_begin, command_commit, fail, owned_meeting
@@ -136,7 +137,7 @@ def snapshot(run_id: str, owner=Depends(require_owner), session: Session = Depen
             raise
         # Keep the stopped run readable without presenting damaged evidence.
         evidence_view = None
-    return {"run": run_view(session, run, accounting=accounting), "brief": brief, "report": saved_report, "evidence": evidence_view, "events": [event_view(item) for item in events], "event_cutoff": run.event_sequence, "next_event_cursor": events[-1].sequence if len(events) == 100 else None, "questions": run.configuration.get("questions", []), "proposed_changes": run.configuration.get("proposed_changes", []), "retry_eligible": bool(retry_stages), "retryable_stages": retry_stages, "change_summary": report.content.get("change_summary", []) if report else []}
+    return {"run": run_view(session, run, accounting=accounting), "brief": brief, "report": saved_report, "evidence": evidence_view, "events": [event_view(item) for item in events], "event_cutoff": run.event_sequence, "next_event_cursor": events[-1].sequence if len(events) == 100 else None, "questions": run.configuration.get("questions", []), "proposed_changes": run.configuration.get("proposed_changes", []), "retry_eligible": bool(retry_stages), "retryable_stages": retry_stages, "change_summary": saved_report.get("change_summary", []) if saved_report else []}
 
 
 @router.get("/api/runs/{run_id}/events", response_model=EventPage)
@@ -227,6 +228,12 @@ def messages(run_id: str, cursor: str | None = None, limit: int = 20, owner=Depe
         query = query.where(Step.id > cursor)
     rows = list(session.scalars(query.order_by(Step.id).limit(limit + 1)))
     visible = rows[:limit]
+    # A contribution is served only as it was committed: its seal and content.committed event are checked first, and a
+    # page with an altered one is refused, never shown (persistence-schema-5; reports/integrity.py).
+    try:
+        integrity.verify_contributions(session, run_id, visible)
+    except (integrity.IntegrityFailure, ValueError, TypeError, AttributeError, RecursionError):
+        raise UnreadableReport(integrity.INTEGRITY_FAILED) from None
     return {"items": [{"id": row.id, "stage": row.stage, "provider": row.provider, "role": row.role_slot_id, "contribution": row.result_json} for row in visible], "next_cursor": visible[-1].id if len(rows) > limit else None}
 
 

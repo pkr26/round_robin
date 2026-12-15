@@ -19,6 +19,11 @@ from round_robin.schemas.evidence import Calculation
 from round_robin.schemas.runtime import RuntimeDecisionReport, RuntimeOptionComparison
 from .budget import aware
 
+#: The decision rules (readiness, cost ranking, objection openings) every new report is published under, recorded in
+#: it as ``algorithm_policy_version``. A change to any of those rules bumps it. A saved report is read as it was
+#: published, so an older version is never re-derived with today's rules (reports/read_adapters.py; docs/adr/0012).
+ALGORITHM_POLICY_VERSION = "comparable_cost_choices_v2"
+
 
 def _display(value, maximum):
     """Bound a derived display excerpt; full source stays in saved inputs."""
@@ -135,7 +140,7 @@ def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, ve
         "usage": usage, "stop_reason": stop_reason, "change_summary": (["The prior report is unavailable; its recommendation and readiness were not compared."] if parent_report_unavailable else []) + (["The prior decision inputs are unavailable; input changes were not compared."] if parent_brief_unavailable else []),
         "research_summary": run.configuration.get("research_summary", {"status": "not_requested", "queries": 0, "pages": 0}),
     }
-    return RuntimeDecisionReport.model_validate(body, context={"run_id": run.id, "allowed_evidence_ids": set(body["evidence_ids"]),
+    return RuntimeDecisionReport.model_validate(body, context={"publication": True, "run_id": run.id, "allowed_evidence_ids": set(body["evidence_ids"]),
         "allowed_contribution_ids": set(body["contribution_ids"]), "expected_simulated": simulated,
         "parent_report_id": body["parent_report_id"]}).model_dump(mode="json")
 
@@ -301,7 +306,7 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
         "evidence_ids": sorted(scoped_evidence), "contribution_ids": [step.id for step in succeeded], "claim_ids": sorted(claim["id"] for claim in (claims or [])),
         "essential_dependencies": [dependency.model_dump(mode="json") for dependency in dependencies],
         "dissent": dissent[:20], "dissent_overflow_count": max(0, len(dissent) - 20), "issues": issues,
-        "evidence_assessments": accepted_assessments, "algorithm_policy_version": "comparable_cost_choices_v2",
+        "evidence_assessments": accepted_assessments, "algorithm_policy_version": ALGORITHM_POLICY_VERSION,
         "readiness_dimensions": {"complete_comparison": bool(comparisons) and all(item["total"] is not None and not item["missing_components"] for item in comparisons),
             "checked_arithmetic": bool(calculations) and all(item["output"] is not None for item in calculations),
             "scoped_cost_support": bool(comparisons) and all(item.accepted_scoped_support for item in dependencies if item.id in {_derived_id("dependency_", option["option_id"]) for option in comparisons}),
@@ -314,4 +319,4 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
         "assessment": assessment.model_dump(mode="json"), "usage": usage, "stop_reason": stop_reason, "change_summary": changes[:20],
         "research_summary": run.configuration.get("research_summary", {"status": "not_requested", "queries": 0, "pages": 0}),
     }
-    return RuntimeDecisionReport.model_validate(body, context={"run_id": run.id, "allowed_evidence_ids": set(scoped_evidence), "allowed_contribution_ids": {step.id for step in succeeded}, "expected_simulated": simulated, "hard_requirement_ids": {requirement.id for requirement in brief.hard_requirements}, "allowed_option_ids": {option.id for option in brief.options}, "parent_report_id": body["parent_report_id"]}).model_dump(mode="json")
+    return RuntimeDecisionReport.model_validate(body, context={"publication": True, "run_id": run.id, "allowed_evidence_ids": set(scoped_evidence), "allowed_contribution_ids": {step.id for step in succeeded}, "expected_simulated": simulated, "hard_requirement_ids": {requirement.id for requirement in brief.hard_requirements}, "allowed_option_ids": {option.id for option in brief.options}, "parent_report_id": body["parent_report_id"]}).model_dump(mode="json")

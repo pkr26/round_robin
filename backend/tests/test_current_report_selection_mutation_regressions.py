@@ -5,6 +5,7 @@ from round_robin.api import events
 from round_robin.database.models import BudgetOperation, ReportVersion, Run
 
 from backend.tests.test_artifacts_api import artifacts as artifacts  # noqa: PLC0414
+from report_seals import reseal
 
 
 def test_quarantined_current_report_is_hidden_but_history_remains_readable(artifacts):
@@ -58,6 +59,7 @@ def test_snapshot_selects_newest_saved_report_for_this_run(artifacts):
         session.get(Run, run_id).report_version = 2
         session.add(ReportVersion(id=newer['id'], run_id=run_id, version=2,
                                   event_cutoff=newer['event_cutoff'], content=newer))
+        reseal(session, run_id)  # Saved by hand, so sealed (docs/adr/0012).
     snapshot = client.get(f'/api/runs/{run_id}/snapshot')
     assert snapshot.status_code == 200, snapshot.text
     assert snapshot.json()['report'] is not None

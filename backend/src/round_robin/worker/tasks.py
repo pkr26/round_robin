@@ -33,6 +33,7 @@ from round_robin.orchestration.policies import plan_recovery, truncation_rung
 from round_robin.providers.base import (LEGACY_OUTPUT_TOKENS, LEGACY_TIMEOUT_SECONDS, MAX_OUTPUT_TOKENS_CEILING, REASONING_EFFORTS, STAGE_REQUESTS,
                                         ProviderFailure, ProviderRequest, contribution_footprint, default_effort)
 from round_robin.providers.http import configured_provider
+from round_robin.reports import integrity
 from .app import (CLEANUP_SECONDS, MINIMUM_CALL_SECONDS, MODEL_CALL_SOFT_TIME_LIMIT, MODEL_CALL_TIME_LIMIT, ORDINARY_SOFT_TIME_LIMIT,
                   ORDINARY_TIME_LIMIT, PERSISTENCE_SECONDS, WORKER_LOCK_TIMEOUT_SECONDS, celery_app)
 
@@ -681,10 +682,14 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                                 # ROUND_ROBIN_REAL_MODEL_V0: the legacy footprint of the accepted answer is measured, not enforced.
                                 contribution["measurements"] = {"contribution_footprint": contribution_footprint(result.output.model_dump(mode="json"))}
                             step.result_json = contribution
+                            # The committed contribution is sealed (persistence-schema-5): its digest goes on the step and
+                            # into its content.committed event, and the seal binds both (reports/integrity.py; ADR 0012).
+                            step.result_sha256 = integrity.digest(contribution)
                             attempt.response_json = step.result_json
                             step.lease_owner, step.lease_expires_at = None, None
                             qualifying = bool(not result.simulated and step.stage in {"proposal", "synthesis"} and any(constraint.basis_refs and constraint.reason for constraint in result.output.constraints))
-                            append_event(session, run, "content.committed", {"step_id": step.id, "stage": step.stage, "provider": result.actual_provider, "simulated": result.simulated, "active_seconds": content_active, "qualifying_content": qualifying})
+                            committed = append_event(session, run, "content.committed", {"step_id": step.id, "stage": step.stage, "provider": result.actual_provider, "simulated": result.simulated, "active_seconds": content_active, "qualifying_content": qualifying, "result_sha256": step.result_sha256})
+                            integrity.seal_step_result(step, event=committed)
                             follow_up = _queue_transition(session, run, "advance")
                         else:
                             record_outcome(session, run, step.provider, failure)

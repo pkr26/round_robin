@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "entry": "exports-read-adapters-3",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_decisions.py::test_a_saved_report_stays_readable_after_a_decision_rule_change",
+  "legacy_check": null,
+  "closed_by": "x-exports-read-adapters-3",
+  "inputs": {
+    "sha256": "cc13bcff7fb8052cc3de2506b2fb07e69aa8b7c4fc84a413fdb856ecc94402b2",
+    "files": 1262
+  },
+  "recorded_at": "2026-12-15T14:56:54+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_decisions.py::test_a_saved_report_stays_readable_after_a_decision_rule_change"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:56:20+00:00",
+      "seconds": 3.73,
+      "nodes": {
+        "backend/tests/register/test_register_decisions.py::test_a_saved_report_stays_readable_after_a_decision_rule_change": "passed"
+      },
+      "files": {},
+      "output_sha256": "4ce9736b2c527bd0f18bcc959a9e32090a59c86e13302d4aaf31111ef489d1ac",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\nbackend/tests/register/test_register_decisions.py::test_a_saved_report_stays_readable_after_a_decision_rule_change\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/register/test_register_decisions.py::test_a_saved_report_stays_readable_after_a_decision_rule_change\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (48 expected-failure, 1 requires-live-conformance, 245 needs-port, 55 needs-reproduction, 20 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 3.43s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[release N+1 / status-quo report] run 200 readiness='conditional' | report 200 None | reports/1 200 None | snapshot 200 None | export 200 ready | calculation 200 None | pre-upgrade export download 200",
+        "--require",
+        "[release N+1 / control report (no status quo)] run 200",
+        "--require",
+        "follow-up report: 200 | parent_report_id report_",
+        "--require",
+        "[release N+1] owner attestation: 201",
+        "--forbid",
+        "saved_result_unavailable",
+        "--forbid",
+        "report_invalid",
+        "--forbid",
+        "The prior report is unavailable",
+        "<kit>/probes/audit/verify/exports-read-adapters-3/probe_policy_drift.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:56:23+00:00",
+      "seconds": 2.111,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "b5e00a227e9ad95ce7afadc549d155d6d7716202682c3f4a59c8e160c0e02c0a",
+        "<kit>/probes/audit/verify/exports-read-adapters-3/probe_policy_drift.py": "61fc517986ed3cc3615fbd96a3d6cb802f7b7a100091da65a6c1f5bc310cb85c"
+      },
+      "output_sha256": "b539fac205602a8618ea1fc6d7302cdafb8374b65fcf28d4cec99c2bbc0b61cb",
+      "output_tail": "mparison ===\nsaved: comparable_cost_choices_v2 | readiness conditional | recommendation Keep handwritten labels | frontier ['option_status_quo'] | roles [('option_a', 'candidate', '1600.00'), ('option_b', 'candidate', '1840.00'), ('option_status_quo', 'status_quo', '0.00')]\n[today's code] run 200 readiness='conditional' | report 200 None | reports/1 200 None | snapshot 200 None | export 200 ready | calculation 200 None | pre-upgrade export download 200\n[release N+1 / status-quo report] run 200 readiness='conditional' | report 200 None | reports/1 200 None | snapshot 200 None | export 200 ready | calculation 200 None | pre-upgrade export download 200\n[release N+1 / control report (no status quo)] run 200 readiness='insufficient_evidence' | report 200 None | reports/1 200 None | snapshot 200 None | export 200 ready | calculation 200 None\nstored report bytes unchanged: True [(1, '0c0cc9ee71657828')]\nfollow-up draft: 201 None\nfollow-up report: 200 | parent_report_id report_bbfb9dec158b403ba9b63d018e4f46e0 | change_summary ['Historical time-sensitive evidence is not treated as current merely because it appeared in the parent run.', \"The preferred-option result changed from the parent's saved report.\"]\nnew run under release N+1 reads: True | its frontier ['option_a']\n[rolled back to today's code] run 200 readiness='conditional' | report 200 None | reports/1 200 None | snapshot 200 None | export 200 ready | calculation 200 None\n\n=== Scenario B: server-side dissent classification in discussion._openings ===\nsaved: insufficient_evidence | issues [] x 0\n[today's code] run 200 readiness='insufficient_evidence' | report 200 None | reports/1 200 None | snapshot 200 None | export 200 ready | calculation 200 None\n[release N+1] run 200 readiness='insufficient_evidence' | report 200 None | reports/1 200 None | snapshot 200 None | export 200 ready | calculation 200 None\n[release N+1] owner attestation: 201 None | report versions now: [(1, 'a9db0038988de926'), (2, 'bba3901b5196bb7c')]"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[after hypothetical reducer change] GET report 200 None | snapshot 200 None | export 200 ready",
+        "--require",
+        "[after hypothetical ledger-policy change] GET report 200 | export 200",
+        "--forbid",
+        "saved_result_unavailable",
+        "--forbid",
+        "report_invalid",
+        "--forbid",
+        "GET report 503",
+        "<kit>/probes/audit/side/units/exports-read-adapters/probes/probe_11_policy_coupling.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:56:25+00:00",
+      "seconds": 1.748,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "b5e00a227e9ad95ce7afadc549d155d6d7716202682c3f4a59c8e160c0e02c0a",
+        "<kit>/probes/audit/side/units/exports-read-adapters/probes/probe_11_policy_coupling.py": "3f09c57e69eaaebdf6460a6548aabeb2d2c7015bd44ae0f19a600289621b1ddb"
+      },
+      "output_sha256": "c59f466406d3dddaffc01fd36a475e016690c420212cda56ff6b69c1a32e8138",
+      "output_tail": "<repo>/.rr-probes/run_kit_probe.py:60: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  module = real_import(name, globals, locals, fromlist, level)\n<repo>/.rr-probes/run_kit_probe.py:60: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  module = real_import(name, globals, locals, fromlist, level)\nrun_kit_probe: the probe itself exited 0\nsaved with current reducer: conditional | preferred: Option A · lower upfront\n[same code] GET report 200 None | snapshot 200 None | export 200 ready\n[after hypothetical reducer change] GET report 200 None | snapshot 200 None | export 200 ready\nsaved report has 6 dissent issues (minor)\n[same code] GET report 200 | export 200\n[after hypothetical ledger-policy change] GET report 200 | export 200"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/golden/reports",
+        "backend/tests/test_report_integrity.py",
+        "backend/tests/test_runtime_report.py",
+        "backend/tests/test_exhaustive_runtime_report.py",
+        "backend/tests/test_parent_lineage_recovery_regressions.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:56:27+00:00",
+      "seconds": 23.52,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "7d3f861339994f8e8bc3d709c4e37674c4f064624d1738787e1552c6f60ec1e0",
+      "output_tail": "........................................................................ [ 47%]\n........................................................................ [ 94%]\n.........                                                                [100%]\n=============================== warnings summary ===============================\nbackend/tests/golden/reports/test_golden_reports.py::test_a_golden_report_stays_readable_and_renders_byte_identically[attested-live-none]\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/golden/reports/test_golden_reports.py::test_a_golden_report_stays_readable_and_renders_byte_identically[attested-live-none]\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (48 expected-failure, 1 requires-live-conformance, 245 needs-port, 55 needs-reproduction, 20 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n153 passed, 2 warnings in 22.65s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--scenarios",
+        "chaos_10_rule_change_with_saved_reports,chaos_0_no_fault"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:56:51+00:00",
+      "seconds": 2.86,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "80a154bebb0edf680da3d703c77245f95747f8001cdbde8d41e6ce745d41a27d",
+      "output_tail": "== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\nTIER 0 GATE PASSED: wire prompts 65ea172b023e unchanged, 2 chaos scenario(s) passed.\nTier 0: 0 scenarios x 100 meetings and 2 chaos scenario(s) in 2.6s on 2 worker processes."
+    }
+  ]
+}

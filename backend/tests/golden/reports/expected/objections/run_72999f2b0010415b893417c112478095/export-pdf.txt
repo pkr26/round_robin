@@ -1,0 +1,431 @@
+Round Robin | v1 / cutoff 39
+Page 1
+ROUND ROBIN / SAVED DECISION BRIEF
+Choose a workshop label system
+Report report_73919211188a4ae5b9be4ddb565b23da | version 1 | event cutoff 39
+SIMULATED OUTPUT: no provider calls or independent real-world verification.
+Execution: completed_with_limitations | Readiness at assessment: insufficient_evidence
+Assessed as of 2026-12-15 (America/Phoenix).
+Recommendation
+Comparable costs or hard-requirement evidence remain unresolved for: Keep handwritten labels, Option A ·
+lower upfront, Option B · lower recurring.
+No defensible preferred option with a feasibility basis has been established.
+
+Round Robin | v1 / cutoff 39
+Page 2
+Comparable costs and hard requirements
+Option
+All-in total
+Requirement results
+Option A · lower
+upfront
+Unknown USD
+12 months
+Known subtotal 
+1600.00 USD
+Missing: 2 
+components; see 
+details below
+requirement_budget: unknown. This requirement 
+needs supplied evidence or human verification; 
+simulation cannot establish it.
+requirement_goal: unknown. This requirement needs 
+supplied evidence or human verification; simulation 
+cannot establish it.
+requirement_server_deadline: unknown. This 
+requirement needs supplied evidence or human 
+verification; simulation cannot establish it.
+Option B · lower
+recurring
+Unknown USD
+12 months
+Known subtotal 
+1840.00 USD
+Missing: 2 
+components; see 
+details below
+requirement_budget: unknown. This requirement 
+needs supplied evidence or human verification; 
+simulation cannot establish it.
+requirement_goal: unknown. This requirement needs 
+supplied evidence or human verification; simulation 
+cannot establish it.
+requirement_server_deadline: unknown. This 
+requirement needs supplied evidence or human 
+verification; simulation cannot establish it.
+Keep handwritten
+labels
+Unknown USD
+12 months
+Known subtotal 
+0.00 USD
+Missing: 4 
+components; see 
+details below
+requirement_budget: unknown. This requirement 
+needs supplied evidence or human verification; 
+simulation cannot establish it.
+requirement_goal: unknown. This requirement needs 
+supplied evidence or human verification; simulation 
+cannot establish it.
+requirement_server_deadline: unknown. This 
+requirement needs supplied evidence or human 
+verification; simulation cannot establish it.
+Option cost caveats
+Option: Option A · lower upfront | option_a
+Entered costs are arithmetic inputs, not independently verified supplier facts.
+Missing components:
+Confirm whether maintenance applies; no explicit component or not-applicable entry exists.
+Confirm whether tax delivery applies; no explicit component or not-applicable entry exists.
+
+Round Robin | v1 / cutoff 39
+Page 3
+Option: Option B · lower recurring | option_b
+Entered costs are arithmetic inputs, not independently verified supplier facts.
+Missing components:
+Confirm whether maintenance applies; no explicit component or not-applicable entry exists.
+Confirm whether tax delivery applies; no explicit component or not-applicable entry exists.
+Option: Keep handwritten labels | option_status_quo
+Entered costs are arithmetic inputs, not independently verified supplier facts.
+Missing components:
+Confirm whether installation applies; no explicit component or not-applicable entry exists.
+Confirm whether recurring applies; no explicit component or not-applicable entry exists.
+Confirm whether maintenance applies; no explicit component or not-applicable entry exists.
+Confirm whether tax delivery applies; no explicit component or not-applicable entry exists.
+Requirement assessment provenance
+Option: Option A · lower upfront | option_a
+requirement_budget: unknown. This requirement needs supplied evidence or human verification; simulation
+cannot establish it. Basis: none recorded. Method: fixture_assessment. Assessor: offline fixture.
+requirement_goal: unknown. This requirement needs supplied evidence or human verification; simulation cannot
+establish it. Basis: none recorded. Method: fixture_assessment. Assessor: offline fixture.
+requirement_server_deadline: unknown. This requirement needs supplied evidence or human verification;
+simulation cannot establish it. Basis: none recorded. Method: fixture_assessment. Assessor: offline fixture.
+Option: Option B · lower recurring | option_b
+requirement_budget: unknown. This requirement needs supplied evidence or human verification; simulation
+cannot establish it. Basis: none recorded. Method: fixture_assessment. Assessor: offline fixture.
+requirement_goal: unknown. This requirement needs supplied evidence or human verification; simulation cannot
+establish it. Basis: none recorded. Method: fixture_assessment. Assessor: offline fixture.
+requirement_server_deadline: unknown. This requirement needs supplied evidence or human verification;
+simulation cannot establish it. Basis: none recorded. Method: fixture_assessment. Assessor: offline fixture.
+Option: Keep handwritten labels | option_status_quo
+requirement_budget: unknown. This requirement needs supplied evidence or human verification; simulation
+cannot establish it. Basis: none recorded. Method: fixture_assessment. Assessor: offline fixture.
+
+Round Robin | v1 / cutoff 39
+Page 4
+requirement_goal: unknown. This requirement needs supplied evidence or human verification; simulation cannot
+establish it. Basis: none recorded. Method: fixture_assessment. Assessor: offline fixture.
+requirement_server_deadline: unknown. This requirement needs supplied evidence or human verification;
+simulation cannot establish it. Basis: none recorded. Method: fixture_assessment. Assessor: offline fixture.
+Main reasons
+Comparable cost uses bounded Decimal calculations from this run's supplied inputs.
+Comparable costs or hard-requirement evidence remain unresolved for: Keep handwritten labels, Option A ·
+lower upfront, Option B · lower recurring.
+Essential dependencies
+All applicable cost components for Option A · lower upfront must be supplied and current.
+Assessment: unverified. Basis: calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c8461
+0c, evidence_c375e06cbed93b642189415b6e6c03ee3d3894f8.
+All applicable cost components for Option B · lower recurring must be supplied and current.
+Assessment: unverified. Basis: calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a
+91, evidence_9092016242de129d2a4cba92fa16f8dfbce4d8d3.
+All applicable cost components for Keep handwritten labels must be supplied and current.
+Assessment: unverified. Basis: calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f
+4, evidence_45b315f4b9f072fa55f2002066b54ea780ab053e.
+Simulated advisers provide no independent provider review or verification.
+Assessment: unverified. Basis: no supporting record supplied.
+Decisive tradeoff
+The amount to include for Option A · lower upfront’s maintenance is unresolved. Option A · lower upfront has no
+complete current total for 12 months. Its current subtotal is USD 1600.00. Option B · lower recurring has no
+complete current total for 12 months. Its current subtotal is USD 1840.00. The saved 2099-12-15 deadline
+assessment is unknown for Option A · lower upfront, Option B · lower recurring.
+Basis: calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c,
+calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91
+Largest uncertainty
+No defensible preferred option with a feasibility basis has been established.
+What changes the answer
+Option A · lower upfront has a 12-month current subtotal of USD 1600.00. If other open entries on both offers net
+to zero, a USD 240.00 increase for maintenance over the horizon would match Option B · lower recurring's
+current subtotal of USD 1840.00. An eligible total that rounds higher favors Option B · lower recurring on cost.
+The comparison depends on the other offer meeting its hard requirements. The required total is at most USD
+2500.
+
+Round Robin | v1 / cutoff 39
+Page 5
+Dissent
+Installation inclusion needs independent review.
+Delivery dates may slip in the first quarter.
+Complete objection and resolution ledger
+material: Installation inclusion needs independent review.
+Status: answered_pending_review. Issue: objection_298e26507ec39af8e1a14321bf8293fcc0b6a84db8c60cd4.
+origin: structured; source_step_id: step_59823fe67b5141c59f00d0e86300f43d; source_provider: openai; 
+source_stage: proposal; reference_ids: calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de107
+3911c8f4
+id: issueevent_7b8e749637293b3baa24fc0953ff63dcc9c9c6bedff90694; step_id: 
+step_59823fe67b5141c59f00d0e86300f43d; provider: openai; stage: proposal; disposition: opened; response: 
+Installation inclusion needs independent review.; reference_ids: 
+calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4; input_hash: 
+ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca
+id: issueevent_50b489f0b98941f49fc772501fb2076119fd9b346d89081c; step_id: 
+step_75e496268dee4d17885fe7a166c10413; provider: openai; stage: synthesis; disposition: answered; 
+response: The supplied passage addresses it.; reference_ids: 
+calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4; input_hash: 
+ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca
+id: issueevent_addc69e6c29089fbe30010d0f9fc123d9d8fe3f6aa146092; step_id: 
+step_4abe7c74d3fb459aa24a91b81029192a; provider: anthropic; stage: audit; disposition: answered; response: 
+The supplied passage addresses it.; reference_ids: calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd71
+3565de1073911c8f4; input_hash: ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca
+id: issueevent_40e505d88c6c6094df61f5ad455ab578769c2442893515fb; step_id: 
+step_9c4870fa42274dd4a1cb382c0b1926b9; provider: openai; stage: synthesis; disposition: answered; 
+response: The supplied passage addresses it.; reference_ids: 
+calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4; input_hash: 
+ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca
+id: issueevent_b4bed7250c6a269574d2aae65df4b14545d065ebb93e35ef; step_id: 
+step_063c4cce6efe4f9eb74be0c815cca1f3; provider: anthropic; stage: audit; disposition: answered; response: 
+The supplied passage addresses it.; reference_ids: calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd71
+3565de1073911c8f4; input_hash: ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca
+minor: Delivery dates may slip in the first quarter.
+Status: open. Issue: objection_66a3af6a36df96fbc913a8d330c9d97d8058c16221a78d9c.
+origin: dissent; source_step_id: step_59823fe67b5141c59f00d0e86300f43d; source_provider: openai; 
+source_stage: proposal
+id: issueevent_ffe660e93421c291033e33e7a984b3821bc802a51c15a39e; step_id: 
+step_59823fe67b5141c59f00d0e86300f43d; provider: openai; stage: proposal; disposition: opened; response: 
+Delivery dates may slip in the first quarter.; reference_ids: ; input_hash: 
+ed445842f95d890bcc64fd20ce7bef98a6ce647c2b98907f2cb8de4edd8804ca
+
+Round Robin | v1 / cutoff 39
+Page 6
+Readiness scope and checks
+{"basis_scope": "Exact supplied inputs and explicit owner attestations; model review is attributed and is not
+independent factual certification.", "checked_arithmetic": false, "complete_comparison": false, "distinct_review":
+true, "material_objections_resolved": false, "requirements_assessed": false, "scoped_cost_support": false}
+Option ordering and sensitivity
+{"cost_comparison_blocker": "unresolved_options", "cost_frontier_option_ids": [], "dominated_option_ids": [], "
+failed_option_ids": [], "limitations": ["Cost frontier compares supplied totals only among options with matching
+assessed hard-requirement results; it is not an overall utility ranking.", "Preference ranks are ordinal. No cardinal
+weights, probability of correctness, or trade-off scores were invented."], "preference_order": ["preference_cost", "
+preference_reversible"], "sensitivity": [], "tied_lowest_cost_option_ids": [], "unresolved_option_ids": ["option_a", "
+option_b", "option_status_quo"]}
+Next action
+Does maintenance apply to Option A · lower upfront, and what is the amount?
+14 outstanding questions.
+Next evidence and quote/site-check brief
+Does maintenance apply to Option A · lower upfront, and what is the amount?
+Affects: Option A · lower upfront has a 12-month current subtotal of USD 1600.00. If other open entries on both 
+offers net to zero, a USD 240.00 increase for maintenance over the horizon would match Option B · lower 
+recurring's current subtotal of USD 1840.00. An eligible total that rounds higher favors Option B · lower recurring 
+on cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most 
+USD 2500.
+Check: Obtain a current itemized quote with a validity date.
+Does maintenance apply to Option A · lower upfront, and what is the amount? The saved quote has no 
+maintenance entry. Give the charge or explicitly confirm that it does not apply.
+Basis: calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c, 
+calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91
+Does tax delivery apply to Option A · lower upfront, and what is the amount?
+Affects: Option A · lower upfront has a 12-month current subtotal of USD 1600.00. If other open entries on both 
+offers net to zero, a USD 240.00 increase for tax delivery over the horizon would match Option B · lower 
+recurring's current subtotal of USD 1840.00. An eligible total that rounds higher favors Option B · lower recurring 
+on cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most 
+USD 2500.
+Check: Obtain a current itemized quote with a validity date.
+Does tax delivery apply to Option A · lower upfront, and what is the amount? The saved quote has no tax 
+delivery entry. Give the charge or explicitly confirm that it does not apply.
+Basis: calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c, 
+calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91
+Does installation apply to Keep handwritten labels, and what is the amount? 
+Affects: Keep handwritten labels has a 12-month current subtotal of USD 0.00. If other open entries on both 
+offers net to zero, a USD 1600.00 increase for installation over the horizon would match Option A · lower 
+
+Round Robin | v1 / cutoff 39
+Page 7
+upfront's current subtotal of USD 1600.00. An eligible total that rounds higher favors Option A · lower upfront on 
+cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most 
+USD 2500. 
+Check: Obtain a current itemized quote with a validity date. 
+Does installation apply to Keep handwritten labels, and what is the amount? The saved quote has no installation 
+entry. Give the charge or explicitly confirm that it does not apply. 
+Basis: calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4, 
+calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+Does maintenance apply to Keep handwritten labels, and what is the amount?
+Affects: Keep handwritten labels has a 12-month current subtotal of USD 0.00. If other open entries on both 
+offers net to zero, a USD 1600.00 increase for maintenance over the horizon would match Option A · lower 
+upfront's current subtotal of USD 1600.00. An eligible total that rounds higher favors Option A · lower upfront on 
+cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most 
+USD 2500.
+Check: Obtain a current itemized quote with a validity date.
+Does maintenance apply to Keep handwritten labels, and what is the amount? The saved quote has no 
+maintenance entry. Give the charge or explicitly confirm that it does not apply.
+Basis: calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4, 
+calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+Does recurring apply to Keep handwritten labels, and what is the amount?
+Affects: Keep handwritten labels has a 12-month current subtotal of USD 0.00. If other open entries on both 
+offers net to zero, a USD 1600.00 increase for recurring over the horizon would match Option A · lower upfront's 
+current subtotal of USD 1600.00. An eligible total that rounds higher favors Option A · lower upfront on cost. The 
+comparison depends on the other offer meeting its hard requirements. The required total is at most USD 2500.
+Check: Obtain a current itemized quote with a validity date.
+Does recurring apply to Keep handwritten labels, and what is the amount? The saved quote has no recurring 
+entry. Give the charge or explicitly confirm that it does not apply.
+Basis: calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4, 
+calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+Does tax delivery apply to Keep handwritten labels, and what is the amount?
+Affects: Keep handwritten labels has a 12-month current subtotal of USD 0.00. If other open entries on both 
+offers net to zero, a USD 1600.00 increase for tax delivery over the horizon would match Option A · lower 
+upfront's current subtotal of USD 1600.00. An eligible total that rounds higher favors Option A · lower upfront on 
+cost. The comparison depends on the other offer meeting its hard requirements. The required total is at most 
+USD 2500.
+Check: Obtain a current itemized quote with a validity date.
+Does tax delivery apply to Keep handwritten labels, and what is the amount? The saved quote has no tax 
+delivery entry. Give the charge or explicitly confirm that it does not apply.
+Basis: calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4, 
+calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+Does Option A · lower upfront meet the hard requirement “Complete by 2099-12-15; obtain a committed 
+applicable supplier or project schedule.”? 
+Affects: Option A · lower upfront can qualify only if “Complete by 2099-12-15; obtain a committed applicable 
+supplier or project schedule.” passes or is confirmed inapplicable. With its open entries, Option B · lower 
+recurring costs at least USD 1840.00. The comparison depends on the other offer meeting its hard requirements. 
+Check: Obtain a dated statement or exact passage that establishes the requirement for this option. 
+Does Option A · lower upfront meet the hard requirement “Complete by 2099-12-15; obtain a committed 
+
+Round Robin | v1 / cutoff 39
+Page 8
+applicable supplier or project schedule.”? Identify the applicable offer, scope and exceptions. 
+Basis: calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91
+Does Option A · lower upfront meet the hard requirement “Replace handwritten labels with a repeatable label 
+system.”?
+Affects: Option A · lower upfront can qualify only if “Replace handwritten labels with a repeatable label system.” 
+passes or is confirmed inapplicable. With its open entries, Option B · lower recurring costs at least USD 1840.00. 
+The comparison depends on the other offer meeting its hard requirements.
+Check: Obtain a dated statement or exact passage that establishes the requirement for this option.
+Does Option A · lower upfront meet the hard requirement “Replace handwritten labels with a repeatable label 
+system.”? Identify the applicable offer, scope and exceptions.
+Basis: calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91
+Does Option B · lower recurring meet the hard requirement “Complete by 2099-12-15; obtain a committed 
+applicable supplier or project schedule.”?
+Affects: Option B · lower recurring can qualify only if “Complete by 2099-12-15; obtain a committed applicable 
+supplier or project schedule.” passes or is confirmed inapplicable. With its open entries, Option A · lower upfront 
+costs at least USD 1600.00. The comparison depends on the other offer meeting its hard requirements.
+Check: Obtain a dated statement or exact passage that establishes the requirement for this option.
+Does Option B · lower recurring meet the hard requirement “Complete by 2099-12-15; obtain a committed 
+applicable supplier or project schedule.”? Identify the applicable offer, scope and exceptions.
+Basis: calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+Does Option B · lower recurring meet the hard requirement “Replace handwritten labels with a repeatable label 
+system.”?
+Affects: Option B · lower recurring can qualify only if “Replace handwritten labels with a repeatable label 
+system.” passes or is confirmed inapplicable. With its open entries, Option A · lower upfront costs at least USD 
+1600.00. The comparison depends on the other offer meeting its hard requirements.
+Check: Obtain a dated statement or exact passage that establishes the requirement for this option.
+Does Option B · lower recurring meet the hard requirement “Replace handwritten labels with a repeatable label 
+system.”? Identify the applicable offer, scope and exceptions.
+Basis: calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+Does Keep handwritten labels meet the hard requirement “Complete by 2099-12-15; obtain a committed 
+applicable supplier or project schedule.”?
+Affects: Keep handwritten labels can qualify only if “Complete by 2099-12-15; obtain a committed applicable 
+supplier or project schedule.” passes or is confirmed inapplicable. With its open entries, Option A · lower upfront 
+costs at least USD 1600.00. The comparison depends on the other offer meeting its hard requirements.
+Check: Obtain a dated statement or exact passage that establishes the requirement for this option.
+Does Keep handwritten labels meet the hard requirement “Complete by 2099-12-15; obtain a committed 
+applicable supplier or project schedule.”? Identify the applicable offer, scope and exceptions.
+Basis: calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+Does Keep handwritten labels meet the hard requirement “Replace handwritten labels with a repeatable label 
+system.”? 
+Affects: Keep handwritten labels can qualify only if “Replace handwritten labels with a repeatable label system.” 
+passes or is confirmed inapplicable. With its open entries, Option A · lower upfront costs at least USD 1600.00. 
+The comparison depends on the other offer meeting its hard requirements. 
+Check: Obtain a dated statement or exact passage that establishes the requirement for this option. 
+Does Keep handwritten labels meet the hard requirement “Replace handwritten labels with a repeatable label 
+system.”? Identify the applicable offer, scope and exceptions.
+
+Round Robin | v1 / cutoff 39
+Page 9
+Basis: calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+Does maintenance apply to Option B · lower recurring, and what is the amount?
+Affects: Option B · lower recurring has a 12-month current subtotal of USD 1840.00. With its open entries, Option 
+A · lower upfront costs at least USD 1600.00. The comparison depends on the other offer meeting its hard 
+requirements. The required total is at most USD 2500.
+Check: Obtain a current itemized quote with a validity date.
+Does maintenance apply to Option B · lower recurring, and what is the amount? The saved quote has no 
+maintenance entry. Give the charge or explicitly confirm that it does not apply.
+Basis: calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91, 
+calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+Does tax delivery apply to Option B · lower recurring, and what is the amount?
+Affects: Option B · lower recurring has a 12-month current subtotal of USD 1840.00. With its open entries, Option 
+A · lower upfront costs at least USD 1600.00. The comparison depends on the other offer meeting its hard 
+requirements. The required total is at most USD 2500.
+Check: Obtain a current itemized quote with a validity date.
+Does tax delivery apply to Option B · lower recurring, and what is the amount? The saved quote has no tax 
+delivery entry. Give the charge or explicitly confirm that it does not apply.
+Basis: calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91, 
+calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+Option A · lower upfront: 12-month cost
+Calculation calc_a3b3ece4a05da5a490be1017064f4841c5b60117793a30c746633ab52c84610c
+1000 × 1 + 50 × 1 × 12 months + 0 × 1 = Unknown USD
+USD minor unit (2 decimal places), ROUND_HALF_EVEN (after exact component arithmetic)
+Upfront purchase: 1000 USD | reference evidence_c375e06cbed93b642189415b6e6c03ee3d3894f8
+Monthly supplies and service: 50 USD | reference evidence_c375e06cbed93b642189415b6e6c03ee3d3894f8
+Installation (explicitly included): 0 USD | reference evidence_c375e06cbed93b642189415b6e6c03ee3d3894f8
+Option B · lower recurring: 12-month cost
+Calculation calc_dd317acc6406193a2e2da5584112973b08c1e9835193c28ed55164cd3ab09a91
+1600 × 1 + 20 × 1 × 12 months + 0 × 1 = Unknown USD
+USD minor unit (2 decimal places), ROUND_HALF_EVEN (after exact component arithmetic)
+Upfront purchase: 1600 USD | reference evidence_9092016242de129d2a4cba92fa16f8dfbce4d8d3
+Monthly supplies and service: 20 USD | reference evidence_9092016242de129d2a4cba92fa16f8dfbce4d8d3
+Required installation: 0 USD | reference evidence_9092016242de129d2a4cba92fa16f8dfbce4d8d3
+Keep handwritten labels: 12-month cost
+Calculation calc_800a595d706bc02369efbfe9dda33c1e93dddb87029cd713565de1073911c8f4
+0 × 1 = Unknown USD
+USD minor unit (2 decimal places), ROUND_HALF_EVEN (after exact component arithmetic)
+
+Round Robin | v1 / cutoff 39
+Page 10
+New spending (explicit zero): 0 USD | reference evidence_45b315f4b9f072fa55f2002066b54ea780ab053e
+User-entered structured quote facts
+evidence_45b315f4b9f072fa55f2002066b54ea780ab053e | Frozen structured cost fields
+[{"component": {"amount": "0", "currency": "USD", "frequency": "once", "id": "cost_status_quo", "kind": "
+upfront", "label": "New spending (explicit zero)", "quantity": "1", "quote_valid_until": null, "source_ref": "
+passage_goal", "status": "included", "unit": "item", "unknown_reason": null}, "option": "Keep handwritten
+labels"}]
+Origin user_supplied | user_supplied | Recorded: 2026-12-15T14:39:57.827247Z | SHA-256
+c823ab83add0144b46159b8c6329669fe7cb492c58b3a23d58f2f422d542bee1 | Time-sensitive: yes
+Exact user-entered values; no independent supplier verification.
+User-entered structured quote facts
+evidence_9092016242de129d2a4cba92fa16f8dfbce4d8d3 | Frozen structured cost fields
+[{"component": {"amount": "1600", "currency": "USD", "frequency": "once", "id": "cost_b_upfront", "kind": "
+upfront", "label": "Upfront purchase", "quantity": "1", "quote_valid_until": null, "source_ref": "passage_offer_b", "
+status": "included", "unit": "item", "unknown_reason": null}, "option": "Option B · lower recurring"},
+{"component": {"amount": "20", "currency": "USD", "frequency": "monthly", "id": "cost_b_monthly", "kind": "
+recurring", "label": "Monthly supplies and service", "quantity": "1", "quote_valid_until": null, "source_ref": "
+passage_offer_b", "status": "included", "unit": "item", "unknown_reason": null}, "option": "Option B · lower
+recurring"}, {"component": {"amount": "0", "currency": "USD", "frequency": "once", "id": "cost_b_installation", "
+kind": "installation", "label": "Required installation", "quantity": "1", "quote_valid_until": null, "source_ref": "
+passage_offer_b", "status": "included", "unit": "item", "unknown_reason": null}, "option": "Option B · lower
+recurring"}]
+Origin user_supplied | user_supplied | Recorded: 2026-12-15T14:39:57.827126Z | SHA-256
+5aa80e826da047accc08aa8c9b0f2142933d873193d0f457eb9082695a502e07 | Time-sensitive: yes
+Exact user-entered values; no independent supplier verification.
+User-entered structured quote facts
+evidence_c375e06cbed93b642189415b6e6c03ee3d3894f8 | Frozen structured cost fields
+[{"component": {"amount": "1000", "currency": "USD", "frequency": "once", "id": "cost_a_upfront", "kind": "
+upfront", "label": "Upfront purchase", "quantity": "1", "quote_valid_until": null, "source_ref": "passage_offer_a", "
+status": "included", "unit": "item", "unknown_reason": null}, "option": "Option A · lower upfront"}, {"component":
+{"amount": "50", "currency": "USD", "frequency": "monthly", "id": "cost_a_monthly", "kind": "recurring", "label": "
+Monthly supplies and service", "quantity": "1", "quote_valid_until": null, "source_ref": "passage_offer_a", "status": "
+included", "unit": "item", "unknown_reason": null}, "option": "Option A · lower upfront"}, {"component":
+{"amount": "0", "currency": "USD", "frequency": "once", "id": "cost_a_installation", "kind": "installation", "label": "
+Installation (explicitly included)", "quantity": "1", "quote_valid_until": null, "source_ref": "passage_offer_a", "
+status": "included", "unit": "item", "unknown_reason": null}, "option": "Option A · lower upfront"}]
+Origin user_supplied | user_supplied | Recorded: 2026-12-15T14:39:57.826880Z | SHA-256
+88bf862f05441e3db9062fc8e341d7aae201aa0ef49014771c0d8e60cc83f740 | Time-sensitive: yes
+Exact user-entered values; no independent supplier verification.
+
+Round Robin | v1 / cutoff 39
+Page 11
+Coverage, usage and stopping reason
+openai - intake: simulated. Actual saved stage coverage.
+openai - proposal: simulated. Actual saved stage coverage.
+anthropic - proposal: simulated. Actual saved stage coverage.
+google - proposal: simulated. Actual saved stage coverage.
+openai - synthesis: simulated. Actual saved stage coverage.
+anthropic - audit: simulated. Actual saved stage coverage.
+openai - synthesis: simulated. Actual saved stage coverage.
+anthropic - audit: simulated. Actual saved stage coverage.
+Usage: reported. Provider requests: 8. Confirmed cost: 0 USD. Conservative exposure: 0 USD.
+independent_audit_incomplete_or_negative

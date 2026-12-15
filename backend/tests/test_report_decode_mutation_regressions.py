@@ -9,6 +9,7 @@ from round_robin.database.models import ReportVersion, Run
 from sqlalchemy import text
 
 from backend.tests.test_artifacts_api import artifacts as artifacts  # noqa: PLC0414
+from report_seals import reseal
 
 
 @pytest.mark.parametrize("raw", ['{"private":"PRIVATE_REPORT_SENTINEL",', '[' * 10000 + '0' + ']' * 10000])
@@ -60,6 +61,7 @@ def test_corrupt_old_report_does_not_poison_latest_report_or_its_export(artifact
         content.update(id="report_newer", version=2)
         session.add(ReportVersion(id="report_newer", run_id=run_id, version=2, event_cutoff=original.event_cutoff, content=content, created_at=original.created_at + timedelta(seconds=1)))
         session.get(Run, run_id).report_version = 2
+        reseal(session, run_id)  # Saved by hand, so sealed (docs/adr/0012).
         session.execute(text("UPDATE report_versions SET content=:raw WHERE id=:id"), {"raw": '{"private":"PRIVATE_REPORT_SENTINEL",', "id": report["id"]})
     current = client.get(f"/api/runs/{run_id}/report")
     assert current.status_code == 200 and current.json()["id"] == "report_newer"

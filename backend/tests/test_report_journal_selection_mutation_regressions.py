@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from backend.tests.test_orchestration import drain, seed
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
+from report_seals import reseal
 
 
 def _saved_with_journal(factory, suffix='one'):
@@ -69,6 +70,8 @@ def test_journal_event_at_saved_cutoff_remains_in_scope(factory, tmp_path):
         session.flush()
         last_journal.sequence = report.event_cutoff
         session.flush()
+        # Saved this way by an earlier writer, and sealed as it stands (docs/adr/0012).
+        reseal(session, run_id)
         expected_issues = deepcopy(report.content['issues'])
     response = _read_current_report(factory, tmp_path, run_id)
     assert response.status_code == 200, response.text

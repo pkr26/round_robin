@@ -14,6 +14,7 @@ from round_robin.database.models import Attempt, BudgetOperation, EvidenceRecord
 from round_robin.database.services import append_event, enqueue, new_id
 from round_robin.errors import ENVIRONMENT_ERRORS
 from round_robin.providers.base import PROVIDERS
+from round_robin.reports import integrity
 from round_robin.reports.read_adapters import read_stored_evidence
 from round_robin.schemas.briefs import DraftBrief, deadline_requirement_description
 from .admission import PAUSES, TERMINAL, admit_run, capacity_delay_seconds, check_eligible
@@ -481,13 +482,18 @@ def finalize_run(session, run, *, reason=None, status=None):
         report = build_invalid_brief_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, parent_report=parent_report, parent_report_id=parent_report_id, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, invalid_brief=invalid_brief, invalid_discussion=invalid_discussion, invalid_evidence=invalid_evidence, published_at=published_at)
     else:
         report = build_report(run, steps, status=status, stop_reason=run.stop_reason, report_id=report_id, version=version, usage=usage, evidence=evidence, claims=claims, parent_report=parent_report, parent_report_id=parent_report_id, parent_brief=parent_brief, parent_report_unavailable=parent_report_unavailable, parent_brief_unavailable=parent_brief_unavailable, published_at=published_at)
-    session.add(ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=report, created_at=published_at))
+    # The published content is sealed (persistence-schema-5): its digest goes on the row and into the report.published
+    # event, and the seal binds both to the row, the event and the evidence it cites (reports/integrity.py; ADR 0012).
+    content_sha256 = integrity.digest(report)
+    row = ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=report, content_sha256=content_sha256, created_at=published_at)
+    session.add(row)
     run.report_version = version
     synthesis = next((step for step in reversed(steps) if step.stage == "synthesis" and step.status == "succeeded"), None)
     audit = next((step for step in reversed(steps) if step.stage == "audit" and step.status == "succeeded"), None)
     mandatory_complete = bool(status == "completed" and synthesis and audit and synthesis.provider != audit.provider and audit.result_json["output"].get("audit_passed") is True and not audit.result_json["output"].get("critical_defects") and len({step.provider for step in steps if step.stage == "proposal" and step.status == "succeeded"}) == 3)
     qualifying = bool(report["comparison"] and (any(calculation["output"] is not None for calculation in report["calculations"]) or report["next_evidence"]))
-    append_event(session, run, "report.published", {"report_id": report_id, "version": version, "execution_status": status, "readiness": report["readiness"], "active_seconds": run.active_seconds, "qualifying_content": qualifying, "mandatory_work_complete": mandatory_complete, "simulated": run.configuration.get("mode", "simulated") == "simulated"})
+    published = append_event(session, run, "report.published", {"report_id": report_id, "version": version, "execution_status": status, "readiness": report["readiness"], "active_seconds": run.active_seconds, "qualifying_content": qualifying, "mandatory_work_complete": mandatory_complete, "simulated": run.configuration.get("mode", "simulated") == "simulated", "content_sha256": content_sha256})
+    integrity.seal_report_version(session, row, event=published)
 
 
 def fence_unreadable_saved_state(session, run):

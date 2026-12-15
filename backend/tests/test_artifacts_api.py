@@ -14,6 +14,7 @@ from round_robin.database.models import Command, EvidenceRecord, ExportRecord, M
 from round_robin.fixtures import sample_bundle
 from round_robin.schemas.runtime import RuntimeDecisionReport
 from round_robin.schemas.views import StoredEvidence
+from report_seals import reseal
 
 
 @pytest.fixture
@@ -39,6 +40,8 @@ def artifacts(tmp_path, request):
                 content.update(run_id=run_id, owner_id="owner_local", origin="user_supplied", verification_status="user_supplied")
                 content = StoredEvidence.model_validate(content).model_dump(mode="json", exclude_unset=True)
                 session.add(EvidenceRecord(id=content["id"], run_id=run_id, meeting_id=meeting_id, owner_id="owner_local", sha256=content["sha256"], content=content))
+            # Saved by hand, so sealed as the upgrade seals a report saved before seals existed (docs/adr/0012).
+            reseal(session, run_id)
         yield app, client, meeting_id, run_id, saved
 
 

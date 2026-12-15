@@ -32,5 +32,7 @@ def test_unresolved_assessment_cannot_hide_saved_issue(factory, monkeypatch, sev
         report.content = content
     with factory() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
-        with pytest.raises(UnreadableReport, match='could not be safely read'):
+        # The forged assessment is refused by the report's seal (persistence-schema-5). The rule it breaks belongs to the policy the
+        # report was published under, checked at publication and never re-derived on read (docs/adr/0012).
+        with pytest.raises(UnreadableReport, match='report_integrity_failed'):
             read_runtime_report(session, report)

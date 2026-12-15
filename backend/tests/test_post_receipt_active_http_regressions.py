@@ -27,6 +27,7 @@ from round_robin.worker.tasks import execute_step
 from sqlalchemy import select, text
 
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
+from report_seals import reseal
 from backend.tests.test_orchestration import seed
 
 
@@ -119,6 +120,8 @@ def test_post_send_corrupt_step_keeps_receipt_cancel_and_other_work(
             )
         )
         run.report_version = 1
+        # Saved by hand, so sealed as a report saved before seals existed is (docs/adr/0012).
+        reseal(session, run_id)
     healthy_id = seed(factory, suffix="healthy")
     app = create_app(
         str(factory.kw["bind"].url),

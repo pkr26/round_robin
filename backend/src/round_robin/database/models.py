@@ -112,6 +112,9 @@ class Step(Base):
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     generation: Mapped[int] = mapped_column(Integer, default=0)
     result_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # A committed result's digest and seal (reports/integrity.py; persistence-schema-5).
+    result_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    result_seal: Mapped[str | None] = mapped_column(String(128), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -182,6 +185,9 @@ class ReportVersion(Base):
     version: Mapped[int] = mapped_column(Integer)
     event_cutoff: Mapped[int] = mapped_column(Integer)
     content: Mapped[dict] = mapped_column(JSON)
+    # The published content's digest and seal (reports/integrity.py; persistence-schema-5). Every read checks them first.
+    content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    content_seal: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

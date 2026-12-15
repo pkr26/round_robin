@@ -1,17 +1,60 @@
-"""Deterministic read adaptation; never rewrites a saved report's original bytes."""
+"""Deterministic read adaptation; never rewrites a saved report's original bytes.
+
+A saved report is read as it was published (exports-read-adapters-3; docs/adr/0012). Its seal is checked first
+(reports/integrity.py): the stored bytes, the journal event that published them, the evidence they cite and every
+contribution committed by the report's cutoff. Then only structure, references and arithmetic are re-checked. The
+decision rules of the policy the report was published under (its readiness, its cost ranking, which obligations a
+contribution opens and how their statuses follow) were checked when it was published and are never re-derived with
+today's code, so a later rule change cannot make a saved report unreadable.
+"""
+import logging
 import math
 from collections import Counter, defaultdict
 from copy import deepcopy
 
 from round_robin.database.models import Attempt, Event, EvidenceRecord, Run, Step
+from round_robin.reports import integrity
 from round_robin.schemas.discussion import ScopedAssessment
 from round_robin.schemas.runtime import RuntimeDecisionReport
 from round_robin.schemas.views import StoredEvidence
 from sqlalchemy import select
 
+logger = logging.getLogger(__name__)
+
 
 class UnreadableReport(ValueError):
     """A saved report failed safe adaptation; private validation inputs stay local."""
+
+
+def _redacted_partial(content) -> bool:
+    """An intentionally redacted, fail-closed recovery report: it presents and interprets no saved contribution."""
+    return bool(isinstance(content, dict) and not content.get("issues") and content.get("readiness") is None
+        and content.get("recommendation") is None and not content.get("comparison")
+        and content.get("execution_status") in {"failed", "cancelled"}
+        and content.get("readiness_dimensions") is None
+        and not any(content.get("decision_insights", {}).get(key) for key in ("tied_lowest_cost_option_ids", "failed_option_ids", "cost_comparison_blocker", "cost_frontier_option_ids", "dominated_option_ids", "unresolved_option_ids", "sensitivity", "preference_order"))
+        and not content.get("calculations") and not content.get("claim_ids")
+        and not content.get("essential_dependencies") and not content.get("evidence_assessments")
+        and content.get("assessment", {}).get("synthesis_valid") is False
+        and content.get("assessment", {}).get("audit_succeeded") is False
+        and "Saved contribution and issue details were not assessed for this partial report." in content.get("main_reasons", []))
+
+
+def verify_saved_report(session, row) -> None:
+    """Check a saved report version's seal, its journal event and the contributions it rests on, before anything else.
+
+    Any mismatch is ``report_integrity_failed``: the report, or a contribution committed by its cutoff, is not the one
+    that was published (persistence-schema-5). A redacted fail-closed report rests on no contribution, so a damaged one
+    never hides it (ADR 0003). The reason goes to the operator's log, never to the reader.
+    """
+    try:
+        integrity.verify_report_version(session, row)
+        if not _redacted_partial(row.content):
+            integrity.verify_committed(session, row.run_id, row.event_cutoff)
+    except (integrity.IntegrityFailure, ValueError, TypeError, AttributeError, KeyError, RecursionError) as failure:
+        reason = str(failure) if isinstance(failure, integrity.IntegrityFailure) else "unreadable_seal_inputs"
+        logger.warning("Saved report %s of run %s failed its integrity check (%s)", getattr(row, "id", None), getattr(row, "run_id", None), reason)
+        raise UnreadableReport(integrity.INTEGRITY_FAILED) from None
 
 
 def _validate_finite_numbers(value):
@@ -41,25 +84,22 @@ def read_stored_evidence(row, *, run_id: str, owner_id: str, meeting_id: str) ->
 
 
 def verify_report_journal(session, row, run, content, committed):
-    """Check journal-backed reports at their saved cutoff, never the live ledger."""
+    """Cross-check a sealed report's discussion ledger with its saved journal and contributions at its cutoff.
+
+    Only structure and references: every issue comes from a contribution committed by the cutoff, each of its events is
+    the journal's own record in journal order, the journal is represented in full, and every objection response a
+    contribution made is accounted for. Which obligations a contribution opens, their severity and how a status follows
+    from its events are decision rules of the policy the report was published under; they were checked at publication
+    and are not re-derived with today's code (exports-read-adapters-3).
+    """
     journal_rows = list(session.scalars(select(Event).where(
         Event.run_id == row.run_id, Event.sequence <= row.event_cutoff,
         Event.event_type == "discussion.obligation_recorded").order_by(Event.sequence)))
-    if not journal_rows:
-        return  # Pre-journal reports have no durable event history.
+    if not journal_rows and not (isinstance(run.configuration, dict) and run.configuration.get("discussion_policy_version") == "scoped_obligations_v1"):
+        return  # A run from before the journal existed has no durable obligation history.
     # Intentionally redacted, fail-closed recovery reports contain no issue details.
-    if (not content.get("issues") and content.get("readiness") is None
-        and content.get("recommendation") is None and not content.get("comparison")
-        and content.get("execution_status") in {"failed", "cancelled"}
-        and content.get("readiness_dimensions") is None
-        and not any(content.get("decision_insights", {}).get(key) for key in ("tied_lowest_cost_option_ids", "failed_option_ids", "cost_comparison_blocker", "cost_frontier_option_ids", "dominated_option_ids", "unresolved_option_ids", "sensitivity", "preference_order"))
-        and not content.get("calculations") and not content.get("claim_ids")
-        and not content.get("essential_dependencies") and not content.get("evidence_assessments")
-        and content.get("assessment", {}).get("synthesis_valid") is False
-        and content.get("assessment", {}).get("audit_succeeded") is False
-        and "Saved contribution and issue details were not assessed for this partial report." in content.get("main_reasons", [])):
+    if _redacted_partial(content):
         return
-    from round_robin.research.discussion import _openings
     journal = {}
     for recorded in journal_rows:
         payload = recorded.payload
@@ -92,24 +132,14 @@ def verify_report_journal(session, row, run, content, committed):
                 or attempt.request_json.get("stage") != step.stage
                 or attempt.request_json.get("role") != step.role_slot_id):
                 raise ValueError
-    expected = {}
-    for step in steps.values():
-        if step.status == "succeeded" and step.result_json:
-            for opening in _openings(run, step, step.result_json["output"]):
-                if opening["id"] in expected:
-                    raise ValueError
-                expected[opening["id"]] = (step, opening)
     issues = content.get("issues", [])
-    if len({item["id"] for item in issues}) != len(issues) or set(expected) != {item["id"] for item in issues}:
+    if len({item["id"] for item in issues}) != len(issues):
         raise ValueError
     represented = set()
     for issue in issues:
-        step, opening = expected[issue["id"]]
-        if (issue["source_step_id"], issue["source_provider"], issue["source_stage"]) != (step.id, step.provider, step.stage):
+        source = steps[issue["source_step_id"]]
+        if (issue["source_provider"], issue["source_stage"]) != (source.provider, source.stage):
             raise ValueError
-        for key in ("concern", "severity", "origin", "target_reference_id", "option_id", "requirement_id", "reference_ids"):
-            if issue.get(key, [] if key == "reference_ids" else None) != opening.get(key, [] if key == "reference_ids" else None):
-                raise ValueError
         previous_sequence = -1
         for item in issue["events"]:
             key = (issue["id"], item["id"])
@@ -122,20 +152,6 @@ def verify_report_journal(session, row, run, content, committed):
                 or (actual.provider, actual.stage) != (item["provider"], item["stage"])):
                 raise ValueError
             previous_sequence = sequence
-        events = issue["events"]
-        status = issue["status"]
-        if status == "answered_pending_review" and (not events or events[-1]["disposition"] != "answered"):
-            raise ValueError
-        if status in {"resolved", "withdrawn"}:
-            if not events or events[-1]["disposition"] != status or not events[-1]["reference_ids"]:
-                raise ValueError
-            final = events[-1]
-            if status == "withdrawn" and final["provider"] != issue["source_provider"]:
-                raise ValueError
-            if status == "resolved" and (final["stage"] != "audit" or not any(
-                event["disposition"] == "answered" and event["provider"] != final["provider"]
-                and event["input_hash"] == final["input_hash"] for event in events[:-1])):
-                raise ValueError
     if represented != set(journal):
         raise ValueError
     responses = defaultdict(Counter)
@@ -160,13 +176,15 @@ def verify_report_journal(session, row, run, content, committed):
             or actual["resolved"] > requested["resolved"]
             or actual["withdrawn"] > requested["withdrawn"]):
             raise ValueError
-    unresolved = any(issue["severity"] in {"critical", "material"} and issue["status"] in {"open", "answered_pending_review"} for issue in issues)
-    if unresolved and (content.get("assessment", {}).get("unresolved_critical_defect") is not True
-        or content.get("readiness_dimensions") is not None and content["readiness_dimensions"]["material_objections_resolved"]):
-        raise ValueError
 
 
 def read_runtime_report(session, row) -> dict:
+    """Read a saved report version as it was published, or raise UnreadableReport.
+
+    Its seal is checked first (``report_integrity_failed``), then its structure, references and arithmetic; its
+    policy-derived fields are rendered as stored (module docstring).
+    """
+    verify_saved_report(session, row)
     _validate_finite_numbers(row.content)
     try:
         content = deepcopy(row.content)
@@ -222,6 +240,7 @@ def read_runtime_report(session, row) -> dict:
         for identity in content["claim_ids"]:
             read_claim(claim_records[identity], run=run)
         verify_report_journal(session, row, run, content, committed)
+        # A read context: structure, references and arithmetic only, never the publication policy (schemas/runtime.py).
         report = RuntimeDecisionReport.model_validate(content, context={"run_id": row.run_id, "allowed_evidence_ids": content["evidence_ids"], "allowed_contribution_ids": content["contribution_ids"], "allowed_claim_ids": content["claim_ids"]})
         if report.evidence_assessments:
             receipts = {}

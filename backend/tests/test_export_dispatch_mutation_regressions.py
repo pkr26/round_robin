@@ -18,6 +18,7 @@ from backend.tests.test_assessment_command_integrity_regressions import (
     payload as assessment_payload,
 )
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
+from report_seals import reseal
 
 
 def save_objective(artifacts, note, *, validate=True):
@@ -31,6 +32,8 @@ def save_objective(artifacts, note, *, validate=True):
         if validate:
             RuntimeDecisionReport.model_validate(content)
         row.content = content
+        # A historical saved value, so sealed as stored (docs/adr/0012).
+        reseal(session, row.run_id)
 
 
 def export(artifacts):

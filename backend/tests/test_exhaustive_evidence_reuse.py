@@ -19,6 +19,7 @@ from round_robin.research.reuse import claim_packet, persist_claims, read_claim,
 from test_operations import prepared
 from test_runtime_report import runtime_body
 from test_orchestration import factory
+from report_seals import reseal, seal_stand_in
 
 
 def command(**fields):
@@ -263,6 +264,7 @@ def test_saved_report_claims_are_hash_owner_and_cutoff_bound(factory,runtime_bod
         claim=ClaimVersion(id=content["id"],version=1,run_id=run.id,meeting_id=run.meeting_id,owner_id=run.owner_id,step_id=step.id,sha256=canonical_hash(content),content=content,created_at=created)
         session.add(claim);session.flush()
         report.content={**report.content,"claim_ids":[claim.id]}
+        reseal(session,run.id)  # A historical report that cites the claim, sealed as stored (docs/adr/0012).
         if mutation=="corrupt":claim.content={**content,"proposition":"PRIVATE_ALTERED_CLAIM"}
         elif mutation=="foreign_scope":claim.owner_id="owner_foreign"
         if mutation=="none":assert read_runtime_report(session,report)["claim_ids"]==[claim.id]
@@ -274,11 +276,13 @@ def test_saved_report_claims_are_hash_owner_and_cutoff_bound(factory,runtime_bod
 def test_historical_report_without_runtime_tag_or_owning_run_is_safely_unreadable(factory,runtime_body):
     from round_robin.reports.read_adapters import UnreadableReport,read_runtime_report
     with factory() as session:
+        untagged=seal_stand_in(session,SimpleNamespace(content={},id="report_untagged",run_id="run_missing",version=1,event_cutoff=0,created_at=utcnow()))
         with pytest.raises(UnreadableReport,match="Unsupported historical"):
-            read_runtime_report(session,SimpleNamespace(content={}))
+            read_runtime_report(session,untagged)
         content={**runtime_body,"run_id":"run_missing","evidence_ids":[],"contribution_ids":[],"claim_ids":[]}
-        row=SimpleNamespace(content=content,id=content["id"],run_id=content["run_id"],version=content["version"],event_cutoff=content["event_cutoff"],created_at=utcnow())
-        with pytest.raises(UnreadableReport):read_runtime_report(session,row)
+        row=seal_stand_in(session,SimpleNamespace(content=content,id=content["id"],run_id=content["run_id"],version=content["version"],event_cutoff=content["event_cutoff"],created_at=utcnow()))
+        with pytest.raises(UnreadableReport,match="could not be safely read"):read_runtime_report(session,row)
+        with pytest.raises(UnreadableReport,match="report_integrity_failed"):read_runtime_report(session,SimpleNamespace(content={}))
 
 
 def test_claim_revisions_bind_predecessor_without_overwriting_and_partial_failure_adds_nothing(parent):

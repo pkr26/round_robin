@@ -14,6 +14,7 @@ from round_robin.providers.simulated import SimulatedProvider
 from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report
 from round_robin.schemas.contributions import DiscussionObjection, ObjectionResponse
 from round_robin.schemas.runtime import RuntimeDecisionReport
+from report_seals import reseal_all
 
 
 def test_withdrawal_requires_committed_withdrawal(factory):
@@ -53,6 +54,14 @@ def test_withdrawal_requires_committed_withdrawal(factory):
         attempt.response_json = deepcopy(result)
     with factory() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+        # The altered contribution is refused by its seal (persistence-schema-5)...
+        with pytest.raises(UnreadableReport, match='report_integrity_failed'):
+            read_runtime_report(session, report)
+    # ...and, sealed as it stands (a row saved before seals existed), by the journal cross-check: its responses no
+    # longer account for the recorded withdrawal (docs/adr/0012).
+    reseal_all(factory, run_id)
+    with factory() as session:
+        report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
         with pytest.raises(UnreadableReport, match='could not be safely read'):
             read_runtime_report(session, report)
 
@@ -73,5 +82,7 @@ def test_pending_material_issue_cannot_claim_no_unresolved_issue(factory, monkey
         report.content = content
     with factory() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
-        with pytest.raises(UnreadableReport, match='could not be safely read'):
+        # The forged assessment is refused by the report's seal (persistence-schema-5). Which issues count as unresolved is
+        # the publishing policy's, checked at publication and never re-derived on read (docs/adr/0012).
+        with pytest.raises(UnreadableReport, match='report_integrity_failed'):
             read_runtime_report(session, report)

@@ -13,6 +13,7 @@ from sqlalchemy import select
 from backend.tests.test_orchestration import drain, seed
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 from backend.tests.test_report_journal_selection_mutation_regressions import _read_current_report
+from report_seals import reseal
 
 
 @pytest.mark.parametrize('field', ['reference_ids', 'target_reference_id', 'option_id', 'requirement_id'])
@@ -35,6 +36,7 @@ def test_sparse_saved_issue_defaults_match_opening(factory, tmp_path, field):
         del issue[field]
         RuntimeDecisionReport.model_validate(sparse)
         row.content = sparse
+        reseal(session, run_id)  # A sparse report saved by an earlier writer, sealed as stored (docs/adr/0012).
     with factory() as session:
         row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
         assert read_runtime_report(session, row)['issues'][0][field] == ([] if field == 'reference_ids' else None)

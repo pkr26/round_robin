@@ -134,6 +134,14 @@ class RuntimeDecisionReport(Contract):
 
     @model_validator(mode="after")
     def publication_and_reference_gate(self, info: ValidationInfo) -> Self:
+        """Structure, references and arithmetic, on every validation; the decision rules only when publishing.
+
+        A report is published with ``context={"publication": True, ...}`` (orchestration/reporting.py), and its
+        policy-derived fields are then checked against the reducers in force (``_decision_rules``), so a report always
+        validates with its own policy's reducers. A saved report is read without that flag: its seal proves it is the one
+        that passed publication (reports/integrity.py), so a later rule change can never make it unreadable
+        (exports-read-adapters-3; docs/adr/0012).
+        """
         if (self.valuation_date is None) != (self.valuation_timezone is None):
             raise ValueError("Valuation date and timezone must be recorded together")
         if self.valuation_timezone is not None:
@@ -141,8 +149,7 @@ class RuntimeDecisionReport(Contract):
                 ZoneInfo(self.valuation_timezone)
             except ZoneInfoNotFoundError as exc:
                 raise ValueError("Valuation requires a valid IANA timezone") from exc
-        if self.evidence_valid_through is not None and (self.valuation_date is None or
-                self.readiness == "ready_to_choose" and self.evidence_valid_through < self.valuation_date):
+        if self.evidence_valid_through is not None and self.valuation_date is None:
             raise ValueError("Ready decisions require evidence current on the saved valuation date")
         for values in (self.hard_requirement_ids, self.evidence_ids, self.contribution_ids, self.claim_ids):
             if len(set(values)) != len(values):
@@ -235,13 +242,35 @@ class RuntimeDecisionReport(Contract):
         if not self.comparison:
             if self.execution_status == "completed" or self.recommendation is not None or self.readiness is not None:
                 raise ValueError("An empty comparison can publish only an explicit unavailable partial assessment")
-        elif self.readiness is not None:
+        if self.readiness == "ready_to_choose" and (self.recommendation is None or self.simulated):
+            raise ValueError("A simulated runtime cannot certify an actual ready choice")
+        if self.recommendation and self.recommendation.option_label is not None:
+            selected = next(option for option in self.comparison if option.option_id == self.recommendation.option_id)
+            if selected.label != self.recommendation.option_label:
+                raise ValueError("Recommendation label must match the selected option")
+        if self.next_evidence_count is not None and self.next_evidence_count < len(self.next_evidence):
+            raise ValueError("Outstanding question count must cover every saved question")
+        for basis in [self.tradeoff_basis_refs, *(item.basis_refs for item in self.next_evidence)]:
+            if len(set(basis)) != len(basis) or not set(basis) <= references:
+                raise ValueError("Tradeoff and question citations must resolve uniquely within this report")
+        if context.get("publication") is True:
+            self._decision_rules()
+        return self
+
+    def _decision_rules(self) -> None:
+        """The policy-derived fields against the reducers in force when the report is published.
+
+        Readiness, the readiness conditions, the evidence-currency rule, the cost ranking and the simulated-choice rule
+        are decision rules: a later policy may change any of them. They are checked once, when a report is published, by
+        the code that published it, never again when it is read.
+        """
+        if self.readiness == "ready_to_choose" and self.evidence_valid_through is not None and self.evidence_valid_through < self.valuation_date:
+            raise ValueError("Ready decisions require evidence current on the saved valuation date")
+        if self.comparison and self.readiness is not None:
             from round_robin.reports.readiness import derive_readiness
             derived, _ = derive_readiness(selected_option_id=self.recommendation.option_id if self.recommendation else None, comparison=self.comparison, dependencies=self.essential_dependencies, coverage=self.assessment, required_requirement_ids=set(self.hard_requirement_ids))
             if self.readiness != derived:
                 raise ValueError("Published readiness does not match the authoritative reducer")
-        if self.readiness == "ready_to_choose" and (self.recommendation is None or self.simulated):
-            raise ValueError("A simulated runtime cannot certify an actual ready choice")
         if self.readiness == "ready_to_choose":
             selected = next(item for item in self.comparison if item.option_id == self.recommendation.option_id)
             if selected.total is None or selected.missing_components:
@@ -252,24 +281,14 @@ class RuntimeDecisionReport(Contract):
                 self.readiness_dimensions.scoped_cost_support, self.readiness_dimensions.requirements_assessed,
                 self.readiness_dimensions.distinct_review, self.readiness_dimensions.material_objections_resolved)):
                 raise ValueError("Published readiness dimensions do not establish a ready decision")
-        if self.recommendation and self.recommendation.option_label is not None:
-            selected = next(option for option in self.comparison if option.option_id == self.recommendation.option_id)
-            if selected.label != self.recommendation.option_label:
-                raise ValueError("Recommendation label must match the selected option")
         insights = self.decision_insights
-        if insights.tied_lowest_cost_option_ids or insights.failed_option_ids or insights.cost_comparison_blocker or self.algorithm_policy_version == "comparable_cost_choices_v2":
+        if insights.tied_lowest_cost_option_ids or insights.failed_option_ids or insights.cost_comparison_blocker or self.algorithm_policy_version != "legacy_v1":
             from round_robin.reports.insights import cost_comparison
             ranking = cost_comparison(set(self.hard_requirement_ids), [item.model_dump(mode="json") for item in self.comparison])
             if any(getattr(insights, key) != value for key, value in ranking.items()):
                 raise ValueError("Reported cost comparison must match its options, hard requirements and supporting evidence")
             if self.simulated and self.recommendation and (insights.cost_comparison_blocker or insights.cost_frontier_option_ids != [self.recommendation.option_id]):
                 raise ValueError("A simulated choice requires a unique, comparable lowest-cost option")
-        if self.next_evidence_count is not None and self.next_evidence_count < len(self.next_evidence):
-            raise ValueError("Outstanding question count must cover every saved question")
-        for basis in [self.tradeoff_basis_refs, *(item.basis_refs for item in self.next_evidence)]:
-            if len(set(basis)) != len(basis) or not set(basis) <= references:
-                raise ValueError("Tradeoff and question citations must resolve uniquely within this report")
-        return self
 
 
 RuntimeReport = RuntimeDecisionReport

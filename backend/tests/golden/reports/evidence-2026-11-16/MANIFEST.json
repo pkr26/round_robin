@@ -1,0 +1,11 @@
+{
+ "reports": {
+  "data-readiness-excluded-100-report.json": "b28e1fdee318d793cdc746623af76d758997363ff1f08f3dff189faafcebd4ab",
+  "data-readiness-included-0-report.json": "304a4617133ac6c685b4f3ecade81ae9321fc78ed828d0e6dde8c1efacc5cce8",
+  "data-readiness-included-100-report.json": "5aca97d1090d511339ddaeeed539431d29712625813d20d1c9a2dc2d8fd9eff9",
+  "data-readiness-not_applicable-0-report.json": "b085e10ab464516d25d1074b59b1291ee668b53e6ffcc60cff9f58e0f35bc5e4",
+  "data-readiness-perfect-review-report.json": "f784a843e7bd57302dc0b2d73ced25201aceda9d193ea969e28e634ef0c277a5"
+ },
+ "source": "docs/evidence/code-review-second-pass-2026-11-16/evidence (evidence-index.json records each digest)",
+ "title": "Historical runtime report of 2026-11-16"
+}

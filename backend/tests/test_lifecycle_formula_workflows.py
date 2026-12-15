@@ -7,6 +7,7 @@ from round_robin.reports.read_adapters import read_runtime_report
 from sqlalchemy import select
 from test_api import command, create
 from test_orchestration import drain, seed
+from report_seals import reseal
 
 pytest_plugins = ("test_api", "test_orchestration")
 
@@ -53,6 +54,8 @@ def test_worker_packet_and_new_report_preserve_unknown_and_old_report_bytes(fact
         assert content["calculations"][index]["output"] is None
         content["calculations"][index]["formula"] = "Explicit zero cost"
         report.content = content
+        # An older report's wording, saved and sealed as it stands (docs/adr/0012).
+        reseal(session, run_id)
     with factory() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
         before = deepcopy(report.content)

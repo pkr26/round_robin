@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "entry": "persistence-schema-5",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_runtime.py::test_an_altered_saved_report_or_contribution_is_refused_on_read_and_on_export",
+  "legacy_check": null,
+  "closed_by": "x-exports-read-adapters-3",
+  "inputs": {
+    "sha256": "cc13bcff7fb8052cc3de2506b2fb07e69aa8b7c4fc84a413fdb856ecc94402b2",
+    "files": 1262
+  },
+  "recorded_at": "2026-12-15T14:57:25+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_runtime.py::test_an_altered_saved_report_or_contribution_is_refused_on_read_and_on_export"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:56:57+00:00",
+      "seconds": 3.043,
+      "nodes": {
+        "backend/tests/register/test_register_runtime.py::test_an_altered_saved_report_or_contribution_is_refused_on_read_and_on_export": "passed"
+      },
+      "files": {},
+      "output_sha256": "81ad9a15f97a8af32c93f1f4df7d4775cb1ffd6641619dafb9a542399f53a186",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\nbackend/tests/register/test_register_runtime.py::test_an_altered_saved_report_or_contribution_is_refused_on_read_and_on_export\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/register/test_register_runtime.py::test_an_altered_saved_report_or_contribution_is_refused_on_read_and_on_export\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (48 expected-failure, 1 requires-live-conformance, 245 needs-port, 55 needs-reproduction, 20 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 2.75s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "after DB edit  : 503",
+        "--forbid",
+        "export contains tampered text: True",
+        "--forbid",
+        "after DB edit  : 200",
+        "<kit>/probes/audit/units/persistence-schema/probe_report_integrity.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:57:00+00:00",
+      "seconds": 1.32,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "b5e00a227e9ad95ce7afadc549d155d6d7716202682c3f4a59c8e160c0e02c0a",
+        "<kit>/probes/audit/units/persistence-schema/probe_report_integrity.py": "59e2147337d8bd05d9e42fc7ca667baa212fe1683f2af659a657f3eeea816d42"
+      },
+      "output_sha256": "d562d1f14a949c8d333335f29911a115dae40b97a9cdbc1b86a28957a9003e8c",
+      "output_tail": "<repo>/.rr-probes/run_kit_probe.py:60: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  module = real_import(name, globals, locals, fromlist, level)\n<repo>/.rr-probes/run_kit_probe.py:60: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  module = real_import(name, globals, locals, fromlist, level)\nSaved report report_5aba37f2873a4d14bbbda0fce7c58467 of run run_t failed its integrity check (digest_mismatch)\nrun_kit_probe: the probe itself exited 1\noriginal report: 200 | recommendation: \n                 tradeoff: The amount to include for Option A · lower upfront’s maintenance is unresolved. Option A ·\nsynthesis result_json keys: ['actual_model', 'actual_provider', 'attempt_id', 'output', 'simulated', 'usage']\nafter DB edit  : 503 | recommendation: \n                 tradeoff:  | next_action: \nTraceback (most recent call last):\n  File \"<repo>/.rr-probes/run_kit_probe.py\", line 190, in <module>\n    runpy.run_path(str(probe), run_name=\"__main__\")\n  File \"<frozen runpy>\", line 287, in run_path\n  File \"<frozen runpy>\", line 98, in _run_module_code\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-sjx9pvkd/probe_report_integrity.py\", line 57, in <module>\n    export = client.post(\"/api/runs/run_t/exports\", json={\"command_id\": str(uuid4()), \"report_id\": after.json()[\"id\"], \"format\": \"markdown\"})\n                                                                                                   ~~~~~~~~~~~~^^^^^^\nKeyError: 'id'"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "rejected  main_reasons[0] replaced with an invented conclusion",
+        "--require",
+        "rejected  both subtotals 1840.00 -> 184.00 (coordinated)",
+        "--require",
+        "rejected  comparison option labels swapped",
+        "--require",
+        "rejected  largest_uncertainty replaced",
+        "--forbid",
+        "ACCEPTED",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_unverified_decision_fields.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:57:01+00:00",
+      "seconds": 1.831,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "b5e00a227e9ad95ce7afadc549d155d6d7716202682c3f4a59c8e160c0e02c0a",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_unverified_decision_fields.py": "f174257f9f6b13df0cc1eeaa51254a05661489f4c660621a7cecebec900526f7"
+      },
+      "output_sha256": "7babdef4f6c4fba9d382bdeeea69287c74dc9f84cafd5f79a0d3307d45915894",
+      "output_tail": "<repo>/.rr-probes/run_kit_probe.py:60: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  module = real_import(name, globals, locals, fromlist, level)\nSaved report report_32c8b7be4f41484dbc899e08d2ac56fe of run run_one failed its integrity check (digest_mismatch)\nSaved report report_a42c1eec0c2c49a7ac28ab112e5fe3ae of run run_one failed its integrity check (digest_mismatch)\nSaved report report_a0f4aa84b2f64d75ab28b4d447d97a3a of run run_one failed its integrity check (digest_mismatch)\nSaved report report_0e639afd11ee4bab81b322ffb62c9a7a of run run_one failed its integrity check (digest_mismatch)\nSaved report report_3ceb09f1a88c4690894ab83a1769869e of run run_one failed its integrity check (digest_mismatch)\nSaved report report_45a49de8034c45a29a1859dcc8689574 of run run_one failed its integrity check (digest_mismatch)\nSaved report report_3d17d742775f4e929ff65990417bb450 of run run_one failed its integrity check (digest_mismatch)\nrun_kit_probe: the probe itself exited 0\n  rejected  main_reasons[0] replaced with an invented conclusion\n  rejected  comparison[1].known_subtotal 1840.00 -> 184.00\n  rejected  calculations[1].known_subtotal 1840.00 -> 184.00\n  rejected  both subtotals 1840.00 -> 184.00 (coordinated)\n  rejected  comparison[1].missing_components emptied\n  rejected  comparison option labels swapped\n  rejected  largest_uncertainty replaced"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "same forgery, journal rows DELETED instead",
+        "--require",
+        "step forgery + attempt_id stripped (legacy)",
+        "--require",
+        "-> rejected (report_integrity_failed)",
+        "--forbid",
+        "READABLE",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_journal_downgrade.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:57:03+00:00",
+      "seconds": 1.644,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "b5e00a227e9ad95ce7afadc549d155d6d7716202682c3f4a59c8e160c0e02c0a",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_journal_downgrade.py": "6cbc01feaa75560ebb5ebafbb1036b2aaef2974064ae314c5951badf95a77a9c"
+      },
+      "output_sha256": "ac3daf5cfa7cd9d0e08cf95913d2f10f7d896fee9a2b7b1f54aeaedc528888f6",
+      "output_tail": "<repo>/.rr-probes/run_kit_probe.py:60: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  module = real_import(name, globals, locals, fromlist, level)\nSaved report report_9e7d0ee66ab847ef9a3ddfdd7c990ea7 of run run_one failed its integrity check (digest_mismatch)\nSaved report report_0309367703f449ab98b354e1a6201a02 of run run_one failed its integrity check (digest_mismatch)\nSaved report report_38ffe04bd770443abc1bf03c990fe269 of run run_one failed its integrity check (digest_mismatch)\nSaved report report_8df8ba71de754be9864504a7c25ed630 of run run_one failed its integrity check (digest_mismatch)\nrun_kit_probe: the probe itself exited 0\nrepo test 'coordinated' (edit journal row)           genuine(status,last,unresolved_critical,readiness)=('answered_pending_review', 'answered', True, 'insufficient_evidence') -> rejected (report_integrity_failed)\nrepo test 'coordinated_step' (edit journal + step)   genuine(status,last,unresolved_critical,readiness)=('answered_pending_review', 'answered', True, 'insufficient_evidence') -> rejected (report_integrity_failed)\nsame forgery, journal rows DELETED instead           genuine(status,last,unresolved_critical,readiness)=('answered_pending_review', 'answered', True, 'insufficient_evidence') -> rejected (report_integrity_failed)\nstep forgery + attempt_id stripped (legacy)          genuine(status,last,unresolved_critical,readiness)=('answered_pending_review', 'answered', True, 'insufficient_evidence') -> rejected (report_integrity_failed)"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "-> rejected (report_integrity_failed)",
+        "--forbid",
+        "READABLE",
+        "--forbid",
+        "HTTP    : 200",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_journal_downgrade_full.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:57:05+00:00",
+      "seconds": 2.218,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "b5e00a227e9ad95ce7afadc549d155d6d7716202682c3f4a59c8e160c0e02c0a",
+        "<kit>/probes/audit/side/tests/slice-5/probes/probe_journal_downgrade_full.py": "2c1f0fb9157a3a2ba8520fb4baa38027ed1a19e3cba0742903ddb4ca04499279"
+      },
+      "output_sha256": "b3d0322858e2b73baeb71a39fab8edea4ca54c94afdd33bcadb058d8ef2caff5",
+      "output_tail": "\nSaved report report_d0d32a70159c46a38d36337ce2c8ee8b of run run_one failed its integrity check (digest_mismatch)\nrun_kit_probe: the probe itself exited 1\nrepo test 'coordinated' (edit journal row)           genuine(status,last,unresolved_critical,readiness)=('answered_pending_review', 'answered', True, 'insufficient_evidence') -> rejected (report_integrity_failed)\nrepo test 'coordinated_step' (edit journal + step)   genuine(status,last,unresolved_critical,readiness)=('answered_pending_review', 'answered', True, 'insufficient_evidence') -> rejected (report_integrity_failed)\nsame forgery, journal rows DELETED instead           genuine(status,last,unresolved_critical,readiness)=('answered_pending_review', 'answered', True, 'insufficient_evidence') -> rejected (report_integrity_failed)\nstep forgery + attempt_id stripped (legacy)          genuine(status,last,unresolved_critical,readiness)=('answered_pending_review', 'answered', True, 'insufficient_evidence') -> rejected (report_integrity_failed)\ngenuine : answered_pending_review | unresolved_critical_defect = True | readiness_dimensions = {'complete_comparison': False, 'checked_arithmetic': False, 'scoped_cost_support': False, 'requirements_assessed': False, 'distinct_review': True, 'material_objections_resolved': False, 'basis_scope': 'Exact supplied inputs and explicit owner attestations; model review is attributed and is not independent factual certification.'}\nTraceback (most recent call last):\n  File \"<repo>/.rr-probes/run_kit_probe.py\", line 190, in <module>\n    runpy.run_path(str(probe), run_name=\"__main__\")\n  File \"<frozen runpy>\", line 287, in run_path\n  File \"<frozen runpy>\", line 98, in _run_module_code\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-d1i4o979/probe_journal_downgrade_full.py\", line 33, in <module>\n    forged = next(i for i in body['issues'] if i['id'] == issue['id'])\n                             ~~~~^^^^^^^^^^\nKeyError: 'issues'"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "baseline (no edit)                                                 -> HTTP 200",
+        "--require",
+        "report prose edited (tradeoff/next_action/main_reasons/uncertainty) -> HTTP 503 saved_result_unavailable",
+        "--require",
+        "evidence.text edited AND row+content sha256 recomputed             -> HTTP 503 saved_result_unavailable",
+        "--require",
+        "evidence.source_title edited (not covered by the hash)             -> HTTP 503 saved_result_unavailable",
+        "--forbid",
+        "contains TAMPERED: True",
+        "<kit>/probes/audit/verify/batch-persistence-schema-4/f5_integrity_probe.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:57:07+00:00",
+      "seconds": 1.36,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "b5e00a227e9ad95ce7afadc549d155d6d7716202682c3f4a59c8e160c0e02c0a",
+        "<kit>/probes/audit/verify/batch-persistence-schema-4/f5_integrity_probe.py": "a6ba491391533e225f64d9a5eb25cbb3141481e769ce26edf4ec35b9cb77cb08"
+      },
+      "output_sha256": "8cb2aef3e9f260b9ddf3a35f9ba2e2eb541b313829f744c3a0e9f478fd190eec",
+      "output_tail": "<repo>/.rr-probes/run_kit_probe.py:60: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  module = real_import(name, globals, locals, fromlist, level)\n<repo>/.rr-probes/run_kit_probe.py:60: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  module = real_import(name, globals, locals, fromlist, level)\nSaved report report_253ae8c7e3d94a93b148a2f41a9dee14 of run run_76d42b89aecf48afa3f03bc32b58f874 failed its integrity check (digest_mismatch)\nSaved report report_253ae8c7e3d94a93b148a2f41a9dee14 of run run_76d42b89aecf48afa3f03bc32b58f874 failed its integrity check (seal_mismatch)\nSaved report report_253ae8c7e3d94a93b148a2f41a9dee14 of run run_76d42b89aecf48afa3f03bc32b58f874 failed its integrity check (seal_mismatch)\nSaved report report_253ae8c7e3d94a93b148a2f41a9dee14 of run run_76d42b89aecf48afa3f03bc32b58f874 failed its integrity check (seal_mismatch)\nrun_kit_probe: the probe itself exited 0\nrun events by type: {'attempt.authorized': 6, 'content.committed': 6, 'evidence.committed': 1, 'report.published': 1, 'run.admitted': 1, 'run.queued': 1, 'stage.settled': 4, 'stage.started': 4}\nreport keys with a digest: []\nevidence rows: 3 | report evidence_assessments: 0\nbaseline (no edit)                                                 -> HTTP 200 | next_action='Does maintenance apply to Option A · lower upfro'\nreport prose edited (tradeoff/next_action/main_reasons/uncertainty) -> HTTP 503 saved_result_unavailable\nevidence.text edited, stored sha256 unchanged                      -> HTTP 503 saved_result_unavailable\nevidence.text edited AND row+content sha256 recomputed             -> HTTP 503 saved_result_unavailable\nevidence.source_title edited (not covered by the hash)             -> HTTP 503 saved_result_unavailable\n(default simulated run records no discussion.obligation_recorded events; journal check returns early for it)"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_report_integrity.py",
+        "backend/tests/test_report_journal_read.py",
+        "backend/tests/test_report_journal_committed_step_integrity_regressions.py",
+        "backend/tests/test_journal_committed_step_dispatch_regressions.py",
+        "backend/tests/test_deep_evidence_source_reads.py",
+        "backend/tests/test_exhaustive_api_final.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-15T14:57:09+00:00",
+      "seconds": 16.044,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "1953556d4a5ebfa8c2594ff97d131d8345fb3ae248037faf26578e6ced091b67",
+      "output_tail": "........................................................................ [ 66%]\n....................................                                     [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (48 expected-failure, 1 requires-live-conformance, 245 needs-port, 55 needs-reproduction, 20 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (8 open), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n108 passed, 2 warnings in 15.06s"
+    }
+  ]
+}

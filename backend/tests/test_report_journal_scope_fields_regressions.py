@@ -27,5 +27,7 @@ def test_saved_issue_scope_matches_committed_opening(factory, field):
         row.content = content
     with factory() as session:
         row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
-        with pytest.raises(UnreadableReport, match='could not be safely read'):
+        # The forged issue scope is refused by the report's seal (persistence-schema-5). The rule it breaks belongs to the policy the
+        # report was published under, checked at publication and never re-derived on read (docs/adr/0012).
+        with pytest.raises(UnreadableReport, match='report_integrity_failed'):
             read_runtime_report(session, row)

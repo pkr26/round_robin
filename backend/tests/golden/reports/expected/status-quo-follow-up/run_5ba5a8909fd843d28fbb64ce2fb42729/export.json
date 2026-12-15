@@ -1,0 +1,625 @@
+{
+  "schema_version": "1.0",
+  "id": "report_c0f47f6a831147719716bc9ccc0bb31a",
+  "run_id": "run_5ba5a8909fd843d28fbb64ce2fb42729",
+  "parent_report_id": null,
+  "version": 1,
+  "valuation_date": "2026-12-15",
+  "valuation_timezone": "America/Phoenix",
+  "evidence_valid_through": null,
+  "event_cutoff": 30,
+  "fictional": true,
+  "simulated": true,
+  "execution_status": "completed",
+  "recommendation": {
+    "option_id": "status_quo",
+    "option_label": "Keep handwritten labels",
+    "summary": "Simulated synthesis for ‘Replace the workshop label system’. One option has the lowest comparable cost under the assessed requirements.",
+    "conditions": [
+      "Essential dependency remains unverified: All applicable cost components for Keep handwritten labels must be supplied and current.",
+      "Essential dependency remains unverified: All applicable cost components for LabelPro 300 printer must be supplied and current.",
+      "Essential dependency remains unverified: All applicable cost components for TagMaster subscription must be supplied and current.",
+      "Essential dependency remains unverified: Simulated advisers provide no independent provider review or verification."
+    ]
+  },
+  "readiness": "conditional",
+  "readiness_reasons": [
+    "Essential dependency remains unverified: All applicable cost components for Keep handwritten labels must be supplied and current.",
+    "Essential dependency remains unverified: All applicable cost components for LabelPro 300 printer must be supplied and current.",
+    "Essential dependency remains unverified: All applicable cost components for TagMaster subscription must be supplied and current.",
+    "Essential dependency remains unverified: Simulated advisers provide no independent provider review or verification."
+  ],
+  "readiness_unavailable_reason": null,
+  "main_reasons": [
+    "Comparable cost uses bounded Decimal calculations from this run's supplied inputs."
+  ],
+  "tradeoff": "At 12 months, Keep handwritten labels totals USD 0.00 and LabelPro 300 printer totals USD 1600.00. Keep handwritten labels costs USD 1600 less at this horizon. Keep handwritten labels has USD 0 in one-time costs and USD 0 per month. LabelPro 300 printer has USD 1000 in one-time costs and USD 50 per month. Keep handwritten labels has both the lower one-time cost and the lower monthly cost.",
+  "tradeoff_basis_refs": [
+    "calc_cd5cea776d0218b1004f79f0a75739339e453bcb0d2f7c3316afba21ec44186b",
+    "calc_d5657e45f08685be1836a2eb2e2cfe3d0972c0c9446dd5a5e75abeaff53e0abc",
+    "calc_84981736a52d802d9292fe9bc853c08fe582d47ad4b399e8382b35316ee65ab4",
+    "evidence_6c8a3a719af76c5c9e262c7daa70609ca210bd9a",
+    "evidence_52f2b51e1b208365cc9dfb50d13b171b0e755e8d"
+  ],
+  "largest_uncertainty": "Essential dependency remains unverified: All applicable cost components for Keep handwritten labels must be supplied and current.",
+  "what_would_change_answer": "At 12 months, LabelPro 300 printer would have to close a USD 1600 gap in the rounded totals to tie Keep handwritten labels.",
+  "next_action": "Confirm the quoted one-time and monthly charges for Keep handwritten labels and LabelPro 300 printer over your 12-month plan.",
+  "comparison": [
+    {
+      "option_id": "status_quo",
+      "label": "Keep handwritten labels",
+      "role": "status_quo",
+      "total": "0.00",
+      "known_subtotal": "0.00",
+      "missing_components": [],
+      "currency": "USD",
+      "horizon_months": 12,
+      "constraint_results": [
+        {
+          "requirement_id": "requirement_budget",
+          "result": "pass",
+          "basis_refs": [
+            "calc_cd5cea776d0218b1004f79f0a75739339e453bcb0d2f7c3316afba21ec44186b"
+          ],
+          "method": "deterministic_calculation",
+          "assessor": "offline fixture",
+          "reason": "Checked 12-month cost 0.00 USD lte 2500 USD.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        }
+      ],
+      "calculation_id": "calc_cd5cea776d0218b1004f79f0a75739339e453bcb0d2f7c3316afba21ec44186b",
+      "caveat": "Entered costs are arithmetic inputs, not independently verified supplier facts."
+    },
+    {
+      "option_id": "candidate_a",
+      "label": "LabelPro 300 printer",
+      "role": "candidate",
+      "total": "1600.00",
+      "known_subtotal": "1600.00",
+      "missing_components": [],
+      "currency": "USD",
+      "horizon_months": 12,
+      "constraint_results": [
+        {
+          "requirement_id": "requirement_budget",
+          "result": "pass",
+          "basis_refs": [
+            "calc_d5657e45f08685be1836a2eb2e2cfe3d0972c0c9446dd5a5e75abeaff53e0abc"
+          ],
+          "method": "deterministic_calculation",
+          "assessor": "offline fixture",
+          "reason": "Checked 12-month cost 1600.00 USD lte 2500 USD.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        }
+      ],
+      "calculation_id": "calc_d5657e45f08685be1836a2eb2e2cfe3d0972c0c9446dd5a5e75abeaff53e0abc",
+      "caveat": "Entered costs are arithmetic inputs, not independently verified supplier facts."
+    },
+    {
+      "option_id": "candidate_b",
+      "label": "TagMaster subscription",
+      "role": "candidate",
+      "total": "1840.00",
+      "known_subtotal": "1840.00",
+      "missing_components": [],
+      "currency": "USD",
+      "horizon_months": 12,
+      "constraint_results": [
+        {
+          "requirement_id": "requirement_budget",
+          "result": "pass",
+          "basis_refs": [
+            "calc_84981736a52d802d9292fe9bc853c08fe582d47ad4b399e8382b35316ee65ab4"
+          ],
+          "method": "deterministic_calculation",
+          "assessor": "offline fixture",
+          "reason": "Checked 12-month cost 1840.00 USD lte 2500 USD.",
+          "counter_basis_refs": [],
+          "assessment_scope": null,
+          "disputed": false
+        }
+      ],
+      "calculation_id": "calc_84981736a52d802d9292fe9bc853c08fe582d47ad4b399e8382b35316ee65ab4",
+      "caveat": "Entered costs are arithmetic inputs, not independently verified supplier facts."
+    }
+  ],
+  "calculations": [
+    {
+      "id": "calc_cd5cea776d0218b1004f79f0a75739339e453bcb0d2f7c3316afba21ec44186b",
+      "label": "Keep handwritten labels: 12-month cost",
+      "operation": "lifecycle_total",
+      "inputs": [
+        {
+          "label": "upfront cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_6c8a3a719af76c5c9e262c7daa70609ca210bd9a"
+        },
+        {
+          "label": "Monthly recurring cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_6c8a3a719af76c5c9e262c7daa70609ca210bd9a"
+        },
+        {
+          "label": "installation cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_6c8a3a719af76c5c9e262c7daa70609ca210bd9a"
+        },
+        {
+          "label": "Monthly maintenance cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_6c8a3a719af76c5c9e262c7daa70609ca210bd9a"
+        },
+        {
+          "label": "Tax and delivery cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_6c8a3a719af76c5c9e262c7daa70609ca210bd9a"
+        }
+      ],
+      "formula": "0 × 1 + 0 × 1 × 12 months + 0 × 1 + 0 × 1 × 12 months + 0 × 1",
+      "output": "0.00",
+      "unit": "USD",
+      "currency": "USD",
+      "horizon_months": 12,
+      "rounding": "USD minor unit (2 decimal places), ROUND_HALF_EVEN (after exact component arithmetic)",
+      "decimal_precision": 64,
+      "flags": [],
+      "missing_components": [],
+      "known_subtotal": "0.00"
+    },
+    {
+      "id": "calc_d5657e45f08685be1836a2eb2e2cfe3d0972c0c9446dd5a5e75abeaff53e0abc",
+      "label": "LabelPro 300 printer: 12-month cost",
+      "operation": "lifecycle_total",
+      "inputs": [
+        {
+          "label": "upfront cost",
+          "amount": "1000",
+          "unit": "USD",
+          "source_ref": "evidence_52f2b51e1b208365cc9dfb50d13b171b0e755e8d"
+        },
+        {
+          "label": "Monthly recurring cost",
+          "amount": "50",
+          "unit": "USD",
+          "source_ref": "evidence_52f2b51e1b208365cc9dfb50d13b171b0e755e8d"
+        },
+        {
+          "label": "installation cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_52f2b51e1b208365cc9dfb50d13b171b0e755e8d"
+        },
+        {
+          "label": "Monthly maintenance cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_52f2b51e1b208365cc9dfb50d13b171b0e755e8d"
+        },
+        {
+          "label": "Tax and delivery cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_52f2b51e1b208365cc9dfb50d13b171b0e755e8d"
+        }
+      ],
+      "formula": "1000 × 1 + 50 × 1 × 12 months + 0 × 1 + 0 × 1 × 12 months + 0 × 1",
+      "output": "1600.00",
+      "unit": "USD",
+      "currency": "USD",
+      "horizon_months": 12,
+      "rounding": "USD minor unit (2 decimal places), ROUND_HALF_EVEN (after exact component arithmetic)",
+      "decimal_precision": 64,
+      "flags": [],
+      "missing_components": [],
+      "known_subtotal": "1600.00"
+    },
+    {
+      "id": "calc_84981736a52d802d9292fe9bc853c08fe582d47ad4b399e8382b35316ee65ab4",
+      "label": "TagMaster subscription: 12-month cost",
+      "operation": "lifecycle_total",
+      "inputs": [
+        {
+          "label": "upfront cost",
+          "amount": "1600",
+          "unit": "USD",
+          "source_ref": "evidence_75183f8dad22ce30a68276d1311b2c75b1024557"
+        },
+        {
+          "label": "Monthly recurring cost",
+          "amount": "20",
+          "unit": "USD",
+          "source_ref": "evidence_75183f8dad22ce30a68276d1311b2c75b1024557"
+        },
+        {
+          "label": "installation cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_75183f8dad22ce30a68276d1311b2c75b1024557"
+        },
+        {
+          "label": "Monthly maintenance cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_75183f8dad22ce30a68276d1311b2c75b1024557"
+        },
+        {
+          "label": "Tax and delivery cost",
+          "amount": "0",
+          "unit": "USD",
+          "source_ref": "evidence_75183f8dad22ce30a68276d1311b2c75b1024557"
+        }
+      ],
+      "formula": "1600 × 1 + 20 × 1 × 12 months + 0 × 1 + 0 × 1 × 12 months + 0 × 1",
+      "output": "1840.00",
+      "unit": "USD",
+      "currency": "USD",
+      "horizon_months": 12,
+      "rounding": "USD minor unit (2 decimal places), ROUND_HALF_EVEN (after exact component arithmetic)",
+      "decimal_precision": 64,
+      "flags": [],
+      "missing_components": [],
+      "known_subtotal": "1840.00"
+    }
+  ],
+  "hard_requirement_ids": [
+    "requirement_budget"
+  ],
+  "evidence_ids": [
+    "evidence_52f2b51e1b208365cc9dfb50d13b171b0e755e8d",
+    "evidence_6c8a3a719af76c5c9e262c7daa70609ca210bd9a",
+    "evidence_75183f8dad22ce30a68276d1311b2c75b1024557"
+  ],
+  "contribution_ids": [
+    "step_1a8c864bd1f945c0834c86c2ebcc28fb",
+    "step_85dedd4cf1a74e4a96d982eca2684441",
+    "step_2645af7b1aeb476d8b5c59f94cfacbac",
+    "step_111dc6689c2e45d5ba2371f573a72bb4",
+    "step_9ca29708532c434db5d2653002502064",
+    "step_0ca42cb9260549d19aca35b0fbea806b"
+  ],
+  "claim_ids": [],
+  "essential_dependencies": [
+    {
+      "id": "dependency_cd5cea776d0218b1004f79f0a75739339e453bcb0d2f7c3316afba21ec44186b",
+      "description": "All applicable cost components for Keep handwritten labels must be supplied and current.",
+      "status": "unverified",
+      "accepted_scoped_support": false,
+      "reference_ids": [
+        "calc_cd5cea776d0218b1004f79f0a75739339e453bcb0d2f7c3316afba21ec44186b",
+        "evidence_6c8a3a719af76c5c9e262c7daa70609ca210bd9a"
+      ],
+      "origin": "user_supplied"
+    },
+    {
+      "id": "dependency_d5657e45f08685be1836a2eb2e2cfe3d0972c0c9446dd5a5e75abeaff53e0abc",
+      "description": "All applicable cost components for LabelPro 300 printer must be supplied and current.",
+      "status": "unverified",
+      "accepted_scoped_support": false,
+      "reference_ids": [
+        "calc_d5657e45f08685be1836a2eb2e2cfe3d0972c0c9446dd5a5e75abeaff53e0abc",
+        "evidence_52f2b51e1b208365cc9dfb50d13b171b0e755e8d"
+      ],
+      "origin": "user_supplied"
+    },
+    {
+      "id": "dependency_84981736a52d802d9292fe9bc853c08fe582d47ad4b399e8382b35316ee65ab4",
+      "description": "All applicable cost components for TagMaster subscription must be supplied and current.",
+      "status": "unverified",
+      "accepted_scoped_support": false,
+      "reference_ids": [
+        "calc_84981736a52d802d9292fe9bc853c08fe582d47ad4b399e8382b35316ee65ab4",
+        "evidence_75183f8dad22ce30a68276d1311b2c75b1024557"
+      ],
+      "origin": "user_supplied"
+    },
+    {
+      "id": "dependency_actual_review",
+      "description": "Simulated advisers provide no independent provider review or verification.",
+      "status": "unverified",
+      "accepted_scoped_support": false,
+      "reference_ids": [],
+      "origin": "user_supplied"
+    }
+  ],
+  "dissent": [
+    "Lowest known cost alone does not establish practical suitability."
+  ],
+  "next_evidence": [],
+  "next_evidence_count": 0,
+  "coverage": [
+    {
+      "provider": "openai",
+      "role": "intake",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "openai",
+      "role": "proposal",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "anthropic",
+      "role": "proposal",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "google",
+      "role": "proposal",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "openai",
+      "role": "synthesis",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    },
+    {
+      "provider": "anthropic",
+      "role": "audit",
+      "status": "simulated",
+      "notes": "Actual saved stage coverage."
+    }
+  ],
+  "assessment": {
+    "proposal_providers": [
+      "google",
+      "anthropic",
+      "openai"
+    ],
+    "synthesizer": "openai",
+    "auditor": "anthropic",
+    "synthesis_valid": true,
+    "audit_succeeded": true,
+    "unresolved_critical_defect": false
+  },
+  "usage": {
+    "simulated": true,
+    "status": "reported",
+    "actual_cost": "0",
+    "conservative_exposure_usd": "0",
+    "unknown_operation_ids": [],
+    "request_count": 6,
+    "currency": "USD"
+  },
+  "stop_reason": "protocol_complete",
+  "change_summary": [],
+  "research_summary": {
+    "status": "not_requested",
+    "queries": 0,
+    "pages": 0,
+    "source_count": null,
+    "reason": null,
+    "limitations": [],
+    "objectives": []
+  },
+  "algorithm_policy_version": "comparable_cost_choices_v2",
+  "issues": [
+    {
+      "id": "objection_12d48332f0ddce62a58202706dfe6ee1f0cad2eaae84d809",
+      "concern": "Lowest known cost alone does not establish practical suitability.",
+      "severity": "minor",
+      "target_reference_id": null,
+      "option_id": null,
+      "requirement_id": null,
+      "reference_ids": [],
+      "status": "open",
+      "origin": "dissent",
+      "source_step_id": "step_0ca42cb9260549d19aca35b0fbea806b",
+      "source_provider": "anthropic",
+      "source_stage": "audit",
+      "events": [
+        {
+          "id": "issueevent_62e20e5b2414fe9e3a0b0fc139d6fe2339376aae638934a6",
+          "step_id": "step_0ca42cb9260549d19aca35b0fbea806b",
+          "provider": "anthropic",
+          "stage": "audit",
+          "disposition": "opened",
+          "response": "Lowest known cost alone does not establish practical suitability.",
+          "reference_ids": [],
+          "input_hash": "86c32baf691849b41978cf230d8c0606fd80a0214c8dea950e06633163c48ec7"
+        }
+      ]
+    },
+    {
+      "id": "objection_3f682b6d7adbdc6ce800542c7a4f808b711feb7f09da25cf",
+      "concern": "Lowest known cost alone does not establish practical suitability.",
+      "severity": "minor",
+      "target_reference_id": null,
+      "option_id": null,
+      "requirement_id": null,
+      "reference_ids": [],
+      "status": "open",
+      "origin": "dissent",
+      "source_step_id": "step_85dedd4cf1a74e4a96d982eca2684441",
+      "source_provider": "openai",
+      "source_stage": "proposal",
+      "events": [
+        {
+          "id": "issueevent_1f52334433d64cff058eb93cdf47de04a6f5e6614cd53c61",
+          "step_id": "step_85dedd4cf1a74e4a96d982eca2684441",
+          "provider": "openai",
+          "stage": "proposal",
+          "disposition": "opened",
+          "response": "Lowest known cost alone does not establish practical suitability.",
+          "reference_ids": [],
+          "input_hash": "86c32baf691849b41978cf230d8c0606fd80a0214c8dea950e06633163c48ec7"
+        }
+      ]
+    },
+    {
+      "id": "objection_534d70a82d66c629af459668fe9a4960af94ccbe8150dfe4",
+      "concern": "Lowest known cost alone does not establish practical suitability.",
+      "severity": "minor",
+      "target_reference_id": null,
+      "option_id": null,
+      "requirement_id": null,
+      "reference_ids": [],
+      "status": "open",
+      "origin": "dissent",
+      "source_step_id": "step_111dc6689c2e45d5ba2371f573a72bb4",
+      "source_provider": "google",
+      "source_stage": "proposal",
+      "events": [
+        {
+          "id": "issueevent_311932a9dccd62f76630af481f37b604c491188b474edfc3",
+          "step_id": "step_111dc6689c2e45d5ba2371f573a72bb4",
+          "provider": "google",
+          "stage": "proposal",
+          "disposition": "opened",
+          "response": "Lowest known cost alone does not establish practical suitability.",
+          "reference_ids": [],
+          "input_hash": "86c32baf691849b41978cf230d8c0606fd80a0214c8dea950e06633163c48ec7"
+        }
+      ]
+    },
+    {
+      "id": "objection_61b0702a9fa1e296ef07f06f02c2dda77ed631a3e8fc5230",
+      "concern": "Lowest known cost alone does not establish practical suitability.",
+      "severity": "minor",
+      "target_reference_id": null,
+      "option_id": null,
+      "requirement_id": null,
+      "reference_ids": [],
+      "status": "open",
+      "origin": "dissent",
+      "source_step_id": "step_9ca29708532c434db5d2653002502064",
+      "source_provider": "openai",
+      "source_stage": "synthesis",
+      "events": [
+        {
+          "id": "issueevent_1e9d8b6196a56dddf88c7504021dd11a503af3c4c72fcd56",
+          "step_id": "step_9ca29708532c434db5d2653002502064",
+          "provider": "openai",
+          "stage": "synthesis",
+          "disposition": "opened",
+          "response": "Lowest known cost alone does not establish practical suitability.",
+          "reference_ids": [],
+          "input_hash": "86c32baf691849b41978cf230d8c0606fd80a0214c8dea950e06633163c48ec7"
+        }
+      ]
+    },
+    {
+      "id": "objection_dcd986f4714f442208fb1d0fc0b1437bcd9eed1d09c60118",
+      "concern": "Lowest known cost alone does not establish practical suitability.",
+      "severity": "minor",
+      "target_reference_id": null,
+      "option_id": null,
+      "requirement_id": null,
+      "reference_ids": [],
+      "status": "open",
+      "origin": "dissent",
+      "source_step_id": "step_1a8c864bd1f945c0834c86c2ebcc28fb",
+      "source_provider": "openai",
+      "source_stage": "intake",
+      "events": [
+        {
+          "id": "issueevent_b15041da89a88234caaba5d25c3e2a10f3ebf01a6bf74099",
+          "step_id": "step_1a8c864bd1f945c0834c86c2ebcc28fb",
+          "provider": "openai",
+          "stage": "intake",
+          "disposition": "opened",
+          "response": "Lowest known cost alone does not establish practical suitability.",
+          "reference_ids": [],
+          "input_hash": "a30f7744a43ada3e3741c6381ef1c9af39b3b299a2b4299db49f307abc1a1f8a"
+        }
+      ]
+    },
+    {
+      "id": "objection_fcd4f9dfd3dd42591ffe2dd2b23301f54c8293edfee94dc9",
+      "concern": "Lowest known cost alone does not establish practical suitability.",
+      "severity": "minor",
+      "target_reference_id": null,
+      "option_id": null,
+      "requirement_id": null,
+      "reference_ids": [],
+      "status": "open",
+      "origin": "dissent",
+      "source_step_id": "step_2645af7b1aeb476d8b5c59f94cfacbac",
+      "source_provider": "anthropic",
+      "source_stage": "proposal",
+      "events": [
+        {
+          "id": "issueevent_500904c37c32e0c52989f0f2c2c5b6632c6a7db098f7a843",
+          "step_id": "step_2645af7b1aeb476d8b5c59f94cfacbac",
+          "provider": "anthropic",
+          "stage": "proposal",
+          "disposition": "opened",
+          "response": "Lowest known cost alone does not establish practical suitability.",
+          "reference_ids": [],
+          "input_hash": "86c32baf691849b41978cf230d8c0606fd80a0214c8dea950e06633163c48ec7"
+        }
+      ]
+    }
+  ],
+  "dissent_overflow_count": 0,
+  "evidence_assessments": [],
+  "readiness_dimensions": {
+    "complete_comparison": true,
+    "checked_arithmetic": true,
+    "scoped_cost_support": false,
+    "requirements_assessed": true,
+    "distinct_review": true,
+    "material_objections_resolved": true,
+    "basis_scope": "Exact supplied inputs and explicit owner attestations; model review is attributed and is not independent factual certification."
+  },
+  "decision_insights": {
+    "failed_option_ids": [],
+    "cost_comparison_blocker": null,
+    "tied_lowest_cost_option_ids": [],
+    "cost_frontier_option_ids": [
+      "status_quo"
+    ],
+    "dominated_option_ids": [
+      "candidate_a",
+      "candidate_b"
+    ],
+    "unresolved_option_ids": [],
+    "sensitivity": [
+      {
+        "option_id": "status_quo",
+        "requirement_id": "requirement_budget",
+        "threshold": "2500",
+        "total": "0.00",
+        "margin": "2500.00",
+        "unit": "USD",
+        "scope": "Signed margin for lte using supplied costs; not a probability or forecast."
+      },
+      {
+        "option_id": "candidate_a",
+        "requirement_id": "requirement_budget",
+        "threshold": "2500",
+        "total": "1600.00",
+        "margin": "900.00",
+        "unit": "USD",
+        "scope": "Signed margin for lte using supplied costs; not a probability or forecast."
+      },
+      {
+        "option_id": "candidate_b",
+        "requirement_id": "requirement_budget",
+        "threshold": "2500",
+        "total": "1840.00",
+        "margin": "660.00",
+        "unit": "USD",
+        "scope": "Signed margin for lte using supplied costs; not a probability or forecast."
+      }
+    ],
+    "preference_order": [],
+    "limitations": [
+      "Cost frontier compares supplied totals only among options with matching assessed hard-requirement results; it is not an overall utility ranking.",
+      "Preference ranks are ordinal. No cardinal weights, probability of correctness, or trade-off scores were invented."
+    ]
+  }
+}

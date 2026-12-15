@@ -27,7 +27,7 @@ from register_support import (OWNER, PROVIDERS, DeadlineAdviser, InlineWorker, S
                               run_simulated, seed, verdict)
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
-from round_robin.database.models import Attempt, BudgetOperation, Command, Event, Outbox, ReportVersion, Run, Step, utcnow
+from round_robin.database.models import Attempt, BudgetOperation, Command, Event, EvidenceRecord, Outbox, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import lock_policies
 from round_robin.dispatcher.service import reconcile_once
 from round_robin.operations.durability import mark_failure, storage_check
@@ -843,6 +843,170 @@ def test_an_oversized_backup_alerts_instead_of_locking_the_deployment(factory, t
     with api_client(factory, tmp_path) as client:
         created = client.post("/api/meetings", json={"command_id": str(uuid4()), "brief": meeting_brief().model_dump(mode="json")})
     assert_corrected(created.status_code == 201, f"An oversized routine backup locks every write ({created.status_code} {created.json().get('detail', {})})")
+
+
+#: Plain words, so Markdown escaping in an export leaves them intact.
+TAMPERED = "TAMPERED sign the contract today"
+
+
+def _answered_objection(provider, request, n):
+    """The audit probes' meeting: a material objection that the synthesis and the audit only answer."""
+    reference = min(request.allowed_reference_ids) if request.allowed_reference_ids else None
+    if request.stage == "proposal" and provider == "openai":
+        return {"objections": [{"alias": "new_objection_1", "concern": "Installation inclusion needs independent review.", "severity": "material",
+                                "reference_ids": [reference]}]}
+    if request.stage in {"synthesis", "audit"} and request.open_objections:
+        return {"objection_responses": [{"objection_id": item["id"], "disposition": "answered", "response": "The supplied passage addresses the requirement.",
+                                         "reference_ids": [reference]} for item in request.open_objections if item["severity"] == "material"]}
+    return None
+
+
+def _plain_sha256(value) -> str:
+    return __import__("hashlib").sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+def _recompute_unkeyed_digests(session, run_id):
+    """What a writer who can edit the database but does not hold the key does next: recompute every plain SHA-256 that the
+    run's rows and journal events carry (none before persistence-schema-5's fix), as the audit's coordinated edits did."""
+    steps = {step.id: step for step in session.scalars(select(Step).where(Step.run_id == run_id, Step.result_json.is_not(None)))}
+    for step in steps.values():
+        if getattr(step, "result_sha256", None) is not None:
+            step.result_sha256 = _plain_sha256(step.result_json)
+    reports = {row.id: row for row in session.scalars(select(ReportVersion).where(ReportVersion.run_id == run_id))}
+    for row in reports.values():
+        if getattr(row, "content_sha256", None) is not None:
+            row.content_sha256 = _plain_sha256(row.content)
+    for event in session.scalars(select(Event).where(Event.run_id == run_id)):
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if "result_sha256" in payload and payload.get("step_id") in steps:
+            event.payload = {**payload, "result_sha256": _plain_sha256(steps[payload["step_id"]].result_json)}
+        if "content_sha256" in payload and payload.get("report_id") in reports:
+            event.payload = {**payload, "content_sha256": _plain_sha256(reports[payload["report_id"]].content)}
+
+
+def _forge(case):
+    """One of the audit's direct SQL edits of saved state (probe_report_integrity, f5_integrity_probe,
+    probe_unverified_decision_fields, probe_journal_downgrade and _full), as a function of (session, run_id)."""
+    def report(session, run_id):
+        return session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+
+    def prose(session, run_id):
+        row = report(session, run_id)
+        content = json.loads(json.dumps(row.content))
+        content["tradeoff"] = "TAMPERED tradeoff text that no adviser wrote."
+        content["next_action"] = TAMPERED
+        content["main_reasons"] = ["TAMPERED reason"]
+        if content.get("recommendation"):
+            content["recommendation"]["summary"] = "TAMPERED: choose the most expensive supplier immediately."
+        row.content = content
+
+    def subtotals(session, run_id):
+        row = report(session, run_id)
+        content = json.loads(json.dumps(row.content))
+        option = next(item for item in content["comparison"] if item["known_subtotal"] is not None)
+        calculation = next(item for item in content["calculations"] if item["id"] == option["calculation_id"])
+        option["known_subtotal"] = calculation["known_subtotal"] = "0.01"
+        option["label"] = TAMPERED
+        row.content = content
+
+    def legacy_tags(session, run_id):
+        row = report(session, run_id)
+        content = json.loads(json.dumps(row.content))
+        content.pop("algorithm_policy_version", None)
+        content.pop("evidence_ids", None)
+        content["next_action"] = TAMPERED
+        row.content = content
+
+    def contribution(session, run_id):
+        step = session.scalar(select(Step).where(Step.run_id == run_id, Step.stage == "synthesis", Step.status == "succeeded"))
+        result = json.loads(json.dumps(step.result_json))
+        result["output"]["summary"] = TAMPERED
+        step.result_json = result
+
+    def evidence(session, run_id):
+        row = report(session, run_id)
+        source = session.get(EvidenceRecord, row.content["evidence_ids"][0])
+        content = json.loads(json.dumps(source.content))
+        content["text"] = TAMPERED
+        content["source_title"] = TAMPERED
+        content["sha256"] = source.sha256 = __import__("hashlib").sha256(TAMPERED.encode()).hexdigest()
+        source.content = content
+
+    def resolved(session, run_id, *, journal: bool):
+        """Forge 'resolved' on the objection the audit only answered, behind one of the reader's old escape hatches."""
+        row = report(session, run_id)
+        content = json.loads(json.dumps(row.content))
+        issue = next(item for item in content["issues"] if item["concern"].startswith("Installation inclusion"))
+        final = issue["events"][-1]
+        issue["status"], final["disposition"] = "resolved", "resolved"
+        content["assessment"]["unresolved_critical_defect"] = False
+        events = list(session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "discussion.obligation_recorded")))
+        if journal:
+            for event in events:  # Hatch 1: a report with no journal was taken for one saved before the journal existed.
+                session.delete(event)
+        else:
+            for event in events:
+                if event.payload["event"]["id"] == final["id"]:
+                    payload = json.loads(json.dumps(event.payload))
+                    payload["event"]["disposition"] = "resolved"
+                    event.payload = payload
+            step = session.get(Step, final["step_id"])
+            result = json.loads(json.dumps(step.result_json))
+            for response in result["output"]["objection_responses"]:
+                if response["objection_id"] == issue["id"]:
+                    response["disposition"] = "resolved"
+            step.result_json = result
+            for committed in session.scalars(select(Step).where(Step.run_id == run_id, Step.result_json.is_not(None))):
+                # Hatch 2: a contribution without its attempt identity was taken for one saved before attempts existed.
+                committed.result_json = {key: value for key, value in committed.result_json.items() if key != "attempt_id"}
+        row.content = content
+
+    return {"prose": prose, "subtotals": subtotals, "legacy_tags": legacy_tags, "contribution": contribution, "evidence": evidence,
+            "journal_hatch": lambda session, run_id: resolved(session, run_id, journal=True),
+            "attempt_hatch": lambda session, run_id: resolved(session, run_id, journal=False)}[case]
+
+
+FORGERIES = ("prose", "subtotals", "legacy_tags", "contribution", "evidence", "journal_hatch", "attempt_hatch")
+
+
+@finding("persistence-schema-5")
+def test_an_altered_saved_report_or_contribution_is_refused_on_read_and_on_export(factory, tmp_path):
+    """A direct SQL edit of a saved report's decision fields, of a committed contribution or of the evidence a report cites,
+    even with every unkeyed digest recomputed and through the reader's old escape hatches, is never served or exported as
+    the original: every read checks the publication seal first (persistence-schema-5)."""
+    meetings = {case: run_simulated(factory, _answered_objection, suffix=f"ps5_{case}").run_id for case in ("control", *FORGERIES)}
+    with factory() as session:
+        for run_id in meetings.values():
+            row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+            assert row is not None and any(item["status"] == "answered_pending_review" for item in row.content["issues"])
+    for case in FORGERIES:
+        with factory.begin() as session:
+            _forge(case)(session, meetings[case])
+            _recompute_unkeyed_digests(session, meetings[case])
+    served = {}
+    with api_client(factory, tmp_path) as client:
+        control = client.get(f"/api/runs/{meetings['control']}/report")
+        assert control.status_code == 200, control.text
+        for case in FORGERIES:
+            run_id = meetings[case]
+            shown = []
+            for path in ("report", "snapshot", "messages"):
+                response = client.get(f"/api/runs/{run_id}/{path}")
+                assert response.status_code in {200, 503}, (case, path, response.text)
+                forged_status = '"status":"resolved"' in response.text.replace(" ", "") and case.endswith("hatch")
+                if response.status_code == 200 and (TAMPERED in response.text or forged_status):
+                    shown.append(path)
+            with factory() as session:
+                report_id = session.scalar(select(ReportVersion.id).where(ReportVersion.run_id == run_id))
+            export = client.post(f"/api/runs/{run_id}/exports", json={"command_id": str(uuid4()), "report_id": report_id, "format": "markdown"})
+            assert export.status_code in {200, 409}, (case, export.text)
+            if export.status_code == 200 and export.json()["download_url"]:
+                body = client.get(export.json()["download_url"]).text
+                if TAMPERED in body or case.endswith("hatch") and "Status: resolved" in body:
+                    shown.append("export")
+            if shown:
+                served[case] = shown
+    assert_corrected(not served, f"Altered saved state is served and exported as the original: {served}")
 
 
 @finding("security-3")

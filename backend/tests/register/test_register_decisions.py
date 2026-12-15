@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import re
+from uuid import uuid4
 
 from audit_register import assert_corrected, finding
 from register_support import (FAR_DEADLINE, PROVIDERS, api_client, attest_all, drain, factory, golden_brief, golden_option,  # noqa: F401
@@ -575,5 +576,16 @@ def test_a_saved_report_stays_readable_after_a_decision_rule_change(factory, tmp
         # Release N+1, exactly as e2e-dynamic-run-2 recommends: the status quo is a baseline, not a contender.
         monkeypatch.setattr(insights, "cost_comparison", lambda required, comparisons: original(required, [row for row in comparisons if row.get("role") != "status_quo"]))
         after = client.get(f"/api/runs/{meeting.run_id}/report")
+        snapshot = client.get(f"/api/runs/{meeting.run_id}/snapshot")
+        calculation = client.get(f"/api/runs/{meeting.run_id}/calculations/{before.json()['calculations'][0]['id']}", params={"report_id": before.json()["id"]})
+        export = client.post(f"/api/runs/{meeting.run_id}/exports", json={"command_id": str(uuid4()), "report_id": before.json()["id"], "format": "markdown"})
+    # The audit's symptom is 503 on the report and snapshot and 409 on the calculation and export; anything else is a
+    # broken arrangement, never the expected failure.
+    assert after.status_code in {200, 503} and snapshot.status_code in {200, 503}, (after.text, snapshot.text)
+    assert calculation.status_code in {200, 409} and export.status_code in {200, 409}, (calculation.text, export.text)
     assert_corrected(after.status_code == 200 and after.json() == before.json(),
                      f"A decision-rule change makes the saved report unreadable (GET report returns {after.status_code})")
+    assert_corrected(snapshot.status_code == 200 and snapshot.json()["report"] == before.json() and calculation.status_code == 200
+                     and export.status_code == 200 and export.json()["status"] == "ready",
+                     f"A decision-rule change makes the saved report's snapshot, calculation or export unavailable ({snapshot.status_code}, "
+                     f"{calculation.status_code}, {export.status_code})")

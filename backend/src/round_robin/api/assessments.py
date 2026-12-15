@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from round_robin.database.models import EvidenceRecord, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import append_event, new_id
 from round_robin.orchestration.reporting import build_report
-from round_robin.reports.read_adapters import read_runtime_report, read_stored_evidence
+from round_robin.reports import integrity
+from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report, read_stored_evidence
 from round_robin.research.claims import ClaimRejected
 from round_robin.research.discussion import assessment_expiry, assessment_target, current_assessments, expired_quote_refs
 from round_robin.research.reuse import claim_packet
@@ -119,14 +120,26 @@ def attest_inputs(run_id: str, body: ScopedAssessmentCommand, request: Request, 
             old = read_runtime_report(session, previous_report)
             steps = list(session.scalars(select(Step).where(Step.run_id == run.id).order_by(Step.created_at, Step.id)))
             parent = session.get(Run, run.parent_run_id) if run.parent_run_id else None
-            parent_report = latest_report(session, parent) if parent and (parent.owner_id, parent.meeting_id) == (run.owner_id, run.meeting_id) else None
+            parent_row = latest_report(session, parent) if parent and (parent.owner_id, parent.meeting_id) == (run.owner_id, run.meeting_id) else None
+            # The parent's report is read through the same verified reader as every other saved report, never from its
+            # raw row (persistence-schema-5). One that no longer verifies is reported unavailable, as at finalization.
+            parent_report, parent_report_unavailable = None, False
+            if parent_row is not None:
+                try:
+                    parent_report = read_runtime_report(session, parent_row)
+                except UnreadableReport:
+                    parent_report_unavailable = True
             report_id, version = new_id("report"), run.report_version + 1
             report = build_report(run, steps, status=run.status, stop_reason=run.stop_reason or "scoped_attestation", report_id=report_id,
                 version=version, usage=old["usage"], evidence=list(evidence.values()), claims=claim_packet(session, run), published_at=recorded_at,
-                parent_report=parent_report.content if parent_report else None, parent_brief=parent.input_snapshot if parent_report else None)
-            session.add(ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=report, created_at=recorded_at))
+                parent_report=parent_report, parent_report_id=old.get("parent_report_id") if parent_report_unavailable else None,
+                parent_report_unavailable=parent_report_unavailable, parent_brief=parent.input_snapshot if parent_row else None)
+            content_sha256 = integrity.digest(report)
+            row = ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=report, content_sha256=content_sha256, created_at=recorded_at)
+            session.add(row)
             run.report_version = version
-            append_event(session, run, "report.reassessed", {"report_id": report_id, "version": version, "assessment_id": value["id"], "inference_requests": 0})
+            published = append_event(session, run, "report.reassessed", {"report_id": report_id, "version": version, "assessment_id": value["id"], "inference_requests": 0, "content_sha256": content_sha256})
+            integrity.seal_report_version(session, row, event=published)
         run.version += 1
         result = assessment_view(session, run, now=recorded_at)
         result["report_version"] = run.report_version

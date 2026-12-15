@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 
 from backend.tests.test_orchestration import drain, seed
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
+from report_seals import reseal
 
 
 def pair(factory, case):
@@ -37,7 +38,8 @@ def pair(factory, case):
             body.pop("evidence_ids", None)
             body.pop("contribution_ids", None)
             row.content = body
-            session.flush()
+            # A report saved before these fields existed, sealed as the upgrade seals it (docs/adr/0012).
+            reseal(session, parent_id)
             assert read_runtime_report(session, row)["id"] == parent_report_id
         elif case == "mismatched_identity":
             row.content = {

@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from backend.tests.test_orchestration import drain, seed
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
+from report_seals import reseal_all
 
 
 @pytest.mark.parametrize("tamper", ["attribution", "omitted", "reordered", "source", "status", "event_text", "journal_text", "unresolved", "coordinated", "coordinated_step", "legacy_no_attempt", "after_cutoff", "missing_issue_and_journal"])
@@ -85,8 +86,31 @@ def test_saved_report_rejects_forged_audit_attribution(factory, tamper):
             session.add(Event(id='later_event', run_id=run_id, sequence=row.event_cutoff + 100, event_type='discussion.obligation_recorded', payload={'objection_id':'later', 'event':{'id':'later'}}))
         row.content = content
         session.flush()
-        if tamper in {'after_cutoff', 'legacy_no_attempt'}:
+        if tamper == 'after_cutoff':
             assert read_runtime_report(session, row)['issues'] == content['issues']
-        else:
+        elif tamper == 'journal_text':
+            # The report is unchanged and verifies; its journal no longer backs it.
             with pytest.raises(UnreadableReport, match='could not be safely read'):
                 read_runtime_report(session, row)
+        else:
+            # Every altered report or contribution is refused by its seal first, including through the old escape hatch of
+            # a contribution without its attempt identity (persistence-schema-5).
+            with pytest.raises(UnreadableReport, match='report_integrity_failed'):
+                read_runtime_report(session, row)
+    if tamper in STRUCTURAL | LEGACY:
+        # Sealed as it stands, as a row saved before seals existed is (docs/adr/0012): the journal cross-check still refuses
+        # a structural forgery, and a legacy contribution without an attempt identity stays readable.
+        reseal_all(factory, run_id)
+        with factory() as session:
+            row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+            if tamper in LEGACY:
+                assert read_runtime_report(session, row)['issues'] == row.content['issues']
+            else:
+                with pytest.raises(UnreadableReport, match='could not be safely read'):
+                    read_runtime_report(session, row)
+
+
+#: Forgeries the journal cross-check itself refuses even once sealed: an event that is not its journal record, a journal
+#: record no event represents, or a response that no contribution made.
+STRUCTURAL = {"attribution", "omitted", "reordered", "status", "event_text", "coordinated", "coordinated_step"}
+LEGACY = {"legacy_no_attempt"}

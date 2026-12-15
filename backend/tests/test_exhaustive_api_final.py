@@ -14,6 +14,7 @@ from backend.tests.test_provider_configuration import synthetic_configuration
 from round_robin.api import events
 from round_robin.database.models import Command,Draft,Event,Meeting,Outbox,Owner,PreflightRecord,Run,Step,Upload,utcnow
 from round_robin.database.services import lock_policies
+from report_seals import reseal
 
 
 @pytest.mark.parametrize('case',['missing','foreign_owner','foreign_meeting','temporary','missing_hash','missing_recipient'])
@@ -107,6 +108,7 @@ def test_messages_are_owner_scoped_bounded_and_cursor_stable(application,client)
             session.add(Step(id=f'message_{n:03}',run_id=run['id'],stage='proposal',role_slot_id=f'role_{n}',provider='openai',status='succeeded',result_json={'output':{'summary':f'Owned message {n}'}}))
         session.add(Step(id='message_pending',run_id=run['id'],stage='proposal',role_slot_id='pending',provider='google',status='pending'))
         session.add(Step(id='message_foreign',run_id=foreign['id'],stage='proposal',role_slot_id='foreign',provider='google',status='succeeded',result_json={'private':'foreign sentinel'}))
+        reseal(session)  # Committed by hand, so sealed as the worker seals a contribution (docs/adr/0012).
     path=f"/api/runs/{run['id']}/messages"
     first=client.get(path,params={'limit':500}).json()
     assert len(first['items'])==50 and first['next_cursor']=='message_049'

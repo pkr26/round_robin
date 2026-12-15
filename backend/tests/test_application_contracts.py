@@ -9,6 +9,7 @@ from round_robin.orchestration.admission import lock_work_run
 from round_robin.orchestration.controller import advance_run
 from round_robin.schemas.runtime import RuntimeDecisionReport
 from round_robin.schemas.views import EventPage, MeetingView, Snapshot
+from report_seals import reseal
 
 
 def test_persisted_runtime_snapshot_and_report_use_authoritative_application_types(client, application):
@@ -43,6 +44,7 @@ def test_historical_runtime_scope_adaptation_does_not_modify_saved_payload(clien
         historical.pop("evidence_ids")
         historical.pop("contribution_ids")
         row.content = historical
+        reseal(session, run["id"])  # A report saved before these fields existed, sealed as stored (docs/adr/0012).
     response = client.get(f"/api/runs/{run['id']}/report")
     assert response.status_code == 200, response.text
     restored = RuntimeDecisionReport.model_validate(response.json())

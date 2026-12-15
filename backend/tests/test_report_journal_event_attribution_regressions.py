@@ -6,6 +6,7 @@ from sqlalchemy import select
 from round_robin.database.models import Event, ReportVersion
 from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report
 from round_robin.schemas.runtime import RuntimeDecisionReport
+from report_seals import reseal_all
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 from backend.tests.test_report_journal_selection_mutation_regressions import _saved_with_journal
 
@@ -31,6 +32,13 @@ def test_coordinated_saved_event_attribution_disagrees_with_step(factory, field)
         journal.payload = payload
         RuntimeDecisionReport.model_validate(content)
         row.content = content
+    with factory() as session:
+        row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+        # The forgery is refused by the report's seal (persistence-schema-5)...
+        with pytest.raises(UnreadableReport, match='report_integrity_failed'):
+            read_runtime_report(session, row)
+    # ...and, sealed as it stands (a row saved before seals existed), by the journal cross-check: the event no longer matches the step that committed it (docs/adr/0012).
+    reseal_all(factory, run_id)
     with factory() as session:
         row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
         with pytest.raises(UnreadableReport, match='could not be safely read'):

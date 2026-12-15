@@ -1,7 +1,7 @@
 """Journal-backed saved reports reject damaged committed step records."""
 
 import pytest
-from round_robin.database.models import Event, ReportVersion, Step
+from round_robin.database.models import Event, ReportVersion, Run, Step
 from sqlalchemy import select
 
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
@@ -53,13 +53,26 @@ def test_journal_backed_report_rejects_invalid_committed_step(factory, tmp_path,
 def test_pre_journal_report_remains_readable(factory, tmp_path):
     run_id = _saved_with_journal(factory)
     with factory.begin() as session:
-        # Model an old saved report without a discussion event journal.
+        # Model an old saved report of a run from before the discussion event journal: no journal events, and a run
+        # that never adopted the journal's policy.
         journal = list(session.scalars(select(Event).where(
             Event.run_id == run_id, Event.event_type == "discussion.obligation_recorded"
         )))
         assert journal
         for event in journal:
             session.delete(event)
+        run = session.get(Run, run_id)
+        run.configuration = {key: value for key, value in run.configuration.items() if key != "discussion_policy_version"}
     response = _read_current_report(factory, tmp_path, run_id)
     assert response.status_code == 200, response.text
     assert response.json()["run_id"] == run_id
+
+
+def test_a_journal_era_report_whose_journal_was_deleted_is_refused(factory, tmp_path):
+    """The old escape hatch: deleting a journal-era run's obligation events no longer turns its journal check off."""
+    run_id = _saved_with_journal(factory)
+    with factory.begin() as session:
+        for event in session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "discussion.obligation_recorded")):
+            session.delete(event)
+    response = _read_current_report(factory, tmp_path, run_id)
+    assert response.status_code == 503, response.text

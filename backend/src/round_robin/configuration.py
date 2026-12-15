@@ -52,6 +52,21 @@ def run_uses_real_model_v0(configuration) -> bool:
     return isinstance(configuration, dict) and configuration.get(REAL_MODEL_V0_KEY) is True
 
 
+#: ROUND_ROBIN_COMMAND_HASH_KEY's development value; hosted startup refuses it (Settings.validate).
+DEVELOPMENT_COMMAND_HASH_KEY = "localhost-development-command-hash-key"
+
+
+def configured_command_hash_key() -> str:
+    """The deployment's persistent private hash key (ROUND_ROBIN_COMMAND_HASH_KEY), read when it is used.
+
+    Command tombstones hash with it, and every saved report version and committed contribution is sealed with it
+    (reports/integrity.py; docs/adr/0012). The API, the workers and the migrations read the same variable, so a seal
+    written by one process verifies in every other. Changing the key makes saved reports unverifiable until it is
+    restored; it is a persistent secret, never rotated in place.
+    """
+    return os.environ.get("ROUND_ROBIN_COMMAND_HASH_KEY", DEVELOPMENT_COMMAND_HASH_KEY)
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_DATABASE_URL", "postgresql+psycopg://round_robin:round_robin_local@127.0.0.1:55432/round_robin"))
@@ -65,7 +80,7 @@ class Settings:
     deployment_epoch: int = field(default_factory=lambda: int(os.environ.get("ROUND_ROBIN_DEPLOYMENT_EPOCH", "1")))
     artifact_directory: Path = field(default_factory=lambda: Path(os.environ.get("ROUND_ROBIN_ARTIFACT_DIRECTORY", ".local/artifacts")))
     durability_control_directory: Path | None = field(default_factory=lambda: Path(os.environ["ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY"]) if os.environ.get("ROUND_ROBIN_DURABILITY_CONTROL_DIRECTORY") else None)
-    command_hash_key: str = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_COMMAND_HASH_KEY", "localhost-development-command-hash-key"), repr=False)
+    command_hash_key: str = field(default_factory=configured_command_hash_key, repr=False)
     allowed_origins: tuple[str, ...] = field(default_factory=lambda: tuple(filter(None, os.environ.get("ROUND_ROBIN_ALLOWED_ORIGINS", "http://127.0.0.1:3000,http://localhost:3000").split(","))))
     hosted_enabled: bool = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_HOSTED_ENABLED", "0") == "1")
     public_origin: str = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_PUBLIC_ORIGIN", "http://127.0.0.1:3000"))
@@ -107,7 +122,7 @@ class Settings:
                     raise ValueError("Hosted public origin and issuer require credential-free HTTPS URLs")
             if urlsplit(self.public_origin).path not in {"", "/"}:
                 raise ValueError("Hosted public origin must not contain a path")
-            if self.command_hash_key == "localhost-development-command-hash-key" or len(self.command_hash_key) < 32:
+            if self.command_hash_key == DEVELOPMENT_COMMAND_HASH_KEY or len(self.command_hash_key) < 32:
                 raise ValueError("Hosted command tombstones require a persistent private hash key of at least 32 characters")
             if any(len(identity) != 2 or identity[0] != self.oidc_issuer or not identity[1] for identity in self.invite_allowlist):
                 raise ValueError("Invitations must bind configured issuer and immutable subject")

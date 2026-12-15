@@ -9,6 +9,7 @@ from backend.tests.test_report_journal_selection_mutation_regressions import _sa
 from round_robin.database.models import Event, ReportVersion
 from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report
 from round_robin.schemas.runtime import RuntimeDecisionReport
+from report_seals import reseal_all
 
 
 def test_duplicate_journal_response_is_rejected(factory):
@@ -35,6 +36,13 @@ def test_duplicate_journal_response_is_rejected(factory):
         content["event_cutoff"] = next_sequence
         RuntimeDecisionReport.model_validate(content)
         report.content = content
+    with factory() as session:
+        report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
+        # The forgery is refused by the report's seal (persistence-schema-5)...
+        with pytest.raises(UnreadableReport, match='report_integrity_failed'):
+            read_runtime_report(session, report)
+    # ...and, sealed as it stands (a row saved before seals existed), by the journal cross-check: the duplicated response is not one its contribution made (docs/adr/0012).
+    reseal_all(factory, run_id)
     with factory() as session:
         report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id))
         with pytest.raises(UnreadableReport, match='could not be safely read'):
