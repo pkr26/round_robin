@@ -22,8 +22,10 @@ def fixed_prices(alpha, bravo, cap):
 def test_renewing_an_expired_rebate_can_restore_eligibility_and_change_the_winner(application, client):
     brief = fixed_prices(120, 95, 100)
     alpha = brief["options"][0]
+    # An expired rebate that still applies: its renewal is open. A not-applicable line's dates are never read, so such a
+    # line opens nothing (prior-audit-recheck-a-7; docs/adr/0018).
     rebate = dict(component(alpha, "upfront"), kind="discount", label="Supplier rebate", id="supplier_rebate",
-                  source_ref="rebate_letter", amount="0", status="not_applicable", quote_valid_until="2000-01-01")
+                  source_ref="rebate_letter", amount="0", status="included", quote_valid_until="2000-01-01")
     alpha["cost_components"].append(rebate)
     report = publish(application, client, brief)
     request, = report["next_evidence"]
@@ -103,9 +105,10 @@ def test_rebate_can_reach_only_a_tie_under_an_exact_cost_requirement(application
     brief = fixed_prices(120, 95, 95)
     brief["hard_requirements"][0].update(operator="eq", description="Spend exactly USD 95")
     alpha = brief["options"][0]
+    # An expired rebate that still applies (see test_renewing_an_expired_rebate_can_restore_eligibility_and_change_the_winner).
     alpha["cost_components"].append(dict(component(alpha, "upfront"), kind="discount", label="Rebate",
                                          id="rebate_line", source_ref="rebate_letter", amount="0",
-                                         status="not_applicable", quote_valid_until="2000-01-01"))
+                                         status="included", quote_valid_until="2000-01-01"))
     report = publish(application, client, brief)
     request, = report["next_evidence"]
     assert "Rebate" in report["next_action"] and "25.00" in request["affected_conclusion"]

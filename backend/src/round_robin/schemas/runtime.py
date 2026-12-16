@@ -92,6 +92,10 @@ class RuntimeDecisionReport(Contract):
     version: int = Field(ge=1, strict=True)
     valuation_date: date | None = None
     valuation_timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    #: The last day the report's readiness holds. Under comparable_cost_choices_v5 and later it is the earliest of every
+    #: applicable quote line's last current day (its valid-through date, or its 30-day freshness window), the accepted
+    #: owner attestations' valid-through dates and the brief's deadline (reports/readiness.py assess_freshness; docs/adr/0018);
+    #: earlier reports carry their earliest quote or attestation expiry. None when nothing bounds it.
     evidence_valid_through: date | None = None
     event_cutoff: int = Field(ge=0, strict=True)
     fictional: bool
@@ -270,8 +274,9 @@ class RuntimeDecisionReport(Contract):
         if self.readiness == "ready_to_choose" and self.evidence_valid_through is not None and self.evidence_valid_through < self.valuation_date:
             raise ValueError("Ready decisions require evidence current on the saved valuation date")
         if self.comparison and self.readiness is not None:
-            from round_robin.reports.readiness import derive_readiness
-            derived, _ = derive_readiness(selected_option_id=self.recommendation.option_id if self.recommendation else None, comparison=self.comparison, dependencies=self.essential_dependencies, coverage=self.assessment, required_requirement_ids=set(self.hard_requirement_ids))
+            from round_robin.reports.readiness import derive_readiness, lapsed_conditions
+            derived, _ = derive_readiness(selected_option_id=self.recommendation.option_id if self.recommendation else None, comparison=self.comparison, dependencies=self.essential_dependencies, coverage=self.assessment, required_requirement_ids=set(self.hard_requirement_ids),
+                                          freshness_reasons=lapsed_conditions(self.valuation_date, self.evidence_valid_through))
             if self.readiness != derived:
                 raise ValueError("Published readiness does not match the authoritative reducer")
         if self.readiness == "ready_to_choose":

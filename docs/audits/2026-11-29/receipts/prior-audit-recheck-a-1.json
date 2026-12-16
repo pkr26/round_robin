@@ -1,0 +1,165 @@
+{
+  "schema_version": 1,
+  "entry": "prior-audit-recheck-a-1",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_decisions.py::test_a_ready_report_expires_and_the_deadline_is_checked",
+  "legacy_check": null,
+  "closed_by": "x-prior-audit-recheck-a-1",
+  "inputs": {
+    "sha256": "fab09393e3b599cabcefdcda7a7194f03d74f6abb50ea77c2cbe010c253f63f8",
+    "files": 1276
+  },
+  "recorded_at": "2026-12-16T09:08:34+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_decisions.py::test_a_ready_report_expires_and_the_deadline_is_checked"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T09:06:24+00:00",
+      "seconds": 1.622,
+      "nodes": {
+        "backend/tests/register/test_register_decisions.py::test_a_ready_report_expires_and_the_deadline_is_checked": "passed"
+      },
+      "files": {},
+      "output_sha256": "6627bc274d5b77fe7efcd5105abbe40487cc7729024323eb4a95f863aa321490",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (46 expected-failure, 1 requires-live-conformance, 240 needs-port, 55 needs-reproduction, 27 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n1 passed in 1.30s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--count",
+        "readiness=ready_to_choose rec=option_a",
+        "5",
+        "--count",
+        "readiness=conditional rec=option_a",
+        "2",
+        "--count",
+        "readiness=insufficient_evidence rec=None",
+        "2",
+        "--require",
+        "deadline 2026-11-20, published 2026-11-29                  valuation=2026-11-29 valid_through=2026-11-20 readiness=conditional rec=option_a",
+        "--require",
+        "expired N/A line on option B                               valuation=2026-11-29 valid_through=2026-12-15 readiness=ready_to_choose rec=option_a",
+        "--forbid",
+        "valid_through=None",
+        "<kit>/probes/audit/lenses/prior-audit-recheck-a/probe_f1_expiry.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T09:06:26+00:00",
+      "seconds": 1.345,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "c0789356536dfdbd91403bc63f138d5f0aee1a79e4678dcbfdc903e9e4cdbac0",
+        "<kit>/probes/audit/lenses/prior-audit-recheck-a/probe_f1_expiry.py": "9c540f24c275f96c3257f84a578b4e4385892cef6a5a31e45403c03f8c84498b"
+      },
+      "output_sha256": "e25f310371d45fe9d24db6cf254c728ae1e088716601b3a85ee5bdf2e53b8621",
+      "output_tail": "=[None, None]\noriginal audit clock (Nov 29)                              valuation=2026-11-29 valid_through=2026-11-27 readiness=insufficient_evidence rec=None totals=[None, None]\n\n== B. No dated evidence at all (the only shape the live editor can produce) ==\npublished Nov 29 2026                                      valuation=2026-11-29 valid_through=2027-01-15 readiness=ready_to_choose rec=option_a totals=['1600.00', '1840.00']\npublished Nov 29 2027 (a year later)                       valuation=2027-11-29 valid_through=2027-01-15 readiness=conditional rec=option_a totals=['1600.00', '1840.00']\n\n== C. Baseline for C/D (no dates, both options attested) ==\nbaseline                                                   valuation=2026-11-29 valid_through=2026-12-15 readiness=ready_to_choose rec=option_a totals=['1600.00', '1840.00']\n\n== D. Expired date on a NOT-APPLICABLE line of the non-selected option ==\n   mutated line: extra_maintenance maintenance not_applicable valid_until 2026-11-01\nexpired N/A line on option B                               valuation=2026-11-29 valid_through=2026-12-15 readiness=ready_to_choose rec=option_a totals=['1600.00', '1840.00']\n   option B missing_components: []\n   readiness_reasons: ['The selected option passes applicable requirements under the stated evidence or owner-attestation scope, with accepted dependencies and a distinct audit. This does not certify real-world truth.']\n\n== E. Deadline already passed at publication; owner attested deadline 'pass' ==\ndeadline 2026-11-20, published 2026-11-29                  valuation=2026-11-29 valid_through=2026-11-20 readiness=conditional rec=option_a totals=['1600.00', '1840.00']\n   tradeoff excerpt: At 12 months, Option A · lower upfront totals USD 1600.00 and Option B · lower recurring totals USD 1840.00. Option A · lower upfront costs USD 240 less at this horizon. Option A · lower upfront has USD 1000 in one-time costs and USD 50 per month. Option B · lower recurring has USD 1600 in one-time "
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/check_e2e_probe.py",
+        ".rr-probes/probe_e2e_api_adapted_test.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T09:06:27+00:00",
+      "seconds": 3.261,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/check_e2e_probe.py": "faa0a6ba374d70f39155cbc59e5a76ac2a28f7635cdc57fddbf56b869177a871",
+        "<repo>/.rr-probes/probe_e2e_api_adapted_test.py": "363c0490a3f396c7506d3717801d052abb658569b409ed98732b3798aef9bdc2"
+      },
+      "output_sha256": "bfa7e50599d1106c738cbdce02faac8fb6034e6c693e9b0859a93a0cc6ef4b6f",
+      "output_tail": ".rr-probes/probe_e2e_api_adapted_test.py:168: AssertionError\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED .rr-probes/probe_e2e_api_adapted_test.py::test_editor_shaped_undated_quotes_stay_ready_a_year_later_and_after_the_deadline - AssertionError: assert ('ready_to_choose' == 'ready_to_choose'\n  \n    ready_to_choose and '2027-01-01' is None)\nFAILED .rr-probes/probe_e2e_api_adapted_test.py::test_contrast_api_only_quote_dates_engage_the_accepted_fix - AssertionError: assert ('ready_to_choose' == 'ready_to_choose'\n  \n    ready_to_choose and '2027-01-01' == '2027-01-17'\n  \n  - 2027-01-17\n  ?          -\n  + 2027-01-01\n  ?         +)\n2 failed, 2 warnings in 2.83s\n"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/domain/test_quote_expiry_rule.py",
+        "backend/tests/test_cost_bounds.py",
+        "backend/tests/test_decisive_evidence_requests.py",
+        "backend/tests/test_algorithm_evidence_fixes.py",
+        "backend/tests/test_exhaustive_runtime_report.py",
+        "backend/tests/domain/test_cost_ranking_applicability.py",
+        "backend/tests/test_decisive_report.py",
+        "backend/tests/test_report_integrity.py",
+        "backend/tests/test_contracts.py",
+        "backend/tests/golden/reports/test_golden_reports.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T09:06:31+00:00",
+      "seconds": 44.309,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "9f846359a6686d4de48f57aeac58aa24f0db5e69a015bbb420c75a587f5d8fa2",
+      "output_tail": "........................................................................ [ 22%]\n........................................................................ [ 45%]\n........................................................................ [ 68%]\n........................................................................ [ 91%]\n............................                                             [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (46 expected-failure, 1 requires-live-conformance, 240 needs-port, 55 needs-reproduction, 27 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n316 passed, 2 warnings in 42.24s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "pnpm",
+        "--dir",
+        "frontend",
+        "exec",
+        "vitest",
+        "run",
+        "tests/live-workspace.test.tsx"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T09:07:15+00:00",
+      "seconds": 11.156,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "cd3bbe18b4dd422689ef716fa2e9401674f164b52c6c10dfa01d066ff02c9486",
+      "output_tail": "\n RUN  v5.1.0 <repo>/frontend\n\n\n Test Files  1 passed (1)\n      Tests  150 passed (150)\n   Start at  02:07:16\n   Duration  10.39s (tests 94%, environment 3%, import 2%, transform 1%, setup 1%)\n"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T09:07:26+00:00",
+      "seconds": 67.877,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "2393e79537636aabc6125983581e04a4bb8ed8de5b59ce7dabf19529ff12e0b1",
+      "output_tail": "stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\n== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_10b_protocol_release_while_a_meeting_awaits_input: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 6, 'execute': 12}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 9 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 9 chaos scenario(s) in 67.5s on 8 worker processes."
+    }
+  ]
+}

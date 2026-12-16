@@ -606,13 +606,21 @@ PUBLISHED = datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc)
 
 
 def publish_stub(brief: dict, *, chosen: str | None, verdicts=(), audit_passed: bool = True, published_at: datetime = PUBLISHED,
-                 created_at: datetime | None = None, attest: dict | None = None, resolve: bool = False, simulated: bool = False) -> dict:
+                 created_at: datetime | None = None, attest: dict | None = None, resolve: bool = False, simulated: bool = False,
+                 extra_evidence=(), evidence_prepared: bool = True, status: str = "completed", audit_verdicts=None,
+                 attest_valid_until=None) -> dict:
     """Publish a live report, or with simulated=True a simulated one, through the real build_report from stand-ins for
     saved, succeeded steps.
 
     attest maps (target_type, option_id, requirement_id) -> result for owner
     receipts recorded when the run was created; reference ids are the option's
-    own quote reference.
+    own quote reference. extra_evidence names further saved passages (a spec
+    sheet, say) that verdicts may cite besides the quotes. evidence_prepared=False
+    publishes as a run that stopped before its evidence was prepared, with no
+    comparison (with a status other than completed). audit_verdicts, when given,
+    are the audit step's constraints instead of verdicts (which the synthesis
+    keeps). attest_valid_until is the valid-through date every owner receipt
+    states (None states none).
     """
     from copy import deepcopy
 
@@ -626,18 +634,19 @@ def publish_stub(brief: dict, *, chosen: str | None, verdicts=(), audit_passed: 
     resolved = DraftBrief.model_validate(brief).model_dump(mode="json")
     # Every quote source becomes evidence, as plan_input_evidence makes it: the cost lines' and the rate lines'.
     references = sorted({entry["source_ref"] for option in resolved["options"]
-                         for key in ("cost_components", "tax_rates", "exchange_rates") for entry in option.get(key, [])})
+                         for key in ("cost_components", "tax_rates", "exchange_rates") for entry in option.get(key, [])} | set(extra_evidence))
     evidence = [{"id": reference, "verification_status": "user_supplied", "sha256": format(index + 1, "x").rjust(64, "a")}
                 for index, reference in enumerate(references)]
     created_at = created_at or published_at
     run = SimpleNamespace(id="run_probe", owner_id=OWNER, meeting_id="meeting_probe", event_sequence=10, created_at=created_at,
                           input_snapshot=deepcopy(resolved),
-                          configuration={"mode": "simulated" if simulated else "live", "resolved_brief": resolved, "evidence_prepared": True,
+                          configuration={"mode": "simulated" if simulated else "live", "resolved_brief": resolved, "evidence_prepared": evidence_prepared,
                                          "discussion_issues": []})
 
     def step(identity, stage, provider):
         return SimpleNamespace(id=identity, status="succeeded", stage=stage, provider=provider, error_code=None, result_json={"output": {
-            "summary": f"{stage}: choose {chosen}.", "recommendation_option_id": chosen, "constraints": deepcopy(list(verdicts)),
+            "summary": f"{stage}: choose {chosen}.", "recommendation_option_id": chosen,
+            "constraints": deepcopy(list(audit_verdicts if stage == "audit" and audit_verdicts is not None else verdicts)),
             "audit_passed": audit_passed if stage == "audit" else None, "critical_defects": [], "dissent": []}})
 
     steps = [step("proposal_one", "proposal", "openai"), step("proposal_two", "proposal", "google"), step("proposal_three", "proposal", "anthropic"),
@@ -652,11 +661,12 @@ def publish_stub(brief: dict, *, chosen: str | None, verdicts=(), audit_passed: 
                 id=f"assessment_{len(receipts)}", target_type=target, option_id=option_id, requirement_id=requirement_id,
                 target_hash=assessment_target(run, target, option_id, requirement_id), reference_ids=[reference],
                 evidence_hashes={reference: hashes[reference]}, result=result, actor_id=OWNER, run_id=run.id, recorded_at=created_at,
+                valid_until=attest_valid_until,
                 attestation="I checked the exact entered values and our own first-hand facts for this item.").model_dump(mode="json"))
         run.configuration["evidence_assessments"] = receipts
     usage = {"simulated": simulated, "status": "reported", "actual_cost": "0" if simulated else "0.10",
              "conservative_exposure_usd": "0" if simulated else "0.10", "unknown_operation_ids": [], "request_count": 5, "currency": "USD"}
-    return build_report(run, steps, status="completed", stop_reason="protocol_complete", report_id="report_probe", version=1,
+    return build_report(run, steps, status=status, stop_reason="protocol_complete", report_id="report_probe", version=1,
                         usage=usage, evidence=evidence, published_at=published_at)
 
 

@@ -6,11 +6,11 @@ import hashlib
 from zoneinfo import ZoneInfo
 
 from round_robin.database.models import utcnow
-from round_robin.reports.readiness import derive_readiness
+from round_robin.reports.readiness import assess_freshness, attested_dates, current_sources, derive_readiness, quote_lines
 from round_robin.reports.insights import applicability_note, comparison_blocker_note, decision_insights
 from round_robin.reports.questions import rank_question_worklist
 from round_robin.reports.tradeoffs import explain_tradeoff
-from round_robin.research.discussion import current_assessments, discussion_issues, expired_quote_refs
+from round_robin.research.discussion import current_assessments, discussion_issues
 from round_robin.research.calculator import (PRESENT_VALUE_MIN_HORIZON, STANDARD_COST_KINDS, CalculationError, cost_bounds,
                                              lifecycle_total, present_value)
 from round_robin.schemas.briefs import DraftBrief
@@ -26,7 +26,10 @@ from .budget import aware
 #: v3: a cost limit fails on an incomplete quote when even its lowest possible total breaks it (comparison_data).
 #: v4: a hard requirement that does not apply to an option counts as met when costs are ranked, as it does for readiness,
 #: so such options share one cost frontier and the report states the scope (reports/insights.py; calculation-readiness-8).
-ALGORITHM_POLICY_VERSION = "comparable_cost_choices_v4"
+#: v5: a decision holds only while its dated inputs do: a quote line without a valid-through date for a 30-day freshness
+#: window, and the deadline through its own day; an expired quote withdraws the recommendation only where it can change
+#: it, and every lapse is named in a reason (reports/readiness.py; prior-audit-recheck-a-1 and -7; docs/adr/0018).
+ALGORITHM_POLICY_VERSION = "comparable_cost_choices_v5"
 
 #: The reason a hard requirement that no calculation settles keeps until an accepted adviser's or owner's assessment
 #: replaces it (build_report). It is accurate in either mode, unlike the former "simulation cannot establish it".
@@ -147,6 +150,20 @@ def present_value_note(brief: DraftBrief, comparisons, insights) -> str | None:
     return note
 
 
+def cost_reach(brief: DraftBrief, comparisons, chosen, as_of: date) -> dict:
+    """The recommended option's total, or its highest possible total when it has none, and each compared option's lowest
+    possible total (research/calculator.py cost_bounds; None stands for no limit). The freshness rules compare them to
+    decide whether a current quote could still make a rival with an expired quote cheaper than the recommendation
+    (reports/readiness.py assess_freshness; prior-audit-recheck-a-7)."""
+    rows = {row["option_id"]: row for row in comparisons}
+    if chosen not in rows or brief.horizon_months is None:
+        return {"chosen_high": None, "lowest": {}}
+    bounds = {option.id: cost_bounds(option, brief.currency, brief.horizon_months, as_of=as_of) for option in brief.options if option.id in rows}
+    total = rows[chosen]["total"]
+    return {"chosen_high": Decimal(total) if total is not None else bounds[chosen].upper,
+            "lowest": {identity: item.lower for identity, item in bounds.items()}}
+
+
 def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, version, usage, evidence, parent_report=None, parent_report_id=None, parent_report_unavailable=False, parent_brief_unavailable=False, invalid_brief=True, invalid_discussion=False, invalid_evidence=False, published_at=None):
     """Publish a partial record without interpreting corrupt saved inputs, obligations, evidence or claims.
 
@@ -231,12 +248,12 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
     assessment = ReviewCoverage(proposal_providers=list({step.provider for step in proposals}), synthesizer=synthesis.provider if synthesis else None, auditor=audit.provider if audit else None, synthesis_valid=synthesis is not None, audit_succeeded=bool(audit and audit.result_json["output"].get("audit_passed") is True), unresolved_critical_defect=bool(audit and audit.result_json["output"].get("critical_defects")))
     simulated = run.configuration.get("mode", "simulated") == "simulated"
     scoped_evidence = {item["id"]: item for item in (evidence or [])}
-    expired_refs = expired_quote_refs(saved_brief, as_of)
-    current_refs = scoped_evidence.keys() - expired_refs
+    # The saved sources that a model's verdict may still rest on: none that an expired quote line cites
+    # (reports/readiness.py current_sources).
+    lines = quote_lines(saved_brief)
+    sources = current_sources(scoped_evidence, lines, as_of)
+    current_refs = sources.current
     accepted_assessments = current_assessments(run, scoped_evidence, now=published_at) if run.configuration.get("evidence_assessments") else []
-    evidence_expiries = [component.quote_valid_until for option in brief.options for component in option.cost_components
-                         if component.quote_valid_until is not None]
-    evidence_expiries.extend(date.fromisoformat(receipt["valid_until"]) for receipt in accepted_assessments if receipt["valid_until"])
     issues = discussion_issues(run, succeeded)
     unresolved = [item for item in issues if item["status"] in {"open", "answered_pending_review"} and item["severity"] in {"material", "critical"}]
     assessment.unresolved_critical_defect = assessment.unresolved_critical_defect or bool(unresolved)
@@ -253,7 +270,7 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
                 checked = audit_assessments.get(key)
                 # A mixed set of premises cannot establish a verdict once one
                 # of its quoted terms expires. Keep the original in its step.
-                if checked and expired_refs.intersection(checked.get("basis_refs", [])):
+                if checked and not sources.admits(checked.get("basis_refs", [])):
                     checked = None
                 if proposed and proposed.get("basis_refs") and set(proposed["basis_refs"]) <= current_refs:
                     replacement = {**proposed, "method": "model", "assessor": f"{synthesis.provider} synthesis; inspect the cited user/source passage"}
@@ -319,11 +336,22 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
             chosen = None
     # Reject any proposed choice with a demonstrably failed hard requirement.
     selected = next((item for item in comparisons if item["option_id"] == chosen), None)
-    if expired_refs or selected is None or any(result["result"] == "fail" for result in selected["constraint_results"]):
+    if selected is None or any(result["result"] == "fail" for result in selected["constraint_results"]):
         chosen = None
-    readiness, reasons = derive_readiness(selected_option_id=chosen, comparison=[RuntimeOptionComparison.model_validate(item) for item in comparisons], dependencies=dependencies, coverage=assessment, required_requirement_ids={requirement.id for requirement in brief.hard_requirements}) if comparisons else (None, ["A common horizon, faithfully bounded saved evidence, or sufficient confirmed options is unavailable."])
+    # Then the freshness rules (reports/readiness.py; prior-audit-recheck-a-1 and -7) see only the choice that stands:
+    # they decide how long this decision holds, whether an expired quote withdraws that choice, and how each lapse is
+    # worded and ordered among the reasons.
+    freshness = assess_freshness(valuation_date=as_of, recorded_on=comparison_as_of(run), deadline=brief.deadline, lines=lines,
+                                 chosen=chosen, chosen_label=next((option.label for option in brief.options if option.id == chosen), None),
+                                 attested_through=attested_dates(accepted_assessments), excluded=insights["failed_option_ids"],
+                                 currency=brief.currency, **cost_reach(brief, comparisons, chosen, as_of))
+    if freshness.withdraw:
+        chosen = None
+    readiness, reasons = derive_readiness(selected_option_id=chosen, comparison=[RuntimeOptionComparison.model_validate(item) for item in comparisons], dependencies=dependencies, coverage=assessment, required_requirement_ids={requirement.id for requirement in brief.hard_requirements},
+                                          withdrawal_reasons=freshness.withdrawals, freshness_reasons=freshness.conditions, freshness_notes=freshness.notes) if comparisons else (None, ["A common horizon, faithfully bounded saved evidence, or sufficient confirmed options is unavailable.", *freshness.reasons])
     if synthesis and simulated and insights["tied_lowest_cost_option_ids"]:
-        reasons = ["Multiple feasible options share the lowest comparable total. The simulation has no basis for choosing between them."]
+        reasons = ["Multiple feasible options share the lowest comparable total. The simulation has no basis for choosing between them.",
+                   *freshness.reasons]
     recommendation = {"option_id": chosen, "option_label": selected["label"], "summary": synthesis.result_json["output"]["summary"], "conditions": reasons if readiness != "ready_to_choose" else []} if synthesis and chosen else None
     dissent = [item["concern"] for item in issues if item["status"] in {"open", "answered_pending_review"} and item["severity"] in {"critical", "material"}]
     for step in reversed(succeeded):
@@ -366,7 +394,7 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
         main_reasons.append(note)
     body = {
         "schema_version": "1.0", "id": report_id, "run_id": run.id, "version": version,
-        "valuation_date": as_of, "valuation_timezone": brief.timezone, "evidence_valid_through": min(evidence_expiries, default=None),
+        "valuation_date": as_of, "valuation_timezone": brief.timezone, "evidence_valid_through": freshness.valid_through,
         "event_cutoff": run.event_sequence + 1, "fictional": simulated, "simulated": simulated, "parent_report_id": parent_report_id or (parent_report.get("id") if parent_report else None),
         "execution_status": status, "recommendation": recommendation, "readiness": readiness,
         "readiness_reasons": reasons, "readiness_unavailable_reason": reasons[0] if readiness is None else None,

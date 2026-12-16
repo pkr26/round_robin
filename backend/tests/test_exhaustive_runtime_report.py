@@ -93,6 +93,9 @@ def genuinely_ready(body):
             'actor_id':'owner_test','run_id':body['run_id'],'recorded_at':datetime.now(timezone.utc).isoformat()})
     body['readiness_dimensions']={key:True for key in ('complete_comparison','checked_arithmetic','scoped_cost_support','requirements_assessed','distinct_review','material_objections_resolved')}
     body['readiness_dimensions']['basis_scope']='Explicit synthetic owner attestations; no real factual certification.'
+    # Its dated inputs hold on its valuation date, whatever day the suite runs: the seed's sample brief has a fixed
+    # deadline, which a report published later than it no longer meets (reports/readiness.py; docs/adr/0018).
+    body['evidence_valid_through']=body['valuation_date']
     return body
 
 

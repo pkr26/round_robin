@@ -599,17 +599,198 @@ def attested(brief: dict, **kwargs) -> dict:
     return publish_stub(brief, chosen="candidate_a", verdicts=verdicts, attest=receipts, **kwargs)
 
 
+def with_deadline(day: str) -> dict:
+    """attested_brief with a deadline, and its requirement as the /live editor writes it (setDeadline)."""
+    brief = attested_brief(deadline=day)
+    brief["hard_requirements"].append({"id": "requirement_deadline", "description": f"Complete by {day}; obtain a committed supplier schedule",
+                                       "origin": "user_supplied", "metric": "manual", "operator": "manual", "threshold": None})
+    return brief
+
+
+def phoenix_noon(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, 19, 0, tzinfo=timezone.utc)
+
+
+def exported(report: dict) -> str:
+    return render_saved_report(report, "markdown", title="Replace the label printer", sources=[])[0].decode().replace("\\", "")
+
+
 @finding("prior-audit-recheck-a-1")
 def test_a_ready_report_expires_and_the_deadline_is_checked():
-    start = datetime(2026, 11, 29, 19, 0, tzinfo=timezone.utc)
-    assert attested(attested_brief(), created_at=start, published_at=start)["readiness"] == "ready_to_choose"
+    """The kit probes probe_f1_expiry.py (cases B and E) and probe_e2e_api_test.py: two quotes typed into the /live editor,
+    which dated no quote, and an owner who attested every cost and requirement on 2026-11-29. A ready report says how long
+    it holds; rebuilt a year later, or once the 30-day freshness window of its undated quotes has passed, it is conditional
+    and names the stale quotes; and a deadline gives ready, ready and conditional ('Deadline passed') on the day before it,
+    on it and on the day after it, in the report and in its export."""
+    start = phoenix_noon(date(2026, 11, 29))
+    first = attested(attested_brief(), created_at=start, published_at=start)
+    assert first["readiness"] == "ready_to_choose"
     year_later = attested(attested_brief(), created_at=start, published_at=start + timedelta(days=365))
     assert_corrected(year_later["readiness"] != "ready_to_choose", "A ready_to_choose report on undated quotes never expires: it republishes 'ready' a year later")
-    late = attested_brief(deadline="2026-11-20")
-    late["hard_requirements"].append({"id": "requirement_deadline", "description": "Complete by 2026-11-20; obtain a committed supplier schedule",
-                                      "origin": "user_supplied", "metric": "manual", "operator": "manual", "threshold": None})
-    past = attested(late, created_at=start, published_at=start)
+    past = attested(with_deadline("2026-11-20"), created_at=start, published_at=start)
     assert_corrected(past["readiness"] != "ready_to_choose", "The brief's deadline had passed at publication, yet the report says ready_to_choose")
+
+    def stale_quote_named(report, day):
+        return any(f"{label}: the quote for" in reason and "30-day freshness window" in reason and f"its window started on {day}" in reason
+                   for label in ("Amber Supply", "Cobalt Systems") for reason in report["readiness_reasons"])
+
+    assert_corrected(first["evidence_valid_through"] == "2026-12-29",
+                     f"A ready report on undated quotes states no end to its validity ({first['evidence_valid_through']}), not its 30-day window")
+    for days, ready in ((30, True), (31, False), (365, False)):
+        rebuilt = attested(attested_brief(), created_at=start, published_at=start + timedelta(days=days))
+        assert_corrected(rebuilt["readiness"] == ("ready_to_choose" if ready else "conditional")
+                         and (rebuilt.get("recommendation") or {}).get("option_id") == "candidate_a",
+                         f"Rebuilt {days} days after the quotes were entered, the report is {rebuilt['readiness']}, not "
+                         f"{'ready' if ready else 'conditional with its recommendation'}")
+        assert_corrected(ready or stale_quote_named(rebuilt, "2026-11-29"),
+                         f"Rebuilt {days} days later, no reason names the undated quotes and their freshness window: {rebuilt['readiness_reasons']}")
+    deadline = date(2026, 12, 10)
+    for offset, readiness in ((-1, "ready_to_choose"), (0, "ready_to_choose"), (1, "conditional")):
+        valuation = deadline + timedelta(days=offset)
+        report = attested(with_deadline(deadline.isoformat()), created_at=start, published_at=phoenix_noon(valuation))
+        passed = [reason for reason in report["readiness_reasons"] if reason.startswith("Deadline passed: the decision deadline, 2026-12-10,")]
+        assert_corrected((report["readiness"], bool(passed)) == (readiness, offset > 0),
+                         f"With the deadline {deadline} and the valuation date {valuation}, the report is {report['readiness']} "
+                         f"(deadline passed named: {bool(passed)})")
+        markdown = exported(report)
+        assert_corrected(("Deadline passed: the decision deadline, 2026-12-10" in markdown) == (offset > 0),
+                         f"The export of the report valued on {valuation} does not state whether the deadline {deadline} has passed")
+        assert_corrected(offset > 0 or (report["evidence_valid_through"] == "2026-12-10" and "Valid through: 2026-12-10." in markdown),
+                         f"A ready report valued on {valuation} does not hold only through its deadline ({report['evidence_valid_through']})")
+    assert_corrected(any(reason.startswith("Deadline passed: the decision deadline, 2026-11-20, is before this valuation date, 2026-11-29.")
+                         for reason in past["readiness_reasons"]),
+                     f"The report published after its deadline does not say the deadline passed: {past['readiness_reasons']}")
+
+
+FOUR_INCH = "requirement_labels"
+
+
+def labels_brief(*, cobalt=("1600", "20"), budget: str | None = None) -> dict:
+    """The kit probes' decision (probe_f1_overreach.py, probe_a7_live.py): at 12 months Amber totals USD 1600; Cobalt totals
+    USD 1840 unless ``cobalt`` sets its upfront and monthly amounts; both must print 4-inch labels, and with ``budget`` cost
+    at most that."""
+    return golden_brief("Replace the label printer", "Which printer should we buy?", "Print shipping labels in-house.",
+                        [golden_option("candidate_a", "Amber", upfront="1000", monthly="50"),
+                         golden_option("candidate_b", "Cobalt", upfront=cobalt[0], monthly=cobalt[1])],
+                        horizon=12, budget=budget, requirements=[(FOUR_INCH, "Prints 4-inch labels")]).model_dump(mode="json")
+
+
+def date_lines(brief: dict, option_id: str, *, kinds=None, status: str | None = None, until: str = "2026-11-01") -> dict:
+    for line in next(option for option in brief["options"] if option["id"] == option_id)["cost_components"]:
+        if kinds is None or line["kind"] in kinds:
+            line["quote_valid_until"] = until
+            if status:
+                line["status"] = status
+    return brief
+
+
+def open_rebate(brief: dict, option_id: str) -> dict:
+    """Add to the option a loyalty rebate whose amount is not quoted yet: its total is then incomplete, but no higher than
+    its current lines' total."""
+    option = next(option for option in brief["options"] if option["id"] == option_id)
+    option["cost_components"].append({**option["cost_components"][0], "id": f"cost_{option_id}_rebate", "label": "Loyalty rebate",
+                                      "kind": "discount", "amount": None, "unknown_reason": "Not quoted yet"})
+    return brief
+
+
+def spec_report(brief: dict, *, cobalt: str = "fail") -> dict:
+    """Amber passes on its spec sheet and the owner attested it and both quotes; Cobalt's spec sheet gives ``cobalt``.
+    The synthesis and the audit recommend Amber. Published on 2026-11-29."""
+    verdicts = [verdict("candidate_a", FOUR_INCH, "pass", "spec_amber", "The spec sheet lists 4-inch labels."),
+                verdict("candidate_b", FOUR_INCH, cobalt, "spec_cobalt", "The spec sheet states the label width.")]
+    receipts = {("option_costs", "candidate_a", None): "supported", ("option_costs", "candidate_b", None): "supported",
+                ("requirement", "candidate_a", FOUR_INCH): "pass"}
+    return publish_stub(brief, chosen="candidate_a", verdicts=verdicts, attest=receipts, extra_evidence=("spec_amber", "spec_cobalt"))
+
+
+@finding("prior-audit-recheck-a-7")
+def test_an_expired_quote_withdraws_a_recommendation_only_where_it_can_change_it():
+    """The kit probes probe_f1_overreach.py, probe_f1_expiry.py (case D) and probe_a7_live.py, on 2026-11-29. An expired
+    quote on a rival that a documented hard-requirement failure already excludes, or on a rival that even at its lowest
+    possible total cannot undercut the recommendation, keeps 'recommend Amber' and names the expiry; an expired date on a
+    not-applicable line changes nothing; and an expiry on Amber itself, or on a rival that a current quote could still make
+    cheaper, withdraws the recommendation with a reason that names the quote and its date. When Amber's own total is
+    incomplete, Cobalt's expiry withdraws it unless even Cobalt's lowest possible total is not below Amber's highest possible
+    total (an open rebate leaves that at USD 1600). An expiry that cannot change the recommendation is named after every other
+    reason, so it never stands as the report's largest uncertainty; and when Amber already fails a hard requirement (a USD 1500
+    budget), no expiry reason speaks of a recommendation of Amber or asks the owner to renew a quote to restore it."""
+    def recommended(report):
+        return (report.get("recommendation") or {}).get("option_label")
+
+    def decided(report):
+        # Every field but the owner receipts' target hashes, which bind the exact inputs, the dated line among them.
+        return {**report, "evidence_assessments": [{key: value for key, value in item.items() if key != "target_hash"}
+                                                   for item in report["evidence_assessments"]]}
+
+    def named(report, label, *words):
+        return next((reason for reason in report["readiness_reasons"] if reason.startswith(f"{label}: the quote for")
+                     and "expired on 2026-11-01" in reason and all(word in reason for word in words)), None)
+
+    excluded = spec_report(date_lines(labels_brief(), "candidate_b"))
+    assert excluded["comparison"][1]["constraint_results"][0]["result"] == "fail"
+    assert_corrected(recommended(excluded) == "Amber",
+                     f"An expired quote on Cobalt, which already fails a documented hard requirement, removes the recommendation of Amber "
+                     f"({excluded['readiness']}: {excluded['readiness_reasons']})")
+    assert_corrected(named(excluded, "Cobalt", "does not change the recommendation of Amber", "already fails a hard requirement"),
+                     f"No reason names Cobalt's expired quote and its date: {excluded['readiness_reasons']}")
+    for option_id in ("candidate_b", "candidate_a"):
+        plain = spec_report(date_lines(labels_brief(), option_id, kinds={"maintenance"}, status="not_applicable", until=None))
+        dated = spec_report(date_lines(labels_brief(), option_id, kinds={"maintenance"}, status="not_applicable"))
+        assert plain["readiness"] == "ready_to_choose" and recommended(plain) == "Amber"
+        assert_corrected(decided(dated) == decided(plain), f"An expired date on {option_id}'s not-applicable maintenance line changes the report "
+                                         f"({dated['readiness']}, recommendation {recommended(dated)})")
+    chosen = spec_report(date_lines(labels_brief(), "candidate_a"))
+    assert_corrected(recommended(chosen) is None and chosen["readiness"] == "insufficient_evidence"
+                     and named(chosen, "Amber", "the recommendation of Amber is withdrawn") == chosen["readiness_reasons"][0],
+                     f"An expired quote on Amber itself does not withdraw the recommendation with a reason naming it: {chosen['readiness_reasons']}")
+    cheaper = spec_report(date_lines(labels_brief(cobalt=("1400", "40")), "candidate_b", kinds={"recurring"}), cobalt="pass")
+    assert_corrected(recommended(cheaper) is None and named(cheaper, "Cobalt", "could still make Cobalt cheaper than Amber",
+                                                           "USD 1400.00", "USD 1600.00") == cheaper["readiness_reasons"][0],
+                     f"Cobalt's expired monthly price, without which Cobalt could cost USD 1400, does not withdraw Amber with a reason "
+                     f"naming it: {cheaper['readiness_reasons']}")
+    dominated = spec_report(date_lines(labels_brief(cobalt=("1700", "20")), "candidate_b", kinds={"recurring"}), cobalt="pass")
+    assert_corrected(recommended(dominated) == "Amber" and named(dominated, "Cobalt", "cannot undercut the recommendation of Amber",
+                                                                 "USD 1700.00", "USD 1600.00"),
+                     f"An expired monthly price on Cobalt, which costs at least USD 1700 whatever it renews at, removes the recommendation "
+                     f"of the USD 1600 Amber or never names the expiry ({dominated['readiness']}: {dominated['readiness_reasons']})")
+    # Amber's own total incomplete: with its maintenance amount unknown it has no upper limit, so the same expiry on Cobalt
+    # could still undercut it; with only a rebate open it is at most USD 1600, so Cobalt still cannot.
+    unknown_maintenance = labels_brief(cobalt=("1700", "20"))
+    next(line for line in unknown_maintenance["options"][0]["cost_components"] if line["kind"] == "maintenance").update(
+        amount=None, unknown_reason="Not quoted")
+    unbounded = spec_report(date_lines(unknown_maintenance, "candidate_b", kinds={"recurring"}), cobalt="pass")
+    bounded = spec_report(date_lines(open_rebate(labels_brief(cobalt=("1700", "20")), "candidate_a"), "candidate_b", kinds={"recurring"}),
+                          cobalt="pass")
+    assert unbounded["comparison"][0]["total"] is None and bounded["comparison"][0]["total"] is None
+    assert_corrected(recommended(unbounded) is None and named(unbounded, "Cobalt", "(Amber's own total has no upper limit)",
+                                                             "the recommendation of Amber is withdrawn") == unbounded["readiness_reasons"][0],
+                     f"With Amber's maintenance amount unknown, so that its own total has no upper limit, Cobalt's expired monthly price, "
+                     f"which a current quote could still make cheaper, does not withdraw Amber with a reason naming it: "
+                     f"{unbounded['readiness_reasons']}")
+    assert_corrected(recommended(bounded) == "Amber" and named(bounded, "Cobalt", "cannot undercut the recommendation of Amber", "USD 1700.00",
+                                                               "USD 1600.00") == bounded["readiness_reasons"][-1],
+                     f"With only a rebate open on Amber, whose total can then be no higher than USD 1600, an expired monthly price on Cobalt, "
+                     f"which costs at least USD 1700, removes the recommendation of Amber or is not named last "
+                     f"({bounded['readiness']}: {bounded['readiness_reasons']})")
+    for report, words in ((excluded, "does not change the recommendation of Amber"), (dominated, "cannot undercut the recommendation of Amber")):
+        note = named(report, "Cobalt", words)
+        assert_corrected(report["readiness_reasons"][-1] == note and report["largest_uncertainty"] != note,
+                         f"Cobalt's expired quote, which cannot change the recommendation, is not named last or leads the report: "
+                         f"{report['readiness_reasons']}")
+    # Amber's USD 1600 fails a USD 1500 budget, so the hard-requirement veto has already removed the pick: Cobalt under the
+    # budget (S1), both over it (S2), or only Amber's own maintenance quote expired (S3).
+    outcomes = {"insufficient_evidence": "No defensible preferred option with a feasibility basis has been established.",
+                "no_feasible_option": "Every considered option fails a hard requirement within its stated evidence or supplied-input scope; this is "
+                                      "not independent supplier certification."}
+    for cobalt, option_id, kinds, label, line, readiness in ((("1000", "20"), "candidate_b", {"recurring"}, "Cobalt", "Monthly recurring cost", "insufficient_evidence"),
+                                                             (("1600", "20"), "candidate_b", {"recurring"}, "Cobalt", "Monthly recurring cost", "no_feasible_option"),
+                                                             (("1000", "20"), "candidate_a", {"maintenance"}, "Amber", "Monthly maintenance cost", "insufficient_evidence")):
+        vetoed = spec_report(date_lines(labels_brief(cobalt=cobalt, budget="1500"), option_id, kinds=kinds), cobalt="pass")
+        assert (recommended(vetoed), vetoed["readiness"]) == (None, readiness)
+        expiry = f"{label}: the quote for {line} expired on 2026-11-01, before this valuation date, 2026-11-29, so those amounts count as unknown."
+        assert_corrected(vetoed["readiness_reasons"] == [outcomes[readiness], expiry],
+                         f"With Amber over the budget, {label}'s expired quote is described as changing a recommendation the report does not make, "
+                         f"or leads the report: {vetoed['readiness_reasons']}")
 
 
 def three_suppliers(*, cobalt_installation: bool) -> dict:

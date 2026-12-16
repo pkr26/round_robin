@@ -40,11 +40,17 @@ class CostComponent(Contract):
     unknown_reason: ShortText | None = None
     source_ref: Id
     unit: Literal["item", "month"] = "item"
+    #: The last day the supplier holds this line's price. From the next day an applicable line's amount counts as unknown
+    #: (research/calculator.py).
     quote_valid_until: date | None = None
     #: How many months a recurring charge runs from its start month; unset, it runs to the end of the horizon.
     term_months: int | None = Field(default=None, ge=1, le=120, strict=True, exclude_if=_absent)
     #: The month of the horizon in which the line is first charged; unset, month 1, the valuation month.
     start_month: int | None = Field(default=None, ge=1, le=120, strict=True, exclude_if=_absent)
+    #: The day the supplier issued or confirmed this line's price. A line without a valid-through date counts as current
+    #: for a 30-day freshness window from it or, undated, from the day its run started (reports/readiness.py;
+    #: prior-audit-recheck-a-1).
+    quote_date: date | None = Field(default=None, exclude_if=_absent)
 
     @model_validator(mode="after")
     def explicit_unknown(self) -> Self:
@@ -52,6 +58,9 @@ class CostComponent(Contract):
             raise ValueError("An unknown included component requires an explicit reason")
         if self.amount is not None and self.unknown_reason is not None:
             raise ValueError("A known amount cannot also be unknown")
+        # A not-applicable line's dates are never read (reports/readiness.py), so they never block saving it.
+        if self.status != "not_applicable" and self.quote_date is not None and self.quote_valid_until is not None and self.quote_date > self.quote_valid_until:
+            raise ValueError("A quote cannot be valid only until a day before its own date")
         return self
 
 

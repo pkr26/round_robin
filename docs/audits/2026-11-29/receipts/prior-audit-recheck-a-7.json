@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "entry": "prior-audit-recheck-a-7",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_decisions.py::test_an_expired_quote_withdraws_a_recommendation_only_where_it_can_change_it",
+  "legacy_check": null,
+  "closed_by": "x-prior-audit-recheck-a-1",
+  "inputs": {
+    "sha256": "fab09393e3b599cabcefdcda7a7194f03d74f6abb50ea77c2cbe010c253f63f8",
+    "files": 1276
+  },
+  "recorded_at": "2026-12-16T09:06:21+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_decisions.py::test_an_expired_quote_withdraws_a_recommendation_only_where_it_can_change_it"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T09:05:32+00:00",
+      "seconds": 3.239,
+      "nodes": {
+        "backend/tests/register/test_register_decisions.py::test_an_expired_quote_withdraws_a_recommendation_only_where_it_can_change_it": "passed"
+      },
+      "files": {},
+      "output_sha256": "62cc5da8e55917c1aa6ce7afe1ea695b14bd51a6b907da3f3b7eeb6ce1eab78f",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (46 expected-failure, 1 requires-live-conformance, 240 needs-port, 55 needs-reproduction, 27 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n1 passed in 2.98s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "Cobalt quote expired=False: readiness=conditional recommendation=Amber",
+        "--require",
+        "Cobalt quote expired=True: readiness=conditional recommendation=Amber | Cobalt feature verdict=fail total=None",
+        "--require",
+        "readiness_reasons: ['Essential dependency remains unverified: All applicable cost components for Cobalt must be supplied and current.', 'Cobalt: the quote for Upfront purchase, Monthly supplies and service and Required installation expired on 2026-11-01, before this valuation date, 2026-11-29, so those amounts count as unknown; this does not change the recommendation of Amber, because Cobalt already fails a hard requirement.']",
+        "--forbid",
+        "recommendation=None",
+        "<kit>/probes/audit/lenses/prior-audit-recheck-a/probe_f1_overreach.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T09:05:36+00:00",
+      "seconds": 1.653,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "c0789356536dfdbd91403bc63f138d5f0aee1a79e4678dcbfdc903e9e4cdbac0",
+        "<kit>/probes/audit/lenses/prior-audit-recheck-a/probe_f1_overreach.py": "11ee822940619b84e18a3a7e7d7e5664de2f88444f5d73fc65587e8b469f2f3a"
+      },
+      "output_sha256": "33549a687263605447414fc06eb296fa7b7c1d788d0eec9ce3cbbd81f6ab6a65",
+      "output_tail": "<repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\n<repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\nrun_kit_probe: the probe itself exited 0\nCobalt quote expired=False: readiness=conditional recommendation=Amber | Cobalt feature verdict=fail total=1840.00\n    readiness_reasons: ['Essential dependency remains unverified: All applicable cost components for Cobalt must be supplied and current.']\n    next_action: Review the failed requirement for Cobalt.\nCobalt quote expired=True: readiness=conditional recommendation=Amber | Cobalt feature verdict=fail total=None\n    readiness_reasons: ['Essential dependency remains unverified: All applicable cost components for Cobalt must be supplied and current.', 'Cobalt: the quote for Upfront purchase, Monthly supplies and service and Required installation expired on 2026-11-01, before this valuation date, 2026-11-29, so those amounts count as unknown; this does not change the recommendation of Amber, because Cobalt already fails a hard requirement.']\n    next_action: Review the failed requirement for Cobalt."
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--count",
+        "readiness=ready_to_choose recommendation=Amber",
+        "3",
+        "--count",
+        "readiness=conditional recommendation=Amber",
+        "1",
+        "--count",
+        "readiness=insufficient_evidence recommendation=None",
+        "1",
+        "--count",
+        "No defensible preferred option with a feasibility basis has been established.",
+        "1",
+        "--require",
+        "readiness_reasons=['Amber: the quote for Upfront purchase expired on 2026-01-31, before this valuation date, 2026-11-29, so those amounts count as unknown; the recommendation of Amber is withdrawn until a current quote is entered.', 'No defensible preferred option with a feasibility basis has been established.']",
+        "--require",
+        "readiness_reasons=['Essential dependency remains unverified: All applicable cost components for Cobalt must be supplied and current.', 'Cobalt: the quote for Upfront purchase, Monthly supplies and service and Required installation expired on 2026-01-31, before this valuation date, 2026-11-29, so those amounts count as unknown; this does not change the recommendation of Amber, because Cobalt already fails a hard requirement.']",
+        "<kit>/probes/audit/verify/batch-prior-audit-recheck-a-7/probe_a7_live.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T09:05:37+00:00",
+      "seconds": 1.171,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "c0789356536dfdbd91403bc63f138d5f0aee1a79e4678dcbfdc903e9e4cdbac0",
+        "<kit>/probes/audit/verify/batch-prior-audit-recheck-a-7/probe_a7_live.py": "52e7106cfbf055995e092eb6d4fe7cc1658f0c69df572384a16c8386c30619b9"
+      },
+      "output_sha256": "521a26ef5d8f0dacb18f8fd1ca2fc5058a64e88445d18d063c7aa0490ca8ca5d",
+      "output_tail": "=2026-01-31\n[rival_na] expired_refs=[]\n    readiness=ready_to_choose recommendation=Amber\n    totals: Amber=1600.00 Cobalt=1840.00 | verdicts={'Amber': ['pass'], 'Cobalt': ['fail']}\n    insights: frontier=['option_a'] failed=['option_b'] blocker=None\n    readiness_reasons=['The selected option passes applicable requirements under the stated evidence or owner-attestation scope, with accepted dependencies and a distinct audit. This does not certify real-world truth.']\n    fields mentioning expiry/date: []\n    next_action='Review the failed requirement for Cobalt.'\n    evidence_valid_through=2026-12-15\n[chosen_na] expired_refs=[]\n    readiness=ready_to_choose recommendation=Amber\n    totals: Amber=1600.00 Cobalt=1840.00 | verdicts={'Amber': ['pass'], 'Cobalt': ['fail']}\n    insights: frontier=['option_a'] failed=['option_b'] blocker=None\n    readiness_reasons=['The selected option passes applicable requirements under the stated evidence or owner-attestation scope, with accepted dependencies and a distinct audit. This does not certify real-world truth.']\n    fields mentioning expiry/date: []\n    next_action='Review the failed requirement for Cobalt.'\n    evidence_valid_through=2026-12-15\n[chosen_inc] expired_refs=['quote_amber']\n    readiness=insufficient_evidence recommendation=None\n    totals: Amber=None Cobalt=1840.00 | verdicts={'Amber': ['pass'], 'Cobalt': ['fail']}\n    insights: frontier=[] failed=['option_b'] blocker=unresolved_options\n    readiness_reasons=['Amber: the quote for Upfront purchase expired on 2026-01-31, before this valuation date, 2026-11-29, so those amounts count as unknown; the recommendation of Amber is withdrawn until a current quote is entered.', 'No defensible preferred option with a feasibility basis has been established.']\n    fields mentioning expiry/date: ['readiness_reasons', 'largest_uncertainty']\n    next_action='Confirm a complete current quote for an option that can meet the hard requirements.'\n    evidence_valid_through=2026-01-31"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/domain/test_quote_expiry_rule.py",
+        "backend/tests/test_cost_bounds.py",
+        "backend/tests/test_decisive_evidence_requests.py",
+        "backend/tests/test_algorithm_evidence_fixes.py",
+        "backend/tests/test_exhaustive_runtime_report.py",
+        "backend/tests/domain/test_cost_ranking_applicability.py",
+        "backend/tests/test_decisive_report.py",
+        "backend/tests/test_report_integrity.py",
+        "backend/tests/test_contracts.py",
+        "backend/tests/golden/reports/test_golden_reports.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T09:05:38+00:00",
+      "seconds": 42.557,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "d3fdc0d99f9eb8b47aba25ef96df60f8aca4bc7c4c1f89b64630f5f74828d4bd",
+      "output_tail": "........................................................................ [ 22%]\n........................................................................ [ 45%]\n........................................................................ [ 68%]\n........................................................................ [ 91%]\n............................                                             [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (46 expected-failure, 1 requires-live-conformance, 240 needs-port, 55 needs-reproduction, 27 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n316 passed, 2 warnings in 40.49s"
+    }
+  ]
+}

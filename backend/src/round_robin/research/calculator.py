@@ -361,9 +361,10 @@ def charged_units(option: Option, component: CostComponent, horizon_months: int,
 class OpenCost:
     """An entry that can still change an option's total.
 
-    It is either one current line whose amount is unknown or that the quote excludes, or the renewal of every line that
-    one expired quote covered: the lines that share a source and an expiry date, whatever their status, because a current
-    quote may price, exclude or apply each of them differently.
+    It is either one current line whose amount is unknown or that the quote excludes, or the renewal of every applicable
+    line that one expired quote covered: the included and excluded lines that share a source and an expiry date, because
+    a current quote may price or exclude each of them differently. A not-applicable line is left out of every total, so
+    it is never open and its dates are never read (prior-audit-recheck-a-7; docs/adr/0018).
     """
 
     lines: tuple[CostComponent, ...]
@@ -384,6 +385,8 @@ def open_costs(option: Option, horizon_months: int, *, as_of: date, currency: st
         raise CalculationError("Quote freshness requires an explicit calendar date")
     entries, expired = [], {}
     for component in option.cost_components:
+        if component.status == "not_applicable":
+            continue
         if component.quote_valid_until is not None and component.quote_valid_until < as_of:
             expired.setdefault((component.source_ref, component.quote_valid_until), []).append(component)
         elif component.status == "excluded" or component.status == "included" and component.amount is None:

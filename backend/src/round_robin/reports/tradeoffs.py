@@ -6,6 +6,7 @@ from decimal import Context, Decimal, localcontext
 from functools import lru_cache
 
 from round_robin.reports.questions import _cost_limits, _current_subtotal
+from round_robin.reports.readiness import deadline_passed
 from round_robin.research.calculator import CalculationError, break_even, cost_schedule, lifecycle_total
 from round_robin.schemas.briefs import DraftBrief, deadline_requirement_description
 from round_robin.schemas.evidence import Calculation
@@ -24,7 +25,7 @@ def _cost_fact(row):
     return f"{_short(row['label'])} totals {row['currency']} {row['total']} over {row['horizon_months']} months"
 
 
-def _deadline_status(brief, rows):
+def _deadline_status(brief, rows, as_of):
     if not rows or brief.deadline is None:
         return "", []
     # This is the explicit dated obligation constructed by resolved_brief. Its
@@ -44,7 +45,8 @@ def _deadline_status(brief, rows):
         labels_by_status.setdefault(status, []).append(_short(row["label"]))
         refs.extend([*verdict.get("basis_refs", []), *verdict.get("counter_basis_refs", [])])
     verdicts = [f"{status} for {', '.join(labels)}" for status, labels in labels_by_status.items()]
-    return f" The saved {brief.deadline} deadline assessment is " + " and ".join(verdicts) + ".", refs
+    passed = f" That deadline passed before this valuation date, {as_of}." if deadline_passed(brief.deadline, as_of) else ""
+    return f" The saved {brief.deadline} deadline assessment is " + " and ".join(verdicts) + "." + passed, refs
 
 
 def _failed_requirement(brief, row):
@@ -357,8 +359,9 @@ def _bounded_tradeoff(brief, comparisons, price_rows, viable, quoted):
 
 
 def _complete_quote(option, row, as_of):
+    # A not-applicable line is left out of every total, so its date is never read (prior-audit-recheck-a-7).
     return row["total"] is not None and not row["missing_components"] and not any(
-        part.quote_valid_until and part.quote_valid_until < as_of for part in option.cost_components
+        part.status != "not_applicable" and part.quote_valid_until and part.quote_valid_until < as_of for part in option.cost_components
     )
 
 
@@ -442,7 +445,7 @@ def explain_tradeoff(brief: DraftBrief, comparisons, insights, *, as_of: date, q
     def result(fact, change, action, refs=(), calculations=None, highlighted=None):
         if highlighted is None:
             highlighted = [row for row in comparisons if row["calculation_id"] in refs]
-        deadline, deadline_refs = _deadline_status(brief, highlighted)
+        deadline, deadline_refs = _deadline_status(brief, highlighted, as_of)
         fact += deadline
         refs = [*refs, *deadline_refs]
         if question:

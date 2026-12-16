@@ -956,6 +956,18 @@
               }
             ],
             "title": "Start Month"
+          },
+          "quote_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Date"
           }
         },
         "additionalProperties": false,

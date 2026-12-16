@@ -885,6 +885,19 @@
           ],
           "default": null,
           "title": "Start Month"
+        },
+        "quote_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quote Date"
         }
       },
       "required": [

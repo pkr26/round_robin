@@ -89,9 +89,8 @@ def _cost_gaps(option, row, entries):
         subject = ", ".join(sorted(subject_of(line) for line in entry.priced)) or names
         question = f"Can {option.label} renew the quote for {_excerpt(subject, 620)} that expired on {entry.expiry}?"
         detail = f"Supply current amounts, exclusions and applicability for {names}, with a new validity date."
-        ancillary = all(line.status == "not_applicable" for line in entry.lines)
         single = entry.priced[0] if len(entry.priced) == 1 else None
-        gaps.append(CostGap(question, _excerpt(detail, 1800), (entry.lines[0].source_ref,), entry.direction, int(ancillary),
+        gaps.append(CostGap(question, _excerpt(detail, 1800), (entry.lines[0].source_ref,), entry.direction, 0,
                             entry.units, single.frequency if single else None,
                             subject=subject, expiry=str(entry.expiry), line_label=single.label if single else ""))
 

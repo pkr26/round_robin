@@ -337,6 +337,8 @@ export interface components {
             term_months?: number | null;
             /** Start Month */
             start_month?: number | null;
+            /** Quote Date */
+            quote_date?: string | null;
         };
         /** DecisionReport */
         DecisionReport: {

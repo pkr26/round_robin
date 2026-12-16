@@ -11,6 +11,7 @@ from round_robin.database.models import Attempt, Event, EvidenceRecord, Step, ut
 from round_robin.database.services import append_event, canonical_hash
 from round_robin.orchestration.protocol import pinned_policy
 from round_robin.reports.read_adapters import read_stored_evidence
+from round_robin.reports.readiness import applicable, expired_sources, quote_lines
 from round_robin.schemas.discussion import DiscussionIssue, ScopedAssessment
 from .claims import ClaimRejected
 
@@ -332,22 +333,22 @@ def assessment_target(run, target_type, option_id, requirement_id=None):
 
 
 def assessment_expiry(brief, target_type, option_id, reference_ids, valid_until):
-    """Earliest inclusive date on the attestation or the quote terms it relies on."""
+    """Earliest inclusive date on the attestation or the applicable quote lines it relies on. A not-applicable line is
+    left out of every total, so its date is never read (reports/readiness.py; prior-audit-recheck-a-7)."""
     expiries = [valid_until] if valid_until else []
     refs = set(reference_ids)
     for option in brief.get("options", []):
         covers_option = target_type == "option_costs" and option["id"] == option_id
         for component in option.get("cost_components", []):
-            if covers_option or component["source_ref"] in refs:
+            if (covers_option or component["source_ref"] in refs) and applicable(component.get("status", "included")):
                 if expiry := component.get("quote_valid_until"):
                     expiries.append(expiry)
     return min(expiries, default=None)
 
 
 def expired_quote_refs(brief, as_of):
-    today = as_of.isoformat()
-    return {component["source_ref"] for option in brief.get("options", []) for component in option.get("cost_components", [])
-            if component.get("quote_valid_until") and component["quote_valid_until"] < today}
+    """The quote sources that an expired applicable line cites (reports/readiness.py expired_sources)."""
+    return set(expired_sources(quote_lines(brief), as_of))
 
 
 def current_packet_sources(brief, evidence, calculations, claims, as_of):

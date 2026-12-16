@@ -119,7 +119,8 @@ test.each([
   await mount();
   expect(screen.getByText(label, {selector: '.live-pill'})).toHaveClass(historical ? 'caution' : 'positive');
   const note = screen.getByText(/Assessed as of 2027-02-09/);
-  expect(note).toHaveTextContent('Earliest evidence expiry: 2027-02-10');
+  // The saved validity: the earliest quote, freshness-window, attestation or deadline date (docs/adr/0018).
+  expect(note).toHaveTextContent('Valid through: 2027-02-10');
   if (historical) expect(note).toHaveTextContent('Saved assessment:');
 });
 
@@ -128,6 +129,150 @@ test.each(['ready_to_choose', 'no_feasible_option'])('qualifies an undated histo
   await mount();
   expect(screen.getByText('Historical readiness')).toHaveClass('caution');
   expect(screen.getByText(/Assessment date unavailable/)).toHaveTextContent('Saved assessment:');
+});
+
+// prior-audit-recheck-a-1 (docs/adr/0018): a report published since comparable_cost_choices_v5 holds only through its
+// evidence_valid_through, the earliest of its quote dates' validity, its undated quotes' 30-day freshness window and its
+// deadline. The kit probe probe_frontend_pill.test.tsx reopened a ready report with none of them and kept it ready.
+function readyReport(validThrough: string | null, deadline: string | null) {
+  Object.assign(model.snapshot.report, { readiness: 'ready_to_choose', valuation_date: '2026-12-01', valuation_timezone: 'America/Phoenix',
+    evidence_valid_through: validThrough, simulated: false, fictional: false });
+  model.snapshot.report.usage.simulated = false;
+  model.snapshot.brief.deadline = deadline;
+}
+
+test.each([
+  ['2026-12-01T19:00:00Z', '2026-12-15', '2026-12-15', 'Ready within the stated scope', 'positive', ''],
+  ['2026-12-15T19:00:00Z', '2026-12-15', '2026-12-15', 'Ready within the stated scope', 'positive', ''],
+  ['2026-12-16T19:00:00Z', '2026-12-15', '2026-12-15', 'Deadline passed', 'caution', 'Its deadline, 2026-12-15, has passed. Confirm a new deadline'],
+  ['2027-11-29T19:00:00Z', '2026-12-15', '2026-12-15', 'Deadline passed', 'caution', 'Its deadline, 2026-12-15, has passed.'],
+  ['2026-12-31T19:00:00Z', '2026-12-31', null, 'Ready within the stated scope', 'positive', ''],
+  ['2027-01-01T19:00:00Z', '2026-12-31', null, 'Evidence needs renewal', 'caution', 'Recheck the dated evidence in a follow-up'],
+  ['2027-11-29T19:00:00Z', '2026-12-31', '2027-03-01', 'Evidence needs renewal', 'caution', 'Recheck the dated evidence in a follow-up'],
+] as const)('a ready report valid through its dated inputs, reopened at %s (valid through %s, deadline %s), shows %s', async (instant, validThrough, deadline, label, tone, advice) => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse(instant));
+  readyReport(validThrough, deadline);
+  await mount();
+  expect(screen.getByText(label, { selector: '.live-pill' })).toHaveClass(tone);
+  const note = screen.getByText(/Assessed as of 2026-12-01/);
+  expect(note).toHaveTextContent(`Valid through: ${validThrough}.`);
+  if (advice) expect(note).toHaveTextContent(advice); else expect(note).not.toHaveTextContent('Saved assessment:');
+});
+
+test('a conditional report published after its deadline names the passed deadline among its conditions', async () => {
+  const passed = 'Deadline passed: the decision deadline, 2026-11-20, is before this valuation date, 2026-11-29. Confirm a new deadline, or that the choice can still be completed in time, in a follow-up.';
+  Object.assign(model.snapshot.report, { readiness: 'conditional', valuation_date: '2026-11-29', valuation_timezone: 'America/Phoenix',
+    evidence_valid_through: '2026-11-20', readiness_reasons: [passed] });
+  model.snapshot.report.recommendation = { ...model.snapshot.report.recommendation, option_id: 'option_a', option_label: null, conditions: [passed] };
+  model.snapshot.brief.deadline = '2026-11-20';
+  await mount();
+  expect(screen.getByText('Deadline passed', { selector: '.live-pill' })).toHaveClass('caution');
+  expect(screen.getByText(passed, { selector: 'li' })).toBeVisible();
+  expect(screen.getByText(passed, { selector: 'p' })).toBeVisible();
+});
+
+test('each quote line takes a quote date and a valid-through date that the draft saves and shows again', async () => {
+  await mount(false);
+  const line = (label: string) => within(screen.getByRole('group', { name: 'Candidate 1' })).getByLabelText(label);
+  expect(line('Upfront purchase quote date')).toHaveValue(''); expect(line('Upfront purchase quote valid through')).toHaveValue('');
+  fireEvent.change(line('Upfront purchase quote date'), { target: { value: '2026-12-01' } });
+  fireEvent.change(line('Upfront purchase quote valid through'), { target: { value: '2026-12-31' } });
+  expect(line('Upfront purchase quote valid through')).toHaveAttribute('min', '2026-12-01');
+  await click('Save draft');
+  const drafts = () => vi.mocked(api.sendCommand).mock.calls.filter(call => call[1].endsWith('/draft')).map(call => (call[2] as any).brief as api.DraftBrief);
+  const saved = drafts().at(-1)!;
+  expect(saved.options[0].cost_components[0]).toMatchObject({ quote_date: '2026-12-01', quote_valid_until: '2026-12-31' });
+  expect(saved.options.flatMap(item => item.cost_components).filter(cost => 'quote_date' in cost)).toHaveLength(1);
+  expect(validateDraft(saved)).toBe(true);
+  // The server's saved draft comes back into the editor with both dates.
+  expect(model.meeting.draft.options[0].cost_components[0]).toMatchObject({ quote_date: '2026-12-01', quote_valid_until: '2026-12-31' });
+  expect(line('Upfront purchase quote date')).toHaveValue('2026-12-01'); expect(line('Upfront purchase quote valid through')).toHaveValue('2026-12-31');
+  // A cleared quote date leaves the field out, as the server saves an undated line; a cleared valid-through date is null.
+  fireEvent.change(line('Upfront purchase quote date'), { target: { value: '' } });
+  fireEvent.change(line('Upfront purchase quote valid through'), { target: { value: '' } });
+  await click('Save draft');
+  const cleared = drafts().at(-1)!.options[0].cost_components[0];
+  expect('quote_date' in cleared).toBe(false); expect(cleared.quote_valid_until).toBeNull();
+});
+
+test('a not-applicable line takes no quote dates, and a quote valid only until before its own date is never saved', async () => {
+  model.meeting.draft.options[0].cost_components[1].status = 'not_applicable';
+  await mount(false); vi.useFakeTimers();
+  const group = screen.getByRole('group', { name: 'Candidate 1' });
+  expect(within(group).getByLabelText('Monthly supplies and service quote date')).toBeDisabled();
+  expect(within(group).getByLabelText('Monthly supplies and service quote valid through')).toBeDisabled();
+  fireEvent.change(within(group).getByLabelText('Upfront purchase quote date'), { target: { value: '2026-12-31' } });
+  fireEvent.change(within(group).getByLabelText('Upfront purchase quote valid through'), { target: { value: '2026-12-01' } });
+  const message = 'A quote line cannot be valid only until a day before its quote date.';
+  expect(screen.getByText(message)).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(701); });
+  fireEvent.submit(screen.getByRole('button', { name: 'Save draft' }).closest('form')!); await act(async () => {});
+  expect(vi.mocked(api.sendCommand).mock.calls.some(call => call[1].endsWith('/draft'))).toBe(false);
+  expect(screen.getAllByText(message)).toHaveLength(2);
+});
+
+test('a line with inverted quote dates saves once it is not applicable, whose dates are never read, and blocks saving again once included', async () => {
+  await mount(false); vi.useFakeTimers();
+  const group = screen.getByRole('group', { name: 'Candidate 1' });
+  const field = (label: string) => within(group).getByLabelText(`Monthly supplies and service ${label}`);
+  const drafts = () => vi.mocked(api.sendCommand).mock.calls.filter(call => call[1].endsWith('/draft')).map(call => (call[2] as any).brief as api.DraftBrief);
+  const message = 'A quote line cannot be valid only until a day before its quote date.';
+  fireEvent.change(field('quote date'), { target: { value: '2026-12-31' } });
+  fireEvent.change(field('quote valid through'), { target: { value: '2026-12-01' } });
+  expect(screen.getByText(message)).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(701); });
+  expect(drafts()).toHaveLength(0);
+  fireEvent.change(field('treatment'), { target: { value: 'not_applicable' } });
+  expect(screen.queryByText(message)).not.toBeInTheDocument();
+  expect(field('quote date')).toBeDisabled(); expect(field('quote valid through')).toBeDisabled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(701); });
+  expect(drafts()).toHaveLength(1);
+  expect(drafts()[0].options[0].cost_components[1]).toMatchObject({ status: 'not_applicable', quote_date: '2026-12-31', quote_valid_until: '2026-12-01' });
+  fireEvent.change(field('treatment'), { target: { value: 'included' } });
+  expect(screen.getByText(message)).toBeVisible();
+  expect(field('quote date')).toBeEnabled(); expect(field('quote valid through')).toBeEnabled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(701); });
+  expect(drafts()).toHaveLength(1);
+});
+
+test('the attestation Valid through defaults to the earliest quote expiry still to come on the target option', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-01T19:00:00Z'));
+  model.snapshot.report.simulated = false;
+  const [upfront, monthly, installation] = model.snapshot.brief.options[0].cost_components;
+  Object.assign(upfront, { quote_valid_until: '2026-11-30' });
+  Object.assign(monthly, { quote_valid_until: '2027-01-15' });
+  Object.assign(installation, { quote_valid_until: '2026-12-20', status: 'not_applicable' });
+  model.snapshot.brief.options[0].cost_components.push({ ...upfront, id: 'cost_a_support', label: 'Support', quote_valid_until: '2026-12-31' });
+  const target = (option_id: string, hash: string) => ({ target_type: 'option_costs', option_id, requirement_id: null, target_hash: hash.repeat(64), label: `${option_id} costs`, reference_ids: ['evidence_quote'] });
+  readOverride = path => path.endsWith('/assessments') ? { targets: [target('option_a', 'a'), target('option_b', 'b')] } : undefined;
+  await mount();
+  fireEvent.click(screen.getByRole('tab', { name: 'Evidence' }));
+  await screen.findByText('Record your evidence check');
+  edit('Scope of your check', '0');
+  expect(screen.getByLabelText('Valid through')).toHaveValue('2026-12-31');
+  edit('Scope of your check', '1');
+  expect(screen.getByLabelText('Valid through')).toHaveValue('');
+  edit('Scope of your check', '0'); edit('Valid through', '2026-12-10');
+  edit('What you checked and its limits', 'I checked the current supplier quote and all applicable charges.');
+  await click('Save my scoped attestation');
+  expect(api.sendCommand).toHaveBeenCalledWith(expect.stringContaining('assessment:'), expect.stringContaining('/assessments'), expect.objectContaining({ valid_until: '2026-12-10' }));
+});
+
+test('the attestation Valid through defaults to a quote valid through today, as the brief\'s timezone counts it', async () => {
+  // 05:00 UTC on 2 December is still 1 December in Phoenix, the brief's timezone: a quote valid through 1 December is
+  // still current there, so it is the default (prior-audit-recheck-a-1).
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-02T05:00:00Z'));
+  model.snapshot.report.simulated = false;
+  const [upfront, monthly] = model.snapshot.brief.options[0].cost_components;
+  Object.assign(upfront, { quote_valid_until: '2026-12-01' });
+  Object.assign(monthly, { quote_valid_until: '2027-01-15' });
+  const target = { target_type: 'option_costs', option_id: 'option_a', requirement_id: null, target_hash: 'a'.repeat(64), label: 'option_a costs', reference_ids: ['evidence_quote'] };
+  readOverride = path => path.endsWith('/assessments') ? { targets: [target] } : undefined;
+  await mount();
+  fireEvent.click(screen.getByRole('tab', { name: 'Evidence' }));
+  await screen.findByText('Record your evidence check');
+  edit('Scope of your check', '0');
+  expect(screen.getByLabelText('Valid through')).toHaveValue('2026-12-01');
 });
 
 test('scoped attestation submits exact saved target and remains separate from inference', async () => {

@@ -17,6 +17,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import HRFlowable, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 from .insights import comparison_blocker_note
+from .readiness import QUOTE_FRESHNESS_DAYS, freshness_policy
 
 MAX_EXPORT_BYTES = 10 * 1024 * 1024
 _FONT_LOCK = threading.Lock()
@@ -116,14 +117,24 @@ def describe_constraint(item: dict, *, include_provenance: bool = True, referenc
     return result
 
 
-def valuation_note(report: dict) -> str:
+def valuation_note(report: dict, *, version: str | None = None) -> str:
+    """The export's sentence on when the report was assessed and how long it holds. ``version`` is the report's
+    algorithm_policy_version, given when ``report`` holds Markdown-escaped values (report_markdown); otherwise it is read
+    from ``report``."""
     day = report.get("valuation_date")
     if not day:
         return "Historical assessment. The valuation date was not recorded."
     note = f"Assessed as of {day} ({report['valuation_timezone']})."
-    if report.get("evidence_valid_through"):
-        note += f" Earliest evidence expiry: {report['evidence_valid_through']}. Recheck dated evidence after this date."
-    return note
+    if not report.get("evidence_valid_through"):
+        return note
+    if freshness_policy(version if version is not None else report.get("algorithm_policy_version")):
+        # Since comparable_cost_choices_v5 the date is the last day the report's readiness holds (reports/readiness.py
+        # assess_freshness; docs/adr/0018), so the note says where it comes from.
+        return (note + f" Valid through: {report['evidence_valid_through']}. It is the earliest of its quotes' valid-through dates, the last "
+                f"day of the {QUOTE_FRESHNESS_DAYS}-day freshness window of any quote without one, its owner attestations' valid-through "
+                "dates and its deadline; recheck them after this date.")
+    # An earlier report is read as published (docs/adr/0012): its date is only its earliest quote or attestation expiry.
+    return note + f" Earliest evidence expiry: {report['evidence_valid_through']}. Recheck dated evidence after this date."
 
 
 def outstanding_questions(report: dict) -> str:
@@ -161,11 +172,12 @@ def report_markdown(report: dict, *, title: str, sources: list[dict]) -> str:
     # Report structure is ours; every interpolated value remains literal text.
     # A blockquote alone does not neutralize Markdown images or raw HTML.
     cost_note = comparison_blocker_note(report.get("decision_insights", {}), report.get("comparison", []))
+    version = report.get("algorithm_policy_version")
     report = _markdown_values(report)
     sources = _markdown_values(sources)
     title = markdown_literal(title)
     recommendation = report.get("recommendation")
-    lines = [f"# {title}", "", f"Saved report {report.get('id', 'unknown')} | version {report.get('version')} | event cutoff {report.get('event_cutoff')}", "", "SIMULATED: no provider calls or independently validated conclusions." if report.get("simulated") or report.get("fictional") else "Provider-supported decision brief; scope and caveats remain applicable.", "", f"Execution: {report.get('execution_status', 'unknown')}", f"Decision readiness at assessment: {report.get('readiness') or 'unavailable'}", valuation_note(report), "", "## Recommendation", *recommendation_lines(report, markdown_literal(cost_note) if cost_note else None), ""]
+    lines = [f"# {title}", "", f"Saved report {report.get('id', 'unknown')} | version {report.get('version')} | event cutoff {report.get('event_cutoff')}", "", "SIMULATED: no provider calls or independently validated conclusions." if report.get("simulated") or report.get("fictional") else "Provider-supported decision brief; scope and caveats remain applicable.", "", f"Execution: {report.get('execution_status', 'unknown')}", f"Decision readiness at assessment: {report.get('readiness') or 'unavailable'}", valuation_note(report, version=version), "", "## Recommendation", *recommendation_lines(report, markdown_literal(cost_note) if cost_note else None), ""]
     if isinstance(recommendation, dict) and recommendation.get("conditions"):
         lines += ["Conditions:", *[f"- {condition}" for condition in recommendation["conditions"]], ""]
     for key, heading in [("readiness_reasons", "Readiness basis"), ("main_reasons", "Reasons"), ("essential_dependencies", "Essential dependencies"), ("dissent", "Dissent and unresolved objections"), ("issues", "Complete objection and resolution ledger"), ("evidence_assessments", "Scoped evidence assessments"), ("change_summary", "Changes from the parent version")]:

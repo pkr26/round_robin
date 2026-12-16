@@ -85,7 +85,9 @@ def test_the_report_ranks_both_offers_and_states_the_scope_instead_of_a_blocker(
     assert report["main_reasons"][1] == (SCOPE + " A requirement that does not apply to an option counts as met for the cost ranking, "
                                          "as it does for readiness.")
     assert not any("common cost ranking is unavailable" in reason for reason in report["main_reasons"])
-    assert report["algorithm_policy_version"] == "comparable_cost_choices_v4"
+    # Published under the rules in force, which include v4's (later versions keep it: x-prior-audit-recheck-a-1 made v5).
+    assert report["algorithm_policy_version"] == reporting.ALGORITHM_POLICY_VERSION
+    assert int(reporting.ALGORITHM_POLICY_VERSION.rsplit("_v", 1)[1]) >= 4
     assert "not applicable to an option counts as met" in ranking["limitations"][0]
     assert "Amber on-site printer costs USD 240 less at this horizon." in report["tradeoff"]
     assert "before ranking these options" not in json.dumps(report)

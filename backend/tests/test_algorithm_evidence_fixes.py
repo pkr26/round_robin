@@ -28,6 +28,9 @@ def live_report(*, audit_result="pass", audit_refs=None, synthesis_result="pass"
     brief = complete_brief(valid_until=quote_valid_until).model_dump(mode="json")
     brief["options"] = brief["options"][:2]
     brief["hard_requirements"] = [{"id": "requirement_feature", "description": "Required feature", "metric": "manual", "operator": "manual", "origin": "user_supplied"}]
+    # No deadline: these reports are published on the real clock, and the sample brief's fixed deadline would make their
+    # readiness depend on the day the suite runs (reports/readiness.py; docs/adr/0018).
+    brief["deadline"] = None
     for option in brief["options"]:
         for component in option["cost_components"]:
             component["source_ref"] = "evidence_cost"

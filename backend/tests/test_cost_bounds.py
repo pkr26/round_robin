@@ -148,14 +148,21 @@ def test_a_known_current_discount_lowers_the_bound_by_its_amount():
     line("option_x", "discount", None, label="Trade-in credit"),
     line("option_x", "discount", None, label="Trade-in credit", status="excluded"),
     line("option_x", "discount", "100", label="Trade-in credit", valid_until=PAST),
-    line("option_x", "discount", None, label="Trade-in credit", status="not_applicable", valid_until=PAST),
-], ids=["unknown", "excluded", "expired", "expired-not-applicable"])
+], ids=["unknown", "excluded", "expired"])
 def test_an_open_unknown_excluded_or_expired_discount_leaves_no_lower_limit(discount):
     complete = standard(upfront="5000", recurring="0", installation="0", maintenance="0", tax_delivery="0")
     bounds = bounds_of(*complete, discount)
     assert bounds.subtotal == Decimal("5000.00") and bounds.lower is None
     # Only the discount is open, and it can only lower the total.
     assert bounds.upper == Decimal("5000.00")
+
+
+def test_an_expired_date_on_a_not_applicable_discount_opens_nothing():
+    """A not-applicable line is left out of every total, so its dates are never read and the complete total stays exact
+    (prior-audit-recheck-a-7; docs/adr/0018). Until x-prior-audit-recheck-a-1 the renewal of such a line was open."""
+    complete = standard(upfront="5000", recurring="0", installation="0", maintenance="0", tax_delivery="0")
+    bounds = bounds_of(*complete, line("option_x", "discount", None, label="Trade-in credit", status="not_applicable", valid_until=PAST))
+    assert (bounds.subtotal, bounds.lower, bounds.upper, bounds.open) == (Decimal("5000.00"), Decimal("5000.00"), Decimal("5000.00"), ())
 
 
 def test_a_discount_with_zero_quantity_cannot_move_the_total():
@@ -419,7 +426,9 @@ def settle(option: dict, draw_amount, *, lowest: bool) -> dict:
     state each missing standard charge. ``lowest`` prices every one of them at zero."""
     settled = deepcopy(option)
     for part in settled["cost_components"]:
-        expired = part["quote_valid_until"] is not None and date.fromisoformat(part["quote_valid_until"]) < AS_OF
+        # A not-applicable line stays not applicable whatever its dates (prior-audit-recheck-a-7; docs/adr/0018).
+        expired = (part["status"] != "not_applicable" and part["quote_valid_until"] is not None
+                   and date.fromisoformat(part["quote_valid_until"]) < AS_OF)
         if expired or part["status"] == "excluded" or (part["status"] == "included" and part["amount"] is None):
             part.update(status="included", amount="0" if lowest else draw_amount(), unknown_reason=None, quote_valid_until=None)
     present = {part["kind"] for part in settled["cost_components"]}
