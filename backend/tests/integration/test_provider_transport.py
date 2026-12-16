@@ -1,5 +1,6 @@
 """Actual loopback TLS evidence for model-provider absolute deadlines."""
 
+import json
 import os
 import ssl
 import time
@@ -55,4 +56,32 @@ def test_model_call_total_deadline_survives_actual_tls_drip(monkeypatch, tls_fil
         elapsed = time.monotonic() - began
     assert error.value.code == "timeout" and error.value.may_have_sent
     assert .15 <= elapsed < .9, f"A 250 ms total deadline took {elapsed:.3f} seconds"
+    assert destinations == [("127.0.0.1", 443)] and observed["connections"] == 1
+
+
+def test_a_rate_limit_whose_reset_headers_fill_a_header_block_returns_within_its_total_deadline(monkeypatch, tls_files):
+    """The classifier reads an error response after it has arrived, where the transport's total deadline no longer applies
+    (providers/error_classifier.py; real-llm-robustness-10). Three x-ratelimit-reset-* headers of 30,000 digits each, about
+    90 KB and inside httpcore's 100 KiB header limit, must not hold a call with a 2 s total deadline past it."""
+    from dataclasses import replace
+    body = json.dumps({"error": {"message": "Rate limit reached for requests.", "type": "requests", "param": None, "code": "rate_limit_exceeded"}}).encode()
+    resets = b"".join(f"{name}: {'1' * 30_000}\r\n".encode() for name in ("x-ratelimit-reset-requests", "x-ratelimit-reset-tokens", "x-ratelimit-reset-project-tokens"))
+    response = (b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\n" + resets
+                + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+    assert 90_000 < len(response) - len(body) < 100 * 1024
+    with tls_server(tls_files, response=response) as (port, observed, _):
+        destinations, context = fixture_transport(monkeypatch, port, tls_files[0])
+        monkeypatch.setattr("round_robin.providers.http.DeadlineHTTPTransport", lambda deadline: DeadlineHTTPTransport(deadline, ssl_context=context))
+        adapter = HTTPProvider("openai", configuration("openai"), api_key="synthetic")
+        original_payload = adapter._payload
+        def local_payload(request):
+            _, headers, payload = original_payload(request)
+            return "https://example.com/facts", headers, payload
+        monkeypatch.setattr(adapter, "_payload", local_payload)
+        began = time.monotonic()
+        with pytest.raises(ProviderFailure) as error:
+            adapter.generate(replace(packet(), timeout_seconds=2))
+        elapsed = time.monotonic() - began
+    assert (error.value.code, error.value.retryable, error.value.retry_after) == ("rate_limit", True, None)
+    assert elapsed < 2, f"A call with a 2 s total deadline returned after {elapsed:.1f} seconds"
     assert destinations == [("127.0.0.1", 443)] and observed["connections"] == 1

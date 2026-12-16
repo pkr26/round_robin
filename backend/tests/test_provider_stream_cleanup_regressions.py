@@ -108,7 +108,8 @@ def test_primary_rate_limit_survives_secondary_cleanup_failure(provider, when):
     sends = []
     class Body:
         def __iter__(self):
-            yield b'{}'
+            # OpenAI's documented rate-limit body: a 429 that names no rate limit is an exhausted quota (real-llm-robustness-10).
+            yield b'{"error": {"message": "Rate limit reached.", "type": "requests", "code": "rate_limit_exceeded"}}'
         def close(self):
             if when == "stream_close":
                 raise OSError("SECRET_CLEANUP")

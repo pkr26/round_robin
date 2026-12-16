@@ -282,8 +282,9 @@ def test_an_error_response_is_not_billed_only_where_its_vendor_says_so(provider,
     """Acceptance (2). Google's billing FAQ says an HTTP 4xx or 5xx error bills nothing, so a Google error carrying Google's
     own error body settles at zero as not billed. OpenAI's and Anthropic's references do not say, so their errors stay
     possibly billed. How each failure is classified and retried does not change."""
-    body = {"google": lambda: google_error(status), "anthropic": lambda: anthropic_error(status, "api_error"),
-            "openai": lambda: openai_error(status, "server_error")}[provider]
+    # A 429 carries each vendor's documented rate-limit body, so it stays a rate limit (real-llm-robustness-10).
+    body = {"google": lambda: google_error(status), "anthropic": lambda: anthropic_error(status, "rate_limit_error" if status == 429 else "api_error"),
+            "openai": lambda: openai_error(status, "rate_limit_exceeded" if status == 429 else "server_error")}[provider]
     failure = adapter_failure(provider, lambda request: body())
     expected = {408: "timeout", 409: "transient", 429: "rate_limit", 401: "authentication", 403: "authentication", 404: "model_unavailable"}.get(
         status, "transient" if status >= 500 else "provider_rejected_request")

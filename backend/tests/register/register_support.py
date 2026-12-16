@@ -770,11 +770,24 @@ def start_live_meeting(client, brief: DraftBrief | None = None) -> str:
     return started.json()["id"]
 
 
-def http_advisers(configuration: dict) -> dict:
+def vendor_configuration(**updates) -> dict:
+    """A funded live run configuration (live_configuration) in which each vendor has a configured model, its capabilities
+    and synthetic prices, so the real adapters (http_advisers) send a seeded run's calls to all three."""
+    configuration = live_configuration(anthropic_api_version="2026-10-21", **updates)
+    for provider in PROVIDERS:
+        configuration["models"][provider] = f"configured-{provider}-model"
+        configuration["capabilities"][provider] = {"structured_text": True, "context_window_tokens": 400000}
+        configuration["pricing"][provider] = {"version": "synthetic-prices", "input_usd_per_million": "2", "output_usd_per_million": "10",
+                                              "billable_output_bound_tokens": 4096, "reasoning_exposure_bounded": True}
+    return configuration
+
+
+def http_advisers(configuration: dict, respond=None) -> dict:
     """The real adapters (providers/http.py HTTPProvider: the request builder, the conservative bound, the response
     extraction, validate_output and the cost) over httpx.MockTransport, so nothing leaves the process. Each vendor answers
     in its own response shape with a minimal valid answer that cites the first reference it was given, and reports 100
-    input and 50 output tokens."""
+    input and 50 output tokens. ``respond(provider, stage, n)``, when given, is asked first for the vendor's n-th call of a
+    stage (n counts from 1) and may return the httpx.Response the vendor sends instead."""
     import httpx
 
     from round_robin.providers.http import HTTPProvider
@@ -782,11 +795,17 @@ def http_advisers(configuration: dict) -> dict:
     adapter_configuration = {**configuration, "mode": "live"}
 
     def vendor(provider):
+        calls = Counter()
+
         def answer(request):
             body = json.loads(request.content)
             text = (body["input"][0]["content"] if provider == "openai" else body["messages"][0]["content"] if provider == "anthropic"
                     else body["contents"][0]["parts"][0]["text"])
             packet = json.loads(text)
+            calls[packet["stage"]] += 1
+            scripted = respond(provider, packet["stage"], calls[packet["stage"]]) if respond is not None else None
+            if scripted is not None:
+                return scripted
             output = ProviderOutput(summary=f"Synthetic {packet['stage']} answer from {provider}, naming the decision and its uncertainty.",
                                     recommendation_option_id=packet["brief"]["options"][0]["id"], reference_ids=packet["allowed_reference_ids"][:1],
                                     questions=[], assumptions=["Synthetic test only."], constraints=[],

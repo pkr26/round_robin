@@ -56,7 +56,9 @@ def test_http_errors_do_not_hide_automatic_retries(status, code, retryable):
     requests = []
     def send(request):
         requests.append(request)
-        return httpx.Response(status, headers={"retry-after": "7"}, json={"error": {"message": "private-sentinel-error"}})
+        # A 429 carries OpenAI's documented rate-limit code; one that names none is an exhausted quota (real-llm-robustness-10).
+        error = {"message": "private-sentinel-error", **({"type": "requests", "code": "rate_limit_exceeded"} if status == 429 else {})}
+        return httpx.Response(status, headers={"retry-after": "7"}, json={"error": error})
     adapter = HTTPProvider("openai", configuration("openai"), transport=httpx.MockTransport(send), api_key="synthetic")
     with pytest.raises(ProviderFailure) as error:
         adapter.generate(packet())

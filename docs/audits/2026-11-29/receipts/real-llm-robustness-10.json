@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "entry": "real-llm-robustness-10",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_providers.py::test_provider_retry_hints_are_honoured_and_an_exhausted_quota_is_never_retried",
+  "legacy_check": null,
+  "closed_by": "x-real-llm-robustness-10",
+  "inputs": {
+    "sha256": "68721cc4e0c8d172565d644daa8a2e156d193ba5f96a6db7adaf4c1ad9b694a8",
+    "files": 1279
+  },
+  "recorded_at": "2026-12-16T14:51:07+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_providers.py::test_provider_retry_hints_are_honoured_and_an_exhausted_quota_is_never_retried"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T14:49:09+00:00",
+      "seconds": 2.208,
+      "nodes": {
+        "backend/tests/register/test_register_providers.py::test_provider_retry_hints_are_honoured_and_an_exhausted_quota_is_never_retried": "passed"
+      },
+      "files": {},
+      "output_sha256": "3eaa20f75a56014d9819b5b46bd7270b736b234b6ceff23a5cdd7611b91195c8",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (46 expected-failure, 1 requires-live-conformance, 239 needs-port, 55 needs-reproduction, 28 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 6 (6 requires-live-conformance); legacy checks 0\n1 passed in 1.93s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "-> code=rate_limit retryable=True retry_after=37.0 may_have_sent=True sends=1",
+        "--require",
+        "-> plan_recovery: retry=True delay=37.0 fallback_provider=None",
+        "--require",
+        "-> code=transient retryable=True retry_after=30.0 may_have_sent=True sends=1",
+        "--require",
+        "-> code=transient retryable=True retry_after=20.0 may_have_sent=True sends=1",
+        "--require",
+        "-> code=rate_limit retryable=True retry_after=3600.0 may_have_sent=True sends=1",
+        "--require",
+        "-> code=credit_exhausted retryable=False retry_after=None may_have_sent=True sends=1",
+        "--require",
+        "OpenAI 429 insufficient_quota (billing): run=completed/protocol_complete; synthesis/audit steps=[('synthesis', 'anthropic', 'succeeded', 2, None), ('audit', 'openai', 'succeeded', 1, None)]",
+        "--forbid",
+        "retry_after=3.0",
+        "--forbid",
+        "retry_after=3 ",
+        "--forbid",
+        "delay=3.0",
+        "--forbid",
+        "delay=3 ",
+        "--forbid",
+        "delay=2.5",
+        "--forbid",
+        "synthesis_unavailable",
+        "--forbid",
+        "'failed', 2, 'rate_limit'",
+        "<kit>/probes/audit/verify/batch-real-llm-robustness-9/probe_f10.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T14:49:11+00:00",
+      "seconds": 1.324,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "b6ebc7bc26cc2f2449b685a6a344919a46f5fa7da656fc3204a6d91e4120d466",
+        "<kit>/probes/audit/verify/batch-real-llm-robustness-9/probe_f10.py": "d877ab21a9f6a41aebc94ec3eb26b02a72d5ce058403c657db8b8627c670cd89"
+      },
+      "output_sha256": "357a4a69b74b3f8f2fa177d4de905f75de1add99e116f30e9c253f67f07ce075",
+      "output_tail": "provider=None\n   OpenAI 503, retry-after: 20\n      -> code=transient retryable=True retry_after=20.0 may_have_sent=True sends=1\n      -> plan_recovery: retry=True delay=20.0 fallback_provider=None\n   OpenAI 429 rate_limit_exceeded, retry-after: 3600\n      -> code=rate_limit retryable=True retry_after=3600.0 may_have_sent=True sends=1\n      -> plan_recovery: retry=True delay=0 fallback_provider=anthropic\n   OpenAI 429 rate_limit_exceeded, x-ratelimit-reset-requests: 45s only\n      -> code=rate_limit retryable=True retry_after=45.0 may_have_sent=True sends=1\n      -> plan_recovery: retry=True delay=45.0 fallback_provider=None\n   OpenAI 429 insufficient_quota (billing)\n      -> code=credit_exhausted retryable=False retry_after=None may_have_sent=True sends=1\n      -> plan_recovery: retry=True delay=0 fallback_provider=anthropic\n   429 with HTTP-date retry-after\n      -> code=credit_exhausted retryable=False retry_after=None may_have_sent=True sends=1\n      -> plan_recovery: retry=True delay=0 fallback_provider=anthropic\n   HTTP 402 (for contrast)\n      -> code=credit_exhausted retryable=False retry_after=None may_have_sent=True sends=1\n      -> plan_recovery: retry=True delay=0 fallback_provider=anthropic\n\n== 3. end-to-end: the synthesizer (openai) keeps returning the same billing error\n   OpenAI 429 insufficient_quota (billing): run=completed/protocol_complete; synthesis/audit steps=[('synthesis', 'anthropic', 'succeeded', 2, None), ('audit', 'openai', 'succeeded', 1, None)]\n      attempts (provider, status, usage_certainty)=[('openai', 'unknown', 'unknown'), ('anthropic', 'succeeded', 'reported'), ('openai', 'succeeded', 'reported')]\n   HTTP 402 (for contrast): run=completed/protocol_complete; synthesis/audit steps=[('synthesis', 'anthropic', 'succeeded', 2, None), ('audit', 'openai', 'succeeded', 1, None)]\n      attempts (provider, status, usage_certainty)=[('openai', 'unknown', 'unknown'), ('anthropic', 'succeeded', 'reported'), ('openai', 'succeeded', 'reported')]"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "429 retry-after: 3600 (daily quota)              -> ProviderFailure('rate_limit', retryable=True, retry_after=3600.0",
+        "--require",
+        "429 insufficient_quota (no retry-after)          -> ProviderFailure('credit_exhausted', retryable=False, retry_after=None",
+        "--require",
+        "529 overloaded_error + retry-after: 30           -> ProviderFailure('transient', retryable=True, retry_after=30.0",
+        "--require",
+        "429 RESOURCE_EXHAUSTED retryDelay=37s (body only) -> ProviderFailure('rate_limit', retryable=True, retry_after=37.0",
+        "--require",
+        "429 retry-after: 20                              -> ProviderFailure('rate_limit', retryable=True, retry_after=20.0",
+        "--require",
+        "429 rate_limit_error retry-after: 15             -> ProviderFailure('rate_limit', retryable=True, retry_after=15.0",
+        "--forbid",
+        "retry_after=3.0",
+        "--forbid",
+        "retry_after=3,",
+        "<kit>/probes/audit/lenses/real-llm-robustness/probe_adapters.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T14:49:12+00:00",
+      "seconds": 0.338,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "b6ebc7bc26cc2f2449b685a6a344919a46f5fa7da656fc3204a6d91e4120d466",
+        "<kit>/probes/audit/lenses/real-llm-robustness/probe_adapters.py": "8efbf84bfdace219d82324e8924c4ee4b7543c48f87bf19770adade750a7eb79"
+      },
+      "output_sha256": "93d112bbfd8e51abd12c62ac24a57a764817721b07df727cbba8a6222c285414",
+      "output_tail": "iderFailure('rate_limit', retryable=True, retry_after=15.0, cost_usd=None, may_have_sent=True)\n  tool_use block + stop_reason tool_use            -> ProviderFailure('provider_stop', retryable=False, retry_after=None, cost_usd=0.0064, may_have_sent=True)\n  redacted_thinking + text                         -> OK  cost_usd=0.009  (None => usage 'unknown', reservation never settles)\n\n### google\n  text part with thoughtSignature                  -> OK  cost_usd=0.015  (None => usage 'unknown', reservation never settles)\n  thought part + text part                         -> OK  cost_usd=0.009  (None => usage 'unknown', reservation never settles)\n  MAX_TOKENS, no parts (thinking consumed)         -> ProviderFailure('truncated', retryable=True, retry_after=None, cost_usd=0.02648, may_have_sent=True)\n  promptFeedback.blockReason                       -> ProviderFailure('refusal', retryable=False, retry_after=None, cost_usd=0.006, may_have_sent=True)\n  finishReason SPII                                -> ProviderFailure('refusal', retryable=False, retry_after=None, cost_usd=0.006, may_have_sent=True)\n  finishReason missing (2.5 bug)                   -> ProviderFailure('provider_stop', retryable=False, retry_after=None, cost_usd=0.02648, may_have_sent=True)\n  implicit cache hit (cachedContentTokenCount)     -> OK  cost_usd=0.014  (None => usage 'unknown', reservation never settles)\n  429 RESOURCE_EXHAUSTED retryDelay=37s (body only) -> ProviderFailure('rate_limit', retryable=True, retry_after=37.0, cost_usd=None, may_have_sent=True)\n  503 UNAVAILABLE overloaded                       -> ProviderFailure('transient', retryable=True, retry_after=None, cost_usd=None, may_have_sent=True)\n  functionCall part only                           -> ProviderFailure('empty', retryable=True, retry_after=None, cost_usd=0.0064, may_have_sent=True)\n  two candidates, first truncated                  -> ProviderFailure('truncated', retryable=True, retry_after=None, cost_usd=0.01, may_have_sent=True)"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/providers/test_retry_hints.py",
+        "backend/tests/test_provider_retry_after_mutations.py",
+        "backend/tests/test_provider_outcomes.py",
+        "backend/tests/test_exhaustive_runtime_provider_boundaries.py",
+        "backend/tests/test_providers.py",
+        "backend/tests/test_provider_stream_cleanup_regressions.py",
+        "backend/tests/test_ledger_periods.py",
+        "backend/tests/test_recovery_delay_regressions.py",
+        "backend/tests/test_plan_recovery_fallback_regressions.py",
+        "backend/tests/test_minimum_viable_deadline.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T14:49:13+00:00",
+      "seconds": 42.724,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "89576dc61e0b5806f517396dc92b719781dd02abe1568083941a75eba1e87cd4",
+      "output_tail": "................................................................. [ 45%]\n........................................................................ [ 51%]\n........................................................................ [ 57%]\n........................................................................ [ 62%]\n........................................................................ [ 68%]\n........................................................................ [ 74%]\n........................................................................ [ 79%]\n........................................................................ [ 85%]\n........................................................................ [ 91%]\n........................................................................ [ 96%]\n......................................                                   [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (46 expected-failure, 1 requires-live-conformance, 239 needs-port, 55 needs-reproduction, 28 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 6 (6 requires-live-conformance); legacy checks 0\n1262 passed, 2 warnings in 42.17s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "env",
+        "ROUND_ROBIN_TEST_ALLOW_LOOPBACK=1",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/integration/test_provider_transport.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T14:49:55+00:00",
+      "seconds": 1.505,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "8b3e03d7ed7c36b3bbb6495ee44bf3cd9e8a5c35942d675d10e3995ed8b1a0f1",
+      "output_tail": "....                                                                     [100%]\naudit register: 369 entries (46 expected-failure, 1 requires-live-conformance, 239 needs-port, 55 needs-reproduction, 28 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 6 (6 requires-live-conformance); legacy checks 0\n4 passed in 1.30s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T14:49:57+00:00",
+      "seconds": 69.7,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "b0d4ac62157739443627bf10d8d4b7b747c219fbf33150487140374ecc01e651",
+      "output_tail": "stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\n== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_10b_protocol_release_while_a_meeting_awaits_input: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 6, 'execute': 12}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 9 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 9 chaos scenario(s) in 69.4s on 8 worker processes."
+    }
+  ]
+}

@@ -133,7 +133,15 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
     """The recovery for one failed call: a retry on the same provider, a moderator fallback, or none.
 
     ``resend_allowed`` is False when the same request may not be sent again (a truncated answer whose ladder can change
-    nothing, worker/tasks.py): a moderator role then moves to its next fallback provider, and any other role stops.
+    nothing, worker/tasks.py), and ``failure.retry_declined`` is set when the vendor said not to retry it (``x-should-retry:
+    false``, providers/error_classifier.py): either way a moderator role moves to its next fallback provider at once, and
+    any other role stops.
+
+    A retry waits as long as the vendor asked (``failure.retry_after``, never capped; providers/error_classifier.py), or
+    2.5 seconds when it named no wait, and is scheduled only when the call it sends still gets its stage's minimum viable
+    deadline after that wait (protocol.recovery_fits). When the vendor's wait does not fit, a moderator role moves to its
+    fallback provider at once and any other role makes no second call, rather than retrying sooner than the vendor allows
+    (real-llm-robustness-10; docs/adr/0019).
     """
     calls = step.calls if logical_calls is None else logical_calls
     claims = step.infrastructure_claims if logical_claims is None else logical_claims
@@ -153,15 +161,10 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
                              reserved_finish_seconds=run.configuration.get("finish_policy", {}).get("reserved_active_seconds", 190),
                              capacity_delay_seconds=capacity_delay_seconds, policy=pinned_policy(run.configuration))
 
-    if not failure.retryable or not resend_allowed:
-        # Moderator transport/config unavailability can use only the existing
-        # second call. Refusal never falls back to evade refusal. A truncated answer that its own provider could only be
-        # sent unchanged again moves to another provider instead, whose request differs. An account the vendor limited or
-        # disabled (Gemini PUP_LIMITED_DISABLED, providers/http.py STOP_REASONS) is unavailable like a refused key.
-        permanent_unavailable = failure.code in {"authentication", "credit_exhausted", "model_unavailable", "capability_unverified", "provider_configuration_invalid", "circuit_open", "account_restricted"}
-        if step.stage in {"intake", "synthesis", "audit"} and (permanent_unavailable or failure.retryable and not resend_allowed):
-            options = run.configuration.get("fallbacks", {}).get(step.stage, [])
-            for provider in options:
+    def fallback():
+        # A moderator role's next fallback provider, sent at once; any other role, or no fallback that fits, stops here.
+        if step.stage in {"intake", "synthesis", "audit"}:
+            for provider in run.configuration.get("fallbacks", {}).get(step.stage, []):
                 if provider != step.provider and provider in {"openai", "anthropic", "google"} and (step.stage != "audit" or provider != synthesizer):
                     permitted = fits(0)
                     if permitted is None:
@@ -170,6 +173,19 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
                         return Recovery(False)
                     return Recovery(True, 0, provider)
         return Recovery(False)
+
+    if not failure.retryable or not resend_allowed:
+        # Moderator transport/config unavailability can use only the existing
+        # second call. Refusal never falls back to evade refusal. A truncated answer that its own provider could only be
+        # sent unchanged again moves to another provider instead, whose request differs. An account the vendor limited or
+        # disabled (Gemini PUP_LIMITED_DISABLED, providers/http.py STOP_REASONS) is unavailable like a refused key, and so
+        # is an exhausted credit or quota, including any 429 that does not name a rate limit (providers/error_classifier.py).
+        # A failure whose retry the vendor declined (x-should-retry: false) is not sent to that provider again either, so a
+        # moderator role moves on at once, as for any request its provider would only refuse again (real-llm-robustness-10).
+        permanent_unavailable = failure.code in {"authentication", "credit_exhausted", "model_unavailable", "capability_unverified", "provider_configuration_invalid", "circuit_open", "account_restricted"}
+        if permanent_unavailable or getattr(failure, "retry_declined", False) or failure.retryable and not resend_allowed:
+            return fallback()
+        return Recovery(False)
     wait = failure.retry_after if failure.retry_after is not None else 2.5
     if not math.isfinite(wait) or wait < 0:
         wait = 2.5
@@ -177,5 +193,7 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
     if permitted is None:
         return Recovery(False, clock_regressed=True)
     if not permitted:
-        return Recovery(False)
+        # The wait the vendor asked for does not fit the time left before the stage's tail: never retry sooner than it
+        # allows. A moderator role moves to its fallback provider at once; a failure that named no wait stops as before.
+        return fallback() if failure.retry_after is not None else Recovery(False)
     return Recovery(True, wait)

@@ -43,7 +43,9 @@ def tls_files(tmp_path):
 
 
 @contextmanager
-def tls_server(files, *, mode="close_body"):
+def tls_server(files, *, mode="close_body", response=None):
+    """A disposable loopback TLS server for one request at a time. ``response``, when given, is sent whole once the request
+    has arrived with its body, in place of ``mode``'s answer."""
     certificate_path, key_path = files
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certificate_path, key_path)
@@ -79,7 +81,16 @@ def tls_server(files, *, mode="close_body"):
                     for header in request.split(b"\r\n"):
                         if header.lower().startswith(b"host:"):
                             observations["host"].append(header.partition(b":")[2].strip().decode("ascii"))
-                    if mode == "slow_headers":
+                    if response is not None:
+                        head, _, received = request.partition(b"\r\n\r\n")
+                        length = next((int(line.partition(b":")[2]) for line in head.split(b"\r\n") if line.lower().startswith(b"content-length:")), 0)
+                        while len(received) < length:
+                            chunk = stream.recv(65536)
+                            if not chunk:
+                                break
+                            received += chunk
+                        stream.sendall(response)
+                    elif mode == "slow_headers":
                         stream.sendall(b"HTTP/1.1 200 OK\r\n")
                         for byte in b"Content-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok":
                             if stop.wait(.035):

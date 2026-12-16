@@ -23,6 +23,7 @@ from round_robin.schemas.common import Contract
 from .base import (MAX_CONTRIBUTION_FOOTPRINT, MAX_INITIAL_PACKET_BYTES, MAX_OUTPUT_TOKENS_CEILING, MAX_PACKET_BYTES, OUTPUT_TOKENS, REASONING_EFFORTS,
                    REASONING_TOKENS, STAGE_REQUESTS, TRUNCATION_LADDER, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, default_effort,
                    packet_ceilings, validate_output)
+from .error_classifier import MAX_ERROR_BYTES, classify
 from .transport import DeadlineHTTPTransport, preserve_primary_http_error
 
 
@@ -85,7 +86,8 @@ OPENAI_CACHE_WRITE_MULTIPLIERS = {"ttl_30m_tokens": Decimal("1.25"), "ttl_12h_to
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 #: The HTTP error responses each vendor's published billing rules say are not charged, so the attempt settles at zero as
 #: not billed instead of as unknown exposure (budget-admission-1; docs/adr/0011). Only the vendor's own well-formed error
-#: body counts, read up to MAX_ERROR_BYTES, so an intermediary's error page stays possibly billed. Sources, read 2026-12-15:
+#: body counts, read up to MAX_ERROR_BYTES (providers/error_classifier.py, which classifies the same bytes), so an
+#: intermediary's error page stays possibly billed. Sources, read 2026-12-15:
 #: Google's Gemini API billing FAQ, "Am I charged for failed, blocked, or canceled requests?"
 #: (aistudio.google.com/docs/billing): an HTTP 4xx or 5xx error bills neither input nor output tokens, although it still
 #: counts against quota. Neither OpenAI's references (developers.openai.com/api/docs/guides/error-codes; the help centre's
@@ -93,7 +95,6 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 #: /about-claude/pricing) say whether an error response is billed, so theirs stay possibly billed: unknown exposure that
 #: counts in its own day and month and against the open-liability cap until a receipt or the period's statement settles it.
 NOT_BILLED_ERRORS = {"google": "every HTTP 4xx or 5xx response with a Google error body", "openai": None, "anthropic": None}
-MAX_ERROR_BYTES = 64 * 1024
 
 
 def _count(value: object) -> int | None:
@@ -374,51 +375,55 @@ class HTTPProvider:
                     pass
             raise
 
-    def _not_billed(self, response: httpx.Response) -> bool:
-        """Whether this error response is one the vendor's billing rules do not charge (NOT_BILLED_ERRORS): for Google, a
-        4xx or 5xx whose body is Google's own error object (``{"error": {"code": <the status>, "status": ..., "message":
-        ...}}``). The body is read up to MAX_ERROR_BYTES; one that is longer, unreadable or of another shape stays possibly
-        billed, and reading it never changes how the failure is classified or retried."""
-        if NOT_BILLED_ERRORS.get(getattr(self, "provider", None)) is None or not 400 <= response.status_code <= 599:
-            return False
+    @staticmethod
+    def _error_body(response: httpx.Response) -> bytes | None:
+        """The body of an error response, read once and never more than MAX_ERROR_BYTES of it, or None when it is longer,
+        declares an encoding other than identity (these requests ask for identity, and nothing is decoded) or breaks off
+        before its end, even when what arrived parses as a whole JSON document. Neither the classifier nor the billing
+        check reads a body that did not arrive whole, so an interrupted Google error stays possibly billed (docs/adr/0011)
+        and an interrupted 429 takes the safe default (docs/adr/0019). A failure while closing the stream after the whole
+        body arrived keeps it."""
+        if response.headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
+            return None
         chunks, count = [], 0
         try:
             for chunk in response.iter_bytes():
                 count += len(chunk)
                 if count > MAX_ERROR_BYTES:
-                    return False
+                    return None
                 chunks.append(chunk)
-            error = json.loads(b"".join(chunks)).get("error")
-        except (httpx.HTTPError, ValueError, AttributeError, RecursionError):
+        except (httpx.HTTPError, httpx.StreamError):
+            # httpx (0.28, Response.iter_raw and close) marks the response closed only after the last chunk, just before it
+            # closes the stream, so a response that is not closed broke off while its body was still arriving: a dropped
+            # connection, a short body or the call's total deadline (providers/transport.py).
+            if not response.is_closed:
+                return None
+        return b"".join(chunks)
+
+    def _not_billed(self, status: int, body: bytes | None) -> bool:
+        """Whether this error response is one the vendor's billing rules do not charge (NOT_BILLED_ERRORS): for Google, a
+        4xx or 5xx whose body is Google's own error object (``{"error": {"code": <the status>, "status": ..., "message":
+        ...}}``). A body that is longer than MAX_ERROR_BYTES, unreadable or of another shape stays possibly billed, and
+        this never changes how the failure is classified or retried."""
+        if NOT_BILLED_ERRORS.get(getattr(self, "provider", None)) is None or not 400 <= status <= 599 or body is None:
             return False
-        return (isinstance(error, dict) and type(error.get("code")) is int and error["code"] == response.status_code
+        try:
+            error = json.loads(body).get("error")
+        except (ValueError, AttributeError, RecursionError):
+            return False
+        return (isinstance(error, dict) and type(error.get("code")) is int and error["code"] == status
                 and isinstance(error.get("status"), str) and isinstance(error.get("message"), str))
 
     def _http_failure(self, response: httpx.Response) -> None:
-        status = response.status_code
-        not_billed = self._not_billed(response)
-        if status == 429:
-            try:
-                wait = float(response.headers.get("retry-after", "3"))
-            except ValueError:
-                wait = 3
-            raise ProviderFailure("rate_limit", retryable=True, retry_after=wait if 0 <= wait <= 600 else 3, not_billed=not_billed)
-        if status in {401, 403}:
-            raise ProviderFailure("authentication", not_billed=not_billed)
-        if status == 402:
-            raise ProviderFailure("credit_exhausted", not_billed=not_billed)
-        if status == 404:
-            raise ProviderFailure("model_unavailable", not_billed=not_billed)
-        # A request timeout (408) and a conflict (409: a lock timeout to OpenAI and Anthropic, whose error type is
-        # `conflict_error`, and google.rpc ABORTED, "retry at a higher level") are transient (IMPROVEMENT_PLAN 4.6), so they
-        # take the step's one retry rather than failing it. The OpenAI and Anthropic SDKs retry both, as they retry 429 and
-        # 5xx, and Google's retries 408 (openai-python and anthropic-sdk-python _base_client.py, python-genai _api_client.py
-        # and googleapis google/rpc/code.proto, read 2026-12-14).
-        if status == 408:
-            raise ProviderFailure("timeout", retryable=True, not_billed=not_billed)
-        if status == 409 or status >= 500:
-            raise ProviderFailure("transient", retryable=True, not_billed=not_billed)
-        raise ProviderFailure("provider_rejected_request", not_billed=not_billed)
+        """Raise the failure an HTTP error response is: its class and the wait the vendor asks for, read from the status,
+        the headers and the vendor's own error body (providers/error_classifier.py; real-llm-robustness-10, docs/adr/0019),
+        and whether its vendor's billing rules leave it unbilled. A 429 whose body does not name a rate limit is an
+        exhausted credit or quota, which no retry clears; a hinted wait is kept whole, and recovery decides whether it fits
+        (orchestration/policies.py plan_recovery); a retry the vendor declined (x-should-retry: false) is never sent to it."""
+        body = self._error_body(response)
+        verdict = classify(getattr(self, "provider", None), response.status_code, response.headers, body, now=time.time())
+        raise ProviderFailure(verdict.code, retryable=verdict.retryable, retry_after=verdict.retry_after,
+                              retry_declined=verdict.retry_declined, not_billed=self._not_billed(response.status_code, body))
 
     def _truncated(self, raw: dict, reason: object) -> ProviderFailure:
         """A truncated answer, with the stop reason and the output and reasoning tokens the vendor reported (OpenAI

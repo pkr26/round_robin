@@ -112,7 +112,7 @@ def test_http_failure_shapes_retain_uncertainty_and_safe_public_codes(kind):
     if kind == 'oversized': body = b' ' * (2 * 1024 * 1024 + 1)
     if kind == 'identity': raw['id'] = 'response_owned_123'
     if kind == 'unexpected_status': status = 418
-    if kind == 'invalid_retry': status = 429; headers['retry-after'] = 'not-a-duration'
+    if kind == 'invalid_retry': status = 429; headers['retry-after'] = 'not-a-duration'; raw = {'error': {'message': 'Rate limit reached.', 'type': 'requests', 'code': 'rate_limit_exceeded'}}
     if kind == 'google_feedback': raw['promptFeedback'] = {'blockReason':'SAFETY'}
     seen = []
     def send(request):
@@ -128,7 +128,8 @@ def test_http_failure_shapes_retain_uncertainty_and_safe_public_codes(kind):
             adapter.generate(packet())
         # A connection that was never made sent nothing (budget-admission-1); every other shape may have been sent.
         assert 'secret' not in str(error.value) and error.value.may_have_sent is (kind != 'connect')
-        if kind == 'invalid_retry': assert error.value.retry_after == 3
+        # An unreadable wait names none, and recovery waits its own 2.5 s (real-llm-robustness-10; docs/adr/0019).
+        if kind == 'invalid_retry': assert error.value.retry_after is None
     assert len(seen) == 1
 
 

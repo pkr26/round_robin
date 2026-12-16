@@ -208,10 +208,12 @@ def test_only_transient_statuses_are_retried(status):
     adapter = object.__new__(HTTPProvider)
     with pytest.raises(ProviderFailure) as error:
         adapter._http_failure(httpx.Response(status, headers={"retry-after": "7"}, content=b"synthetic-private-error"))
-    expected = {408: "timeout", 409: "transient", 429: "rate_limit", 401: "authentication", 403: "authentication", 402: "credit_exhausted",
+    # A 429 whose body names no rate limit is an exhausted credit or quota, which no retry clears (real-llm-robustness-10;
+    # docs/adr/0019); a vendor's documented rate limit is retried (backend/tests/providers/test_retry_hints.py).
+    expected = {408: "timeout", 409: "transient", 429: "credit_exhausted", 401: "authentication", 403: "authentication", 402: "credit_exhausted",
                 404: "model_unavailable"}.get(status, "transient" if status >= 500 else "provider_rejected_request")
     assert error.value.code == expected
-    assert error.value.retryable is (status in {408, 409, 429} or status >= 500)
+    assert error.value.retryable is (status in {408, 409} or status >= 500)
     assert "synthetic-private-error" not in str(error.value)
 
 

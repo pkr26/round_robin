@@ -390,3 +390,98 @@ def test_pre_send_recovery_never_retries_a_provider_that_already_failed(factory,
         assert session.get(Run, run_id).configuration["fallbacks"]["intake"] == ["openai", "anthropic", "google"]
     assert_corrected(len(invocations) == len(set(invocations)),
                      f"Pre-send recovery cycles back to a provider that already failed: {invocations}; healthy Google calls={registry['google'].calls}")
+
+
+#: Error bodies in each vendor's documented shape (providers/error_classifier.py lists the references, read 2026-12-16).
+GEMINI_RATE_LIMIT = {"error": {"code": 429, "message": "You exceeded your current quota. Please retry in 37s.", "status": "RESOURCE_EXHAUSTED", "details": [
+    {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+        {"quotaMetric": "generativelanguage.googleapis.com/generate_content_requests", "quotaId": "GenerateRequestsPerMinutePerProjectPerModel"}]},
+    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "37s"}]}}
+OPENAI_INSUFFICIENT_QUOTA = {"error": {"message": "You exceeded your current quota, please check your plan and billing details.",
+                                       "type": "insufficient_quota", "param": None, "code": "insufficient_quota"}}
+OPENAI_RATE_LIMIT = {"error": {"message": "Rate limit reached for requests.", "type": "requests", "param": None, "code": "rate_limit_exceeded"}}
+ANTHROPIC_OVERLOADED = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}, "request_id": "req_overloaded"}
+
+
+@finding("real-llm-robustness-10")
+def test_provider_retry_hints_are_honoured_and_an_exhausted_quota_is_never_retried(factory, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    from types import SimpleNamespace
+
+    from register_support import allow_live_configuration, fund, http_advisers, vendor_configuration
+    from round_robin.database.models import Event
+    from round_robin.orchestration.policies import plan_recovery
+
+    def vendor_failure(provider, status, body, headers=None):
+        sent = []
+        adapter = HTTPProvider(provider, adapter_configuration(provider), api_key="synthetic-key", transport=httpx.MockTransport(
+            lambda request: sent.append(request) or httpx.Response(status, headers=headers or {}, json=body)))
+        outcome = failure_of(adapter, request_for("synthesis"))
+        assert isinstance(outcome, ProviderFailure) and len(sent) == 1
+        return outcome
+
+    def recovery(stage, provider, failure):
+        # A step after its first call, with 450 of the run's 600 active seconds left (the audit's probe_f10).
+        run = SimpleNamespace(configuration={"limits": {"max_calls_per_step": 2, "active_seconds": 600}, "finish_policy": {"reserved_active_seconds": 190},
+                                             "fallbacks": {name: ["openai", "anthropic", "google"] for name in ("intake", "synthesis", "audit")}},
+                              active_seconds=150, active_started_at=None)
+        step = SimpleNamespace(stage=stage, provider=provider, calls=1, infrastructure_claims=1)
+        return plan_recovery(run, step, failure, logical_calls=1, logical_claims=1)
+
+    def shown(recovered):
+        return f"retry={recovered.retry} after {recovered.delay_seconds} s on {recovered.fallback_provider or 'the same provider'}"
+
+    gemini = vendor_failure("google", 429, GEMINI_RATE_LIMIT)
+    assert_corrected((gemini.code, gemini.retryable, gemini.retry_after) == ("rate_limit", True, 37),
+                     f"Gemini's 429 RESOURCE_EXHAUSTED asks for 37 s in RetryInfo.retryDelay, but the adapter gives {gemini.code}, retry_after={gemini.retry_after}")
+    quota = vendor_failure("openai", 429, OPENAI_INSUFFICIENT_QUOTA)
+    moved = recovery("synthesis", "openai", quota)
+    assert_corrected((quota.code, quota.retryable) == ("credit_exhausted", False) and moved.retry and moved.fallback_provider not in (None, "openai"),
+                     f"OpenAI's 429 insufficient_quota is a {'retryable' if quota.retryable else 'final'} {quota.code}, so the synthesis plans {shown(moved)} instead of moving to its fallback")
+    overloaded = vendor_failure("anthropic", 529, ANTHROPIC_OVERLOADED, {"retry-after": "12"})
+    retried = recovery("synthesis", "anthropic", overloaded)
+    assert_corrected((overloaded.retry_after, retried.retry, retried.delay_seconds, retried.fallback_provider) == (12, True, 12, None),
+                     f"Anthropic's 529 asks for 12 s in retry-after, but the adapter gives retry_after={overloaded.retry_after} and the synthesis plans {shown(retried)}")
+    sent_at = datetime(2026, 12, 2, 7, 27, 30, tzinfo=timezone.utc)
+    dated = vendor_failure("openai", 429, OPENAI_RATE_LIMIT, {"date": format_datetime(sent_at, usegmt=True),
+                                                              "retry-after": format_datetime(sent_at + timedelta(seconds=30), usegmt=True)})
+    assert_corrected(dated.retry_after == 30, f"A retry-after given as an HTTP date 30 s after the response is read as retry_after={dated.retry_after}")
+    hinted = vendor_failure("openai", 429, OPENAI_RATE_LIMIT, {"retry-after": "3600"})
+    synthesis, proposal = recovery("synthesis", "openai", hinted), recovery("proposal", "openai", hinted)
+    assert_corrected(hinted.retry_after == 3600 and synthesis.retry and synthesis.delay_seconds == 0 and synthesis.fallback_provider not in (None, "openai")
+                     and not proposal.retry,
+                     f"OpenAI asks for 3,600 s with 450 s left (retry_after={hinted.retry_after}); the synthesis plans {shown(synthesis)} and the proposal "
+                     f"{shown(proposal)}, where the synthesis must move to its fallback at once and the proposal must make no second call")
+
+    # probe_f10's reset-header case (x-ratelimit-reset-requests 45s alone), and OpenAI's documented rate-limit headers with
+    # the requests limit exhausted: its remaining reads 0 and it resets in 1 s, while the token limit, not hit, resets in 6
+    # minutes. The wait is the reset of the limit that was hit, so the proposal is retried after 1 s.
+    reset_only = vendor_failure("openai", 429, OPENAI_RATE_LIMIT, {"x-ratelimit-reset-requests": "45s"})
+    exhausted = vendor_failure("openai", 429, OPENAI_RATE_LIMIT, {"x-ratelimit-limit-requests": "60", "x-ratelimit-remaining-requests": "0",
+                                                                  "x-ratelimit-reset-requests": "1s", "x-ratelimit-limit-tokens": "150000",
+                                                                  "x-ratelimit-remaining-tokens": "149984", "x-ratelimit-reset-tokens": "6m0s"})
+    paced = recovery("proposal", "openai", exhausted)
+    assert_corrected(reset_only.retry_after == 45 and exhausted.retry_after == 1 and (paced.retry, paced.delay_seconds, paced.fallback_provider) == (True, 1, None),
+                     f"OpenAI's x-ratelimit-reset-requests 45s gives retry_after={reset_only.retry_after}, and a requests limit that resets in 1 s (its remaining "
+                     f"reads 0; the token limit, not hit, resets in 6 minutes) gives retry_after={exhausted.retry_after}, so the proposal plans {shown(paced)}")
+
+    # The whole meeting: the synthesizer (OpenAI) answers its synthesis with the insufficient_quota 429 (probe_f10's part 3).
+    allow_live_configuration(monkeypatch)
+    run_id = seed(factory, suffix="rlr10", config=vendor_configuration())
+    fund(factory)
+    calls = []
+
+    def respond(provider, stage, n):
+        calls.append((provider, stage))
+        return httpx.Response(429, json=OPENAI_INSUFFICIENT_QUOTA) if (provider, stage) == ("openai", "synthesis") else None
+
+    drain(factory, http_advisers(vendor_configuration(), respond))
+    with factory() as session:
+        run = session.get(Run, run_id)
+        steps = [(step.stage, step.provider, step.status, step.calls, step.error_code)
+                 for step in session.scalars(select(Step).where(Step.run_id == run_id, Step.stage.in_(["synthesis", "audit"])))]
+        moves = [event.payload for event in session.scalars(select(Event).where(Event.run_id == run_id, Event.event_type == "role.reassigned"))]
+    assert_corrected(calls.count(("openai", "synthesis")) == 1 and run.status == "completed" and [move["reason"] for move in moves] == ["credit_exhausted"],
+                     f"An exhausted OpenAI quota at synthesis is sent {calls.count(('openai', 'synthesis'))} times and the meeting ends "
+                     f"{run.status}/{run.stop_reason} (synthesis and audit steps {steps}, reassignments {moves})")

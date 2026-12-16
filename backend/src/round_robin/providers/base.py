@@ -245,7 +245,7 @@ class ProviderResult:
 
 
 class ProviderFailure(RuntimeError):
-    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = (), truncation: dict | None = None, stop_reason: str | None = None, not_billed: bool = False):
+    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = (), truncation: dict | None = None, stop_reason: str | None = None, not_billed: bool = False, retry_declined: bool = False):
         # Exception text is deliberately content/credential free.
         super().__init__(code)
         self.code = code
@@ -254,6 +254,10 @@ class ProviderFailure(RuntimeError):
         # The vendor answered with a well-formed error that its published billing rules do not charge (providers/http.py
         # NOT_BILLED_ERRORS): the attempt settles at zero as not billed rather than as unknown exposure (budget-admission-1).
         self.not_billed = not_billed
+        # The vendor said not to retry a failure that is otherwise retried (x-should-retry: false;
+        # providers/error_classifier.py): it is not sent to this provider again, and a moderator role moves to its
+        # fallback provider at once (orchestration/policies.py plan_recovery; real-llm-robustness-10).
+        self.retry_declined = retry_declined
         self.retry_after = retry_after
         self.cost_usd = cost_usd
         self.provider_request_id = provider_request_id
