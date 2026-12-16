@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "entry": "tests-slice-1-6",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_decisions.py::test_an_offers_attestation_offers_and_accepts_only_its_own_and_neutral_passages",
+  "legacy_check": null,
+  "closed_by": "x-tests-slice-1-6",
+  "inputs": {
+    "sha256": "54e2a7bbd292c8f9ff9260256912d2781f1e23d8e6258f4db225f108824fd5a4",
+    "files": 1285
+  },
+  "recorded_at": "2026-12-16T21:39:17+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_decisions.py::test_an_offers_attestation_offers_and_accepts_only_its_own_and_neutral_passages"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T21:37:38+00:00",
+      "seconds": 3.991,
+      "nodes": {
+        "backend/tests/register/test_register_decisions.py::test_an_offers_attestation_offers_and_accepts_only_its_own_and_neutral_passages": "passed"
+      },
+      "files": {},
+      "output_sha256": "b7d32175e9c7b83908b1967d100e75742bb103d2547309f4a8287688f6fab79e",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\nbackend/tests/register/test_register_decisions.py::test_an_offers_attestation_offers_and_accepts_only_its_own_and_neutral_passages\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/register/test_register_decisions.py::test_an_offers_attestation_offers_and_accepts_only_its_own_and_neutral_passages\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (45 expected-failure, 1 requires-live-conformance, 236 needs-port, 55 needs-reproduction, 32 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 3.70s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "offered reference_ids: 5",
+        "--require",
+        "offered refs that are OTHER options' quote passages: 0 []",
+        "--require",
+        "POST status: 201",
+        "--require",
+        "saved receipt cites 5 passages, of which other options' quotes: 0",
+        "--require",
+        "report verdict for option_a requirement_goal -> pass human basis_refs from other options: 0",
+        "<kit>/probes/audit/side/tests/slice-1/probes/probe_requirement_attestation_scope.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T21:37:42+00:00",
+      "seconds": 1.349,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "08ab7edf4211a4f50584aa4090640c6e11665c9803cdee86b50d51ea79c978ff",
+        "<kit>/probes/audit/side/tests/slice-1/probes/probe_requirement_attestation_scope.py": "558b78956565099c48c6b1744a7d900d1274296e86a069381b7ee5d79cd3a489"
+      },
+      "output_sha256": "f9dd6c2d1cf786464fbebef7b5c296fcd743c95b0a538ec1538f81bdddee6329",
+      "output_tail": "<repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\n<repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\nrun_kit_probe: the probe itself exited 0\ntarget: Option A · lower upfront: Replace handwritten labels with a repeatable label system. | option: option_a\noffered reference_ids: 5\noffered refs that are OTHER options' quote passages: 0 []\nPOST status: 201\nsaved receipt cites 5 passages, of which other options' quotes: 0\nreport verdict for option_a requirement_goal -> pass human basis_refs from other options: 0"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--count",
+        "offered=5 own=5 foreign_only=0 neutral=0",
+        "6",
+        "--require",
+        "POST option_a requirement citing ONLY option_b passage evidence_0641c4b1237abc16264c1a4ae892390dbbffcde5 -> 422",
+        "--require",
+        "run_kit_probe: the probe raised KeyError: 'current_items'",
+        "--forbid",
+        "-> 201",
+        "<kit>/probes/audit/verify/batch-tests-slice-1-6/probes/probe_f6_foreign_only_attestation.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T21:37:43+00:00",
+      "seconds": 1.328,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "08ab7edf4211a4f50584aa4090640c6e11665c9803cdee86b50d51ea79c978ff",
+        "<kit>/probes/audit/verify/batch-tests-slice-1-6/probes/probe_f6_foreign_only_attestation.py": "bf09b3b5a60aa8753b29da7aab4a453ab6876d5e52044f7b0e8e28846f257d5d"
+      },
+      "output_sha256": "8f9b14803f7b6e8bd16428be272f90b9526894ceeec183148c1ed9245720e8f5",
+      "output_tail": "  from starlette.testclient import TestClient as TestClient  # noqa\n<repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\nrun_kit_probe: the probe itself exited 1\nrun status: completed | evidence passages in run: 15\nrequirement targets: 6\n  target option_a/requirement_goal: offered=5 own=5 foreign_only=0 neutral=0\n  target option_a/requirement_server_deadline: offered=5 own=5 foreign_only=0 neutral=0\n  target option_b/requirement_goal: offered=5 own=5 foreign_only=0 neutral=0\n  target option_b/requirement_server_deadline: offered=5 own=5 foreign_only=0 neutral=0\n  target option_status_quo/requirement_goal: offered=5 own=5 foreign_only=0 neutral=0\n  target option_status_quo/requirement_server_deadline: offered=5 own=5 foreign_only=0 neutral=0\n\nPOST option_a requirement citing ONLY option_b passage evidence_0641c4b1237abc16264c1a4ae892390dbbffcde5 -> 422\nTraceback (most recent call last):\n  File \"<repo>/.rr-probes/run_kit_probe.py\", line 68, in <module>\n    runpy.run_path(str(probe), run_name=\"__main__\")\n  File \"<frozen runpy>\", line 287, in run_path\n  File \"<frozen runpy>\", line 98, in _run_module_code\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-ts16-jj24kawe/probe_f6_foreign_only_attestation.py\", line 61, in <module>\n    receipt = response.json()[\"current_items\"][-1]\n              ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^\nKeyError: 'current_items'\nrun_kit_probe: the probe raised KeyError: 'current_items'"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/test_attestation_scope.py",
+        "backend/tests/test_assessment_view_mutation_regressions.py",
+        "backend/tests/test_assessment_command_integrity_regressions.py",
+        "backend/tests/test_assessment_history_current_regressions.py",
+        "backend/tests/test_assessment_invalid_prior_regression.py",
+        "backend/tests/test_assessment_local_date_regressions.py",
+        "backend/tests/test_assessment_sparse_snapshot_regressions.py",
+        "backend/tests/test_current_assessment_mutation_regressions.py",
+        "backend/tests/test_assessment_scope_mutation_regressions.py",
+        "backend/tests/test_assessment_scope_diagnostics.py",
+        "backend/tests/test_assessment_requirement_diagnostics.py",
+        "backend/tests/test_exhaustive_evidence_reuse.py",
+        "backend/tests/test_report_integrity.py",
+        "backend/tests/golden/reports/test_golden_reports.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T21:37:44+00:00",
+      "seconds": 30.823,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "2b0f67587e769454e2bc78a36cc7c914a859e97ff84eefed2f450c6e3e407c9e",
+      "output_tail": "........................................................................ [ 38%]\n........................................................................ [ 77%]\n..........................................                               [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (45 expected-failure, 1 requires-live-conformance, 236 needs-port, 55 needs-reproduction, 32 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 0\n186 passed, 2 warnings in 29.25s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T21:38:15+00:00",
+      "seconds": 62.014,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "b907dcdb0ac463325313b86069ee43a02eec97df8d14f1160f8a4a3f06ce8732",
+      "output_tail": "stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\n== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_10b_protocol_release_while_a_meeting_awaits_input: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 6, 'execute': 12}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 9 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 9 chaos scenario(s) in 61.7s on 8 worker processes."
+    }
+  ]
+}

@@ -16,9 +16,9 @@ import re
 from uuid import uuid4
 
 from audit_register import assert_corrected, finding
-from register_support import (FAR_DEADLINE, PROVIDERS, api_client, attest_all, drain, factory, golden_brief, golden_option,  # noqa: F401
-                              inventory_case, labels_case, meeting_brief, panel_script, publish_stub, ref_for, run_live, run_simulated,
-                              seed, verdict)
+from register_support import (FAR_DEADLINE, PROVIDERS, api_client, attest_all, attestation_meeting, drain, factory, golden_brief,  # noqa: F401
+                              golden_option, inventory_case, labels_case, meeting_brief, option_passages, panel_script, publish_stub, ref_for,
+                              run_live, run_simulated, seed, verdict)
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
 from round_robin.database.models import Run, Step
@@ -111,6 +111,76 @@ def test_an_owner_attested_fail_removes_the_recommendation(factory, monkeypatch,
     report = meeting.report
     assert_corrected((report.get("recommendation") or {}).get("option_id") != LABELPRO,
                      "The owner's 'fail' attestation is published as unknown/disputed and the failing option stays recommended")
+
+
+@finding("tests-slice-1-6")
+def test_an_offers_attestation_offers_and_accepts_only_its_own_and_neutral_passages(factory, tmp_path):
+    """The kit probes probe_requirement_attestation_scope.py and probe_f6_foreign_only_attestation.py on a completed
+    simulated meeting whose quote lines each cite their own source, with an uploaded site survey tied to no offer, and
+    Option B's quote valid for three more days. A requirement of Option A offers and accepts Option A's passages and the
+    survey, never Option B's or the status quo's: a client that sends the whole offered list, or one that cites only
+    Option B's quote, cannot make another offer's quote the basis of Option A's verdict, its receipt or its exports, and
+    Option A's attestation does not lapse with Option B's quote."""
+    from round_robin.api.assessments import _evidence
+    from round_robin.research.discussion import current_assessments
+
+    today = datetime.now(timezone.utc).date()
+    meeting = attestation_meeting(factory, suffix="ts16", valid_until={"option_b": (today + timedelta(days=3)).isoformat()})
+    own, neutral = option_passages(factory, meeting.run_id)
+    assert meeting.run.status == "completed" and all(own.values()) and len(neutral) == 1
+    labels = {option["id"]: option["label"] for option in meeting.run.configuration["resolved_brief"]["options"]}
+
+    def foreign(option_id, references):
+        return sorted(set(references) - own[option_id] - neutral)
+
+    path = f"/api/runs/{meeting.run_id}"
+    with api_client(factory, tmp_path) as client:
+        page = client.get(path + "/assessments").json()
+        requirements = [target for target in page["targets"] if target["target_type"] == "requirement"]
+        assert requirements
+        for target in requirements:
+            offered, option_id = target["reference_ids"], target["option_id"]
+            assert_corrected(not foreign(option_id, offered),
+                             f"The requirement target '{target['label']}' offers {len(offered)} passages, {len(foreign(option_id, offered))} of "
+                             f"them other offers' quote passages: {foreign(option_id, offered)}")
+            assert_corrected(set(offered) == own[option_id] | neutral,
+                             f"The requirement target '{target['label']}' does not offer exactly {labels[option_id]}'s own passages and the "
+                             f"passage tied to no offer: {sorted(offered)}")
+        target = next(item for item in requirements if item["option_id"] == "option_a")
+        body = {"command_id": str(uuid4()), "expected_run_version": page["run_version"], "target_type": "requirement", "option_id": "option_a",
+                "requirement_id": target["requirement_id"], "target_hash": target["target_hash"], "result": "pass", "valid_until": None,
+                "attestation": "I attest the exact supplied inputs and referenced evidence for this comparison."}
+        rival_only = client.post(path + "/assessments", json={**body, "reference_ids": [sorted(own["option_b"])[0]]})
+        assert_corrected((rival_only.status_code, rival_only.json().get("error", {}).get("code")) == (422, "attestation_reference_out_of_scope"),
+                         f"An attestation that Option A meets '{target['label']}' citing only Option B's quote passage is answered "
+                         f"{rival_only.status_code}: {rival_only.text[:300]}")
+        # The probe's replay of the slice tests' payload() helper: a client that sends the target's whole offered list.
+        page = client.get(path + "/assessments").json()
+        target = next(item for item in page["targets"] if item["target_type"] == "requirement" and item["option_id"] == "option_a"
+                      and item["requirement_id"] == body["requirement_id"])
+        recorded = client.post(path + "/assessments", json={**body, "command_id": str(uuid4()), "expected_run_version": page["run_version"],
+                                                            "reference_ids": target["reference_ids"]})
+        assert recorded.status_code == 201, recorded.text
+        receipt = recorded.json()["current_items"][-1]
+        assert_corrected(not foreign("option_a", receipt["reference_ids"]),
+                         f"The saved receipt for Option A cites other offers' quote passages: {foreign('option_a', receipt['reference_ids'])}")
+        report = client.get(path + "/report").json()
+        verdict = next(item for item in next(row for row in report["comparison"] if row["option_id"] == "option_a")["constraint_results"]
+                       if item["requirement_id"] == target["requirement_id"])
+        assert verdict["method"] == "human" and verdict["result"] == "pass", verdict
+        assert_corrected(not foreign("option_a", verdict["basis_refs"]),
+                         f"The report's verdict that Option A passes rests on other offers' quote passages: {foreign('option_a', verdict['basis_refs'])}")
+        sources = client.get(path + "/snapshot").json()["evidence"]
+    markdown = render_saved_report(report, "markdown", title="Choose a workshop label system", sources=sources)[0].decode().replace("\\", "")
+    cited = markdown.split("Cited passages", 1)[1].split("Exact supplied inputs attested", 1)[0]
+    assert_corrected(not [reference for reference in own["option_b"] | own["option_status_quo"] if reference in cited],
+                     "The Markdown export lists another offer's quote passage among the passages cited for Option A")
+    with factory() as session:
+        run = session.get(Run, meeting.run_id)
+        evidence = _evidence(session, run)
+        later = current_assessments(run, evidence, now=datetime.now(timezone.utc) + timedelta(days=5))
+    assert_corrected([(item["option_id"], item["requirement_id"]) for item in later] == [("option_a", target["requirement_id"])],
+                     "Option A's requirement attestation lapses once Option B's quote expires, because it cites Option B's passages")
 
 
 # --- the panel, the chair and the correction loop ------------------------------

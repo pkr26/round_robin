@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from round_robin.database.claim_models import ReuseRecord
 from round_robin.database.models import EvidenceRecord, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import append_event, new_id
 from round_robin.orchestration.reporting import build_report
@@ -22,6 +23,9 @@ from .events import owned_run, latest_report
 
 router = APIRouter()
 
+SCOPE_NOTICE = ("Owner attestations bind exact inputs and cited passages; they do not establish independent supplier verification or "
+                "model accuracy. An attestation for an option may cite only that option's own passages and passages tied to no option.")
+
 
 def _evidence(session, run):
     return {row.id: read_stored_evidence(row, run_id=run.id, owner_id=run.owner_id, meeting_id=run.meeting_id)
@@ -33,8 +37,72 @@ def _cost_sources(option):
     return {entry["source_ref"] for _, entry in quote_facts(option)}
 
 
-def _requirement_sources(brief, evidence, today):
-    return evidence.keys() - expired_quote_refs(brief, today)
+def _quote_options(run):
+    """The run's quote passages, each with the IDs of the options whose quote facts cite it.
+
+    Evidence preparation makes one passage for each quote source, lists it in source_aliases and points every quote fact
+    of the resolved brief at it (orchestration/controller.py plan_input_evidence and prepare_evidence). A quote passage
+    that no quote fact cites is listed with no option, so it is not taken for a source tied to no option. A run that never
+    prepared its evidence has neither, and no quote passage: its submitted brief's quote facts cite the owner's aliases.
+    """
+    brief = run.configuration.get("resolved_brief", {})
+    options = {reference: set() for reference in run.configuration.get("source_aliases", {}).values()}
+    for option in brief.get("options", []):
+        for _, entry in quote_facts(option):
+            options.setdefault(entry["source_ref"], set()).add(option["id"])
+    return options
+
+
+def passage_options(session, run, references):
+    """Map each of the run's passages to the frozenset of option IDs it belongs to, or to None when it is tied to no option.
+
+    A quote passage belongs to the options whose quote facts cite it (_quote_options). A passage imported from the parent
+    run (research/reuse.py import_parent_items) belongs to whatever its original belonged to in the run that made it,
+    followed back through each earlier import, so a copy of a rival's quote stays the rival's. The passages of an upload or
+    of a retrieved page, and copies of them, are tied to no option. An imported passage whose original cannot be traced
+    (its run has no parent in the same meeting, its import record names another run, or the chain comes back to a run
+    already read) gets the empty set: it belongs to no option of this run and is in no option's scope (tests-slice-1-6).
+    """
+    result = {}
+    # Each passage still to place, by its ID in the run being read (this run, then its parent, ...) -> its ID in this run.
+    pending = {reference: reference for reference in references}
+    current, seen = run, {run.id}
+    while pending:
+        quotes = _quote_options(current)
+        result.update({own: frozenset(quotes[reference]) for reference, own in pending.items() if reference in quotes})
+        imported = {reference: own for reference, own in pending.items() if reference not in quotes}
+        records = {}
+        if imported:
+            records = {child: (parent_run_id, parent_id) for child, parent_run_id, parent_id in session.execute(
+                select(ReuseRecord.child_id, ReuseRecord.parent_run_id, ReuseRecord.parent_id).where(
+                    ReuseRecord.run_id == current.id, ReuseRecord.kind == "evidence", ReuseRecord.child_id.in_(sorted(imported))))}
+        parent = session.get(Run, current.parent_run_id) if records and current.parent_run_id else None
+        traceable = parent is not None and parent.id not in seen and (parent.owner_id, parent.meeting_id) == (run.owner_id, run.meeting_id)
+        pending = {}
+        for reference, own in imported.items():
+            if reference not in records:
+                result[own] = None
+            elif traceable and records[reference][0] == parent.id:
+                pending[records[reference][1]] = own
+            else:
+                result[own] = frozenset()
+        if pending:
+            current = parent
+            seen.add(parent.id)
+    return result
+
+
+def attestation_scope(options_by_passage, option_id):
+    """The passages an attestation for option_id may cite: the option's own, and those tied to no option. A passage of
+    other options only, or one placed with no option of this run, is out of its scope (IMPROVEMENT_PLAN 2.7, party-bound
+    evidence; docs/adr/0022)."""
+    return {reference for reference, options in options_by_passage.items() if options is None or option_id in options}
+
+
+def _requirement_sources(options_by_passage, option_id, brief, today):
+    """The passages offered for, and accepted by, a requirement of option_id: those in its scope that no expired applicable
+    quote line cites."""
+    return attestation_scope(options_by_passage, option_id) - expired_quote_refs(brief, today)
 
 
 def assessment_view(session, run, *, now=None):
@@ -42,19 +110,20 @@ def assessment_view(session, run, *, now=None):
     brief = run.configuration.get("resolved_brief", run.input_snapshot)
     now = now or utcnow()
     today = now.astimezone(ZoneInfo(brief.get("timezone", "America/Phoenix"))).date()
-    current_refs = sorted(_requirement_sources(brief, evidence, today))
+    options_by_passage = passage_options(session, run, evidence)
     targets = []
     for option in brief.get("options", []):
         refs = sorted(_cost_sources(option) & evidence.keys())
         targets.append({"target_type": "option_costs", "option_id": option["id"], "requirement_id": None,
             "target_hash": assessment_target(run, "option_costs", option["id"]), "label": f"Complete cost inputs: {option['label']}", "reference_ids": refs})
+        requirement_refs = sorted(_requirement_sources(options_by_passage, option["id"], brief, today))
         for requirement in brief.get("hard_requirements", []):
             if requirement["metric"] != "total_cost":
                 targets.append({"target_type": "requirement", "option_id": option["id"], "requirement_id": requirement["id"],
                     "target_hash": assessment_target(run, "requirement", option["id"], requirement["id"]),
-                    "label": f"{option['label']}: {requirement['description']}", "reference_ids": current_refs})
+                    "label": f"{option['label']}: {requirement['description']}", "reference_ids": requirement_refs})
     return {"items": deepcopy(run.configuration.get("evidence_assessments", [])), "current_items": current_assessments(run, evidence, now=now),
-        "targets": targets, "run_version": run.version, "scope_notice": "Owner attestations bind exact inputs and cited passages. They do not establish independent supplier verification or model accuracy."}
+        "targets": targets, "run_version": run.version, "scope_notice": SCOPE_NOTICE}
 
 
 @router.get("/api/runs/{run_id}/assessments", response_model=AssessmentPage)
@@ -89,6 +158,10 @@ def attest_inputs(run_id: str, body: ScopedAssessmentCommand, request: Request, 
         selected = set(body.reference_ids)
         if len(selected) != len(body.reference_ids) or not selected <= evidence.keys():
             fail("assessment_reference_invalid", "Use unique evidence identities from this exact run")
+        options_by_passage = passage_options(session, run, evidence)
+        if not selected <= attestation_scope(options_by_passage, body.option_id):
+            fail("attestation_reference_out_of_scope", "Cite only this option's own passages or passages tied to no option; "
+                 "another option's passage cannot support it", 422)
         brief = run.configuration.get("resolved_brief", run.input_snapshot)
         recorded_at = utcnow()
         today = recorded_at.astimezone(ZoneInfo(brief.get("timezone", "America/Phoenix"))).date()
@@ -104,7 +177,7 @@ def attest_inputs(run_id: str, body: ScopedAssessmentCommand, request: Request, 
         elif body.result == "supported":
             fail("assessment_result_invalid", "A requirement needs pass, fail, unknown or not applicable")
         else:
-            expired = not selected <= _requirement_sources(brief, evidence, today)
+            expired = not selected <= _requirement_sources(options_by_passage, body.option_id, brief, today)
         if expired:
             fail("assessment_quote_expired", "Create a follow-up with current quotes before attesting their terms")
         records = deepcopy(run.configuration.get("evidence_assessments", []))

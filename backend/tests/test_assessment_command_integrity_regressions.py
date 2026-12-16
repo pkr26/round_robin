@@ -51,6 +51,12 @@ def payload(client, run_id, kind="option_costs"):
     assert view.status_code == 200, view.text
     page = view.json()
     target = next(item for item in page["targets"] if item["target_type"] == kind)
+    if kind == "requirement":
+        # complete_brief selects no upload, so every passage is a quote passage and a requirement offers its option's own
+        # passages, the sources of its cost target, and none of another option's (tests-slice-1-6).
+        sources = {item["option_id"]: set(item["reference_ids"]) for item in page["targets"] if item["target_type"] == "option_costs"}
+        assert set(target["reference_ids"]) <= sources[target["option_id"]]
+        assert not set(target["reference_ids"]) & set().union(*(refs for option_id, refs in sources.items() if option_id != target["option_id"]))
     assert len(target["reference_ids"]) >= 2
     return {"command_id": str(uuid4()), "expected_run_version": page["run_version"],
             **{key: target[key] for key in ("target_type", "option_id", "requirement_id", "target_hash", "reference_ids")},
@@ -107,6 +113,9 @@ def test_manual_requirement_attestation_and_replay_are_scoped_without_new_provid
     assert saved["target_type"] == "requirement" and saved["result"] == "pass"
     assert saved["option_id"] == body["option_id"] and saved["requirement_id"] == body["requirement_id"]
     assert saved["target_hash"] == body["target_hash"] and saved["reference_ids"] == body["reference_ids"]
+    # The receipt cites only the option's own passages (tests-slice-1-6), here the sources of its cost lines.
+    own = next(item for item in response.json()["targets"] if item["target_type"] == "option_costs" and item["option_id"] == body["option_id"])
+    assert set(saved["reference_ids"]) <= set(own["reference_ids"])
     after = snapshot(db_factory, run_id)
     assert after[0] == before[0] + 1 and after[1] == before[1] + 1
     assert after[5:] == before[5:]
@@ -177,10 +186,20 @@ def test_only_selected_passages_propagate_to_receipt_requirement_and_exports(att
 
 
 def test_cost_attestation_accepts_corroborating_passages_only_with_all_required_sources(attestation):
-    _, run_id, client = attestation
+    """A passage tied to no option (here an uploaded survey) can corroborate an option's costs once every required cost
+    source is cited; another option's quote passage cannot (tests-slice-1-6)."""
+    from backend.tests.register.register_support import attestation_meeting, option_passages
+
+    db_factory, _, client = attestation
+    run_id = attestation_meeting(db_factory, suffix="corroboration").run_id
+    own, untied = option_passages(db_factory, run_id)
     cost = payload(client, run_id)
-    other = next(ref for ref in payload(client, run_id, "requirement")["reference_ids"] if ref not in cost["reference_ids"])
+    other = next(iter(untied))
     path = f"/api/runs/{run_id}/assessments"
+    rival = {**cost, "command_id": str(uuid4()), "reference_ids": [*cost["reference_ids"], sorted(own["option_b"])[0]]}
+    response = client.post(path, json=rival)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "attestation_reference_out_of_scope"
     incomplete = {**cost, "command_id": str(uuid4()), "reference_ids": [*cost["reference_ids"][1:], other]}
     response = client.post(path, json=incomplete)
     assert response.status_code == 409

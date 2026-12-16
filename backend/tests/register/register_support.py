@@ -294,6 +294,63 @@ def run_simulated(factory, script: Script | None = None, *, brief: DraftBrief | 
     return MeetingResult(factory, run_id, registry or {})
 
 
+#: The text of the upload that attestation_meeting selects: the owner's own notes, tied to no option.
+SITE_SURVEY = "Owner's site survey: the workshop prints about 40 order labels a day at two benches and replaces handwritten labels."
+
+
+def attestation_meeting(factory, *, suffix: str = "scope", brief: dict | None = None, valid_until: dict | None = None,
+                        upload: str | None = SITE_SURVEY) -> MeetingResult:
+    """A completed simulated meeting, ready for the owner's attestations; by default on meeting_brief's two offers and the
+    status quo.
+
+    In the default brief each quote line cites its own source, as complete_brief in test_evidence_regressions.py (the
+    audit's probes for tests-slice-1-6) does, so every line becomes one structured passage of its option; a given brief
+    (its saved JSON form) keeps its own sources. Unless upload is None, the brief selects one uploaded text file, which
+    becomes a passage tied to no option. valid_until maps an option ID to the last day (an ISO date) its quote lines hold.
+    """
+    import hashlib
+    from copy import deepcopy
+
+    from round_robin.database.models import Upload
+
+    if brief is None:
+        body = meeting_brief().model_dump(mode="json")
+        for option in body["options"]:
+            for line in option["cost_components"]:
+                line["source_ref"] = f"quote_{option['id']}_{line['id']}"
+    else:
+        body = deepcopy(brief)
+    for option in body["options"]:
+        for line in option["cost_components"]:
+            if option["id"] in (valid_until or {}):
+                line["quote_valid_until"] = valid_until[option["id"]]
+    upload_id = f"upload_{suffix}"
+    body["selected_attachment_ids"] = [upload_id] if upload is not None else []
+    run_id = seed(factory, brief=DraftBrief.model_validate(body), suffix=suffix)
+    if upload is not None:
+        digest = hashlib.sha256(upload.encode()).hexdigest()
+        with factory.begin() as session:
+            run = session.get(Run, run_id)
+            session.add(Upload(id=upload_id, meeting_id=run.meeting_id, owner_id=run.owner_id, filename="site-survey.txt", media_type="text/plain",
+                               byte_size=len(upload.encode()), status="ready", canonical_text=upload, sha256=digest, recipients=list(PROVIDERS)))
+            run.configuration = {**run.configuration, "input_manifest": [{"id": upload_id, "sha256": digest}]}
+    drain(factory)
+    return MeetingResult(factory, run_id)
+
+
+def option_passages(factory, run_id: str) -> tuple[dict[str, set[str]], set[str]]:
+    """Each option's own passages (those its quote lines cite in the run's resolved brief) and the run's passages that no
+    option's quote line cites, read straight from the saved run, independently of the assessments route."""
+    from round_robin.database.models import EvidenceRecord
+
+    with factory() as session:
+        brief = session.get(Run, run_id).configuration["resolved_brief"]
+        passages = set(session.scalars(select(EvidenceRecord.id).where(EvidenceRecord.run_id == run_id)))
+    own = {option["id"]: {entry["source_ref"] for key in ("cost_components", "tax_rates", "exchange_rates") for entry in option.get(key, [])}
+           for option in brief["options"]}
+    return own, passages - set().union(*own.values())
+
+
 def evidence_ids(request) -> list[str]:
     return sorted(item["id"] for item in request.evidence)
 

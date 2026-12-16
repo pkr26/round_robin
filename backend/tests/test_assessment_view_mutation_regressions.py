@@ -41,6 +41,9 @@ def test_assessment_page_scopes_cost_references_and_keeps_history(factory):
         run.configuration = {**run.configuration, "evidence_assessments": [record]}
         own_ids = {row.id for row in own}
         expected_cost_refs = {component["source_ref"] for component in option["cost_components"]} & own_ids
+        # Each option's own passages: those of this run that its quote lines cite. complete_brief selects no upload, so no
+        # passage of this run is tied to no option.
+        cited = {item["id"]: {component["source_ref"] for component in item["cost_components"]} & own_ids for item in brief["options"]}
         option_id = option["id"]
         manual_id = requirement["id"]
     app = create_app(str(factory.kw["bind"].url))
@@ -52,7 +55,13 @@ def test_assessment_page_scopes_cost_references_and_keeps_history(factory):
     cost = next(t for t in page["targets"] if t["target_type"] == "option_costs" and t["option_id"] == option_id)
     assert cost["reference_ids"] == sorted(expected_cost_refs)
     manual = next(t for t in page["targets"] if t["target_type"] == "requirement" and t["option_id"] == option_id and t["requirement_id"] == manual_id)
-    assert manual["reference_ids"] == sorted(own_ids)
+    # Every passage of this run is a quote passage, so a requirement offers its option's own passages and none of another
+    # option's or another run's (tests-slice-1-6). The passages the edited lines no longer cite are offered to no option.
+    assert manual["reference_ids"] == sorted(expected_cost_refs)
+    for target in page["targets"]:
+        if target["target_type"] == "requirement":
+            assert target["reference_ids"] == sorted(cited[target["option_id"]]), target["label"]
+    assert own_ids - set().union(*cited.values()), "the edited lines leave some of the run's quote passages cited by no line"
     assert [item["id"] for item in page["items"]] == ["assessment_view_history"]
     assert [item["id"] for item in page["current_items"]] == ["assessment_view_history"]
 
