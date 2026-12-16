@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from decimal import Context, Decimal, Inexact, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, localcontext
 
+from round_robin.reports.insights import SATISFIED_RESULTS
 from round_robin.research.calculator import STANDARD_COST_KINDS, LINE_AMOUNT_LIMIT, cost_bounds, cost_interval
 from round_robin.research.currencies import minor_units
 from round_robin.schemas.common import checked_decimal
@@ -223,17 +224,16 @@ def _match_note(gap, peer, peer_quote, subtotal, exact, other_entries, combined_
 
 def _applicability(row):
     return {entry["requirement_id"]: entry["result"] for entry in row["constraint_results"]
-            if entry["result"] in {"pass", "not_applicable"} and entry["basis_refs"] and not entry.get("disputed")}
+            if entry["result"] in SATISFIED_RESULTS and entry["basis_refs"] and not entry.get("disputed")}
 
 
 def _comparable_peers(row, peers, noncost_requirements):
-    applies = _applicability(row)
+    # A peer that a requirement does not apply to is comparable with an option that passes it: not applicable counts as
+    # met, as in the cost ranking (reports/insights.py; calculation-readiness-8).
     candidates = []
     for other in peers:
         if (other["option_id"] == row["option_id"] or other["currency"] != row["currency"]
                 or other["horizon_months"] != row["horizon_months"]):
-            continue
-        if any(key in applies and applies[key] != value for key, value in _applicability(other).items()):
             continue
         candidates.append(other)
     # A baseline with unresolved charges can still bound the comparison. When

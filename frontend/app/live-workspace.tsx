@@ -577,7 +577,6 @@ export default function LiveWorkspace() {
         {saved.recommendation && <p>{saved.recommendation.summary}</p>}
         {!recommended && !tiedLabels.length && unresolvedLabels.length > 0 && <p>Unresolved options: {unresolvedLabels.join(", ")}.</p>}
         {!recommended && comparisonBlocker === "different_applicability" && <p>The remaining options have different applicable requirements. Their totals alone cannot establish a preferred option.</p>}
-        {!recommended && comparisonBlocker === "different_cost_basis" && <p>The remaining totals use different currencies or planning horizons. They need a common cost basis.</p>}
         {!recommended && failedOptions.length > 0 && <p>Failed a hard requirement: {failedOptions.map(option => option.label).sort().join(", ")}.</p>}
         {!!saved.recommendation?.conditions?.length && <div><strong>Conditions of the recommendation</strong><ul>{saved.recommendation.conditions.map((condition, index) => <li key={index}>{condition}</li>)}</ul></div>}
         <span className={`live-pill ${saved.readiness === "ready_to_choose" && !historical ? "positive" : "caution"}`}>{expiredEvidence ? "Evidence needs renewal" : historical && conclusive ? "Historical readiness" : readinessLabel}</span>

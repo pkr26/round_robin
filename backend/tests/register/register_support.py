@@ -606,8 +606,9 @@ PUBLISHED = datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc)
 
 
 def publish_stub(brief: dict, *, chosen: str | None, verdicts=(), audit_passed: bool = True, published_at: datetime = PUBLISHED,
-                 created_at: datetime | None = None, attest: dict | None = None, resolve: bool = False) -> dict:
-    """Publish a live report through the real build_report from stand-ins for saved, succeeded steps.
+                 created_at: datetime | None = None, attest: dict | None = None, resolve: bool = False, simulated: bool = False) -> dict:
+    """Publish a live report, or with simulated=True a simulated one, through the real build_report from stand-ins for
+    saved, succeeded steps.
 
     attest maps (target_type, option_id, requirement_id) -> result for owner
     receipts recorded when the run was created; reference ids are the option's
@@ -631,7 +632,8 @@ def publish_stub(brief: dict, *, chosen: str | None, verdicts=(), audit_passed: 
     created_at = created_at or published_at
     run = SimpleNamespace(id="run_probe", owner_id=OWNER, meeting_id="meeting_probe", event_sequence=10, created_at=created_at,
                           input_snapshot=deepcopy(resolved),
-                          configuration={"mode": "live", "resolved_brief": resolved, "evidence_prepared": True, "discussion_issues": []})
+                          configuration={"mode": "simulated" if simulated else "live", "resolved_brief": resolved, "evidence_prepared": True,
+                                         "discussion_issues": []})
 
     def step(identity, stage, provider):
         return SimpleNamespace(id=identity, status="succeeded", stage=stage, provider=provider, error_code=None, result_json={"output": {
@@ -652,8 +654,8 @@ def publish_stub(brief: dict, *, chosen: str | None, verdicts=(), audit_passed: 
                 evidence_hashes={reference: hashes[reference]}, result=result, actor_id=OWNER, run_id=run.id, recorded_at=created_at,
                 attestation="I checked the exact entered values and our own first-hand facts for this item.").model_dump(mode="json"))
         run.configuration["evidence_assessments"] = receipts
-    usage = {"simulated": False, "status": "reported", "actual_cost": "0.10", "conservative_exposure_usd": "0.10",
-             "unknown_operation_ids": [], "request_count": 5, "currency": "USD"}
+    usage = {"simulated": simulated, "status": "reported", "actual_cost": "0" if simulated else "0.10",
+             "conservative_exposure_usd": "0" if simulated else "0.10", "unknown_operation_ids": [], "request_count": 5, "currency": "USD"}
     return build_report(run, steps, status="completed", stop_reason="protocol_complete", report_id="report_probe", version=1,
                         usage=usage, evidence=evidence, published_at=published_at)
 

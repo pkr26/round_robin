@@ -4233,7 +4233,6 @@
                 "enum": [
                   "unresolved_options",
                   "different_applicability",
-                  "different_cost_basis",
                   "all_options_failed"
                 ]
               },

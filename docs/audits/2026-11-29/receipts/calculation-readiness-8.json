@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "entry": "calculation-readiness-8",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_decisions.py::test_a_requirement_that_does_not_apply_to_one_offer_leaves_the_cost_ranking_intact",
+  "legacy_check": null,
+  "closed_by": "x-calculation-readiness-8",
+  "inputs": {
+    "sha256": "93bff57d4d9fa9ed496175afd27a75d67b6d984f75d2df966556d1f539252c59",
+    "files": 1274
+  },
+  "recorded_at": "2026-12-16T02:38:03+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_decisions.py::test_a_requirement_that_does_not_apply_to_one_offer_leaves_the_cost_ranking_intact"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T02:36:30+00:00",
+      "seconds": 1.267,
+      "nodes": {
+        "backend/tests/register/test_register_decisions.py::test_a_requirement_that_does_not_apply_to_one_offer_leaves_the_cost_ranking_intact": "passed"
+      },
+      "files": {},
+      "output_sha256": "068a93036df5191c75ef48b091eb50a0f392f20fbecba4f6cc6d5412d1e93f21",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\nbackend/tests/register/test_register_decisions.py::test_a_requirement_that_does_not_apply_to_one_offer_leaves_the_cost_ranking_intact\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\nbackend/tests/register/test_register_decisions.py::test_a_requirement_that_does_not_apply_to_one_offer_leaves_the_cost_ranking_intact\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (47 expected-failure, 1 requires-live-conformance, 241 needs-port, 55 needs-reproduction, 25 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 1.00s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--count",
+        "frontier ['option_a'] dominated ['option_b'] blocker None",
+        "4",
+        "--count",
+        "main_reasons: ['Cost ranking scope: “An on-site installer is available for set-up” does not apply to Option B · lower recurring.",
+        "2",
+        "--count",
+        "Option A · lower upfront costs USD 240 less at this horizon.",
+        "4",
+        "--count",
+        "next_action: Confirm how long you expect to use Option A · lower upfront or Option B · lower recurring against their break-even at 20 months.",
+        "2",
+        "--count",
+        "main_reasons: (none beyond the arithmetic note)",
+        "2",
+        "--forbid",
+        "different_applicability",
+        "--forbid",
+        "common cost ranking is unavailable",
+        "--forbid",
+        "before ranking these options",
+        "--forbid",
+        "different assessments",
+        "<kit>/probes/audit/verify/batch-calculation-readiness-7/probes/p8_live_mode.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T02:36:32+00:00",
+      "seconds": 0.444,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "7de46470f914b9624dd05ea8a153dc8c3e6ae7a89904a4a5922953586d2ac8e1",
+        "<kit>/probes/audit/verify/batch-calculation-readiness-7/probes/p8_live_mode.py": "df1b0c2a3709c16af46f2c3f1484af5280bd478947515cbd1bec538885ba8252"
+      },
+      "output_sha256": "416a5bdd7f6a82a0134cbaf5c4e4202b696b0f18ca3e4068a1ddc8aa1ea91bd4",
+      "output_tail": "t does for readiness.']\n  tradeoff: At 12 months, Option A · lower upfront totals USD 1600.00 and Option B · lower recurring totals USD 1840.00. Option A · lower upfront costs USD 240 less at this horizon. Option A · lower upfront has USD 1000 in one-time costs and USD 50 per month. Option B · l\n  next_action: Confirm how long you expect to use Option A · lower upfront or Option B · lower recurring against their break-even at 20 months.\n--- live: A=pass, B=pass; synthesis recommends option_b (A=1600.00, B=1840.00 at 12 months)\n  readiness: ready_to_choose | recommendation: option_b\n  frontier ['option_a'] dominated ['option_b'] blocker None\n  main_reasons: (none beyond the arithmetic note)\n  tradeoff: At 12 months, Option B · lower recurring totals USD 1840.00 and Option A · lower upfront totals USD 1600.00. Option A · lower upfront costs USD 240 less at this horizon. Option B · lower recurring has USD 1600 in one-time costs and USD 20 per month. Option A ·\n  next_action: Confirm the quoted one-time and monthly charges for Option B · lower recurring and Option A · lower upfront over your 12-month plan.\n--- live: A=pass, B=not_applicable; synthesis recommends option_b (A=1600.00, B=1840.00 at 12 months)\n  readiness: ready_to_choose | recommendation: option_b\n  frontier ['option_a'] dominated ['option_b'] blocker None\n  main_reasons: ['Cost ranking scope: “An on-site installer is available for set-up” does not apply to Option B · lower recurring. A requirement that does not apply to an option counts as met for the cost ranking, as it does for readiness.']\n  tradeoff: At 12 months, Option B · lower recurring totals USD 1840.00 and Option A · lower upfront totals USD 1600.00. Option A · lower upfront costs USD 240 less at this horizon. Option B · lower recurring has USD 1600 in one-time costs and USD 20 per month. Option A ·\n  next_action: Confirm the quoted one-time and monthly charges for Option B · lower recurring and Option A · lower upfront over your 12-month plan."
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/domain/test_cost_ranking_applicability.py",
+        "backend/tests/test_decision_insights_regressions.py",
+        "backend/tests/test_simulated_comparable_choices.py",
+        "backend/tests/test_cost_bounds.py",
+        "backend/tests/test_decisive_report.py",
+        "backend/tests/domain/test_calculator_quote_terms.py",
+        "backend/tests/test_report_integrity.py",
+        "backend/tests/test_contracts.py",
+        "backend/tests/golden/reports/test_golden_reports.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T02:36:32+00:00",
+      "seconds": 29.483,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "3f58c39a6bd5324d62222cadfae794be4184b84266021355beb28a004d471a54",
+      "output_tail": "........................................................................ [ 25%]\n........................................................................ [ 51%]\n........................................................................ [ 77%]\n................................................................         [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (47 expected-failure, 1 requires-live-conformance, 241 needs-port, 55 needs-reproduction, 25 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n280 passed, 2 warnings in 28.28s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T02:37:02+00:00",
+      "seconds": 60.957,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "a414cb4e6fcf83fb90eb9e554968c100b9f016a8760f33447ba0b0e3d3e45259",
+      "output_tail": "stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\n== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_10b_protocol_release_while_a_meeting_awaits_input: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 6, 'execute': 12}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 9 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 9 chaos scenario(s) in 60.8s on 8 worker processes."
+    }
+  ]
+}

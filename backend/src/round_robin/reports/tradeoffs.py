@@ -314,11 +314,9 @@ def _bounded_tradeoff(brief, comparisons, price_rows, viable, quoted):
     rows = [row for row in comparisons if row["option_id"] in viable]
     if len(rows) < 2:
         return None
-    basis = {(row["currency"], row["horizon_months"],
-              frozenset(verdict["requirement_id"] for verdict in row["constraint_results"]
-                        if verdict["result"] == "not_applicable")) for row in rows}
-    if len(basis) != 1:
-        return None
+    # An offer that a hard requirement does not apply to is compared with the offers it applies to: not applicable counts
+    # as met, as in the cost ranking (reports/insights.py; calculation-readiness-8). Every row is costed in the brief's
+    # currency over its horizon (orchestration/reporting.py comparison_data).
     by_upper = sorted(rows, key=lambda row: (viable[row["option_id"]][1], row["label"].casefold(), row["option_id"]))
     winner, *peers = by_upper
     key = winner["option_id"]
@@ -541,24 +539,9 @@ def explain_tradeoff(brief: DraftBrief, comparisons, insights, *, as_of: date, q
     pair_pool = price_rows
     if unresolved_baseline and len(price_rows) > 2 and chosen != unresolved_baseline["option_id"]:
         pair_pool = [row for row in price_rows if row is not unresolved_baseline]
-    first = pair_pool[0]
-    for other in pair_pool[1:]:
-        if (other["currency"], other["horizon_months"]) != (first["currency"], first["horizon_months"]):
-            return result(f"{_cost_fact(first)}. {_cost_fact(other)}. The comparison bases differ.",
-                          "A common currency and horizon would allow their totals to be compared.",
-                          "Obtain both totals on the same basis.", [first["calculation_id"], other["calculation_id"]])
-        for requirement in brief.hard_requirements:
-            verdicts = [next((item for item in row["constraint_results"] if item["requirement_id"] == requirement.id), {})
-                        for row in (first, other)]
-            statuses = [verdict.get("result", "unknown") for verdict in verdicts]
-            if "not_applicable" in statuses and statuses[0] != statuses[1]:
-                name = _short(requirement.description, 230)
-                fact = (f"The options have different assessments for “{name}”. {_short(first['label'])} is assessed as "
-                        f"{statuses[0].replace('_', ' ')} and {_short(other['label'])} as {statuses[1].replace('_', ' ')}.")
-                action = f"Confirm where the requirement “{name}” applies before ranking these options."
-                return result(fact, action, action, [ref for verdict in verdicts for ref in verdict.get("basis_refs", [])],
-                              highlighted=[first, other])
-
+    # Offers are compared whichever hard requirements apply to each: a requirement that does not apply to an offer counts
+    # as met, as in the cost ranking, whose scope the report's main reasons state for the ranked offers (reports/insights.py
+    # applicability_note; calculation-readiness-8).
     facts, change, action, refs, calculations = _horizon_comparison(brief, pair_pool, as_of, chosen)
     if budget and not calculations:
         # No other supported term produced a feasibility boundary for these offers.

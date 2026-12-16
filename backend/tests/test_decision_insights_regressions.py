@@ -23,17 +23,19 @@ def result(identity, status, disputed=False):
     return {"requirement_id": identity, "result": status, "disputed": disputed, "basis_refs": ["source_test"]}
 
 
-def test_frontier_only_compares_matching_applicability_and_retains_ties():
+def test_frontier_ranks_a_not_applicable_requirement_as_met_and_retains_ties():
+    # calculation-readiness-8: a requirement that does not apply to an option counts as met, so the options that meet
+    # every requirement are ranked against each other, whichever requirements apply to each.
     policy = brief([requirement("req1"), requirement("req2")])
     same = [result("req1", "pass"), result("req2", "not_applicable")]
     other = [result("req2", "pass"), result("req1", "pass")]
     comparisons = [comparison("cheap", "100.00", same), comparison("tied", "100.00", list(reversed(same))), comparison("expensive", "100.01", same), comparison("different", "200.00", other)]
     insights = decision_insights(policy, comparisons)
-    assert insights["cost_frontier_option_ids"] == ["cheap", "different", "tied"]
-    assert insights["dominated_option_ids"] == ["expensive"]
+    assert insights["cost_frontier_option_ids"] == ["cheap", "tied"]
+    assert insights["dominated_option_ids"] == ["different", "expensive"]
     assert insights["unresolved_option_ids"] == []
-    assert insights["cost_comparison_blocker"] == "different_applicability"
-    assert insights["tied_lowest_cost_option_ids"] == []
+    assert insights["cost_comparison_blocker"] is None
+    assert insights["tied_lowest_cost_option_ids"] == ["cheap", "tied"]
 
 
 def test_incomplete_unknown_failed_and_disputed_options_are_not_ranked():

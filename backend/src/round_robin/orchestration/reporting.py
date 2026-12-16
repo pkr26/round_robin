@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from round_robin.database.models import utcnow
 from round_robin.reports.readiness import derive_readiness
-from round_robin.reports.insights import comparison_blocker_note, decision_insights
+from round_robin.reports.insights import applicability_note, comparison_blocker_note, decision_insights
 from round_robin.reports.questions import rank_question_worklist
 from round_robin.reports.tradeoffs import explain_tradeoff
 from round_robin.research.discussion import current_assessments, discussion_issues, expired_quote_refs
@@ -24,7 +24,9 @@ from .budget import aware
 #: it as ``algorithm_policy_version``. A change to any of those rules bumps it. A saved report is read as it was
 #: published, so an older version is never re-derived with today's rules (reports/read_adapters.py; docs/adr/0012).
 #: v3: a cost limit fails on an incomplete quote when even its lowest possible total breaks it (comparison_data).
-ALGORITHM_POLICY_VERSION = "comparable_cost_choices_v3"
+#: v4: a hard requirement that does not apply to an option counts as met when costs are ranked, as it does for readiness,
+#: so such options share one cost frontier and the report states the scope (reports/insights.py; calculation-readiness-8).
+ALGORITHM_POLICY_VERSION = "comparable_cost_choices_v4"
 
 #: The reason a hard requirement that no calculation settles keeps until an accepted adviser's or owner's assessment
 #: replaces it (build_report). It is accurate in either mode, unlike the former "simulation cannot establish it".
@@ -357,6 +359,8 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
         labels = sorted(item["label"] for item in comparisons if item["option_id"] in insights["tied_lowest_cost_option_ids"])
         main_reasons.append("Tied for the lowest comparable total: " + ", ".join(labels) + ".")
     if note := comparison_blocker_note(insights, comparisons):
+        main_reasons.append(note)
+    if note := applicability_note(brief, comparisons, insights):
         main_reasons.append(note)
     if note := present_value_note(brief, comparisons, insights):
         main_reasons.append(note)

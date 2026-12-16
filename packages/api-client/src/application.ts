@@ -1416,7 +1416,7 @@ export interface components {
             /** Failed Option Ids */
             failed_option_ids: string[];
             /** Cost Comparison Blocker */
-            cost_comparison_blocker: ("unresolved_options" | "different_applicability" | "different_cost_basis" | "all_options_failed") | null;
+            cost_comparison_blocker: ("unresolved_options" | "different_applicability" | "all_options_failed") | null;
             /** Tied Lowest Cost Option Ids */
             tied_lowest_cost_option_ids: string[];
             /** Cost Frontier Option Ids */

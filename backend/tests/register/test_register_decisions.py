@@ -536,6 +536,51 @@ def test_cost_lines_count_by_their_unit_and_express_real_quote_terms(monkeypatch
                      "The report does not say that discounting at the owner's rate makes Lease, not Buy, the cheaper option")
 
 
+ONSITE = "requirement_onsite"
+
+
+def installer_brief() -> dict:
+    """The kit probe p8_live_mode.py's decision: at 12 months the on-site printer totals USD 1600 and the hosted service
+    USD 1840 (equal at 20 months), and an on-site installer, a hard requirement, does not apply to the hosted service."""
+    return golden_brief("Replace the label printer", "Which label system should we adopt?", "Print shipping labels in-house.",
+                        [golden_option("candidate_a", "Amber on-site printer", upfront="1000", monthly="50"),
+                         golden_option("candidate_b", "Cobalt hosted labels", upfront="1600", monthly="20")],
+                        horizon=12, requirements=[(ONSITE, "An on-site installer is available for set-up")]).model_dump(mode="json")
+
+
+@finding("calculation-readiness-8")
+def test_a_requirement_that_does_not_apply_to_one_offer_leaves_the_cost_ranking_intact(factory, tmp_path):
+    """The kit probe p8_live_mode.py, in live and simulated mode. Amber passes the on-site installer requirement, which does
+    not apply to Cobalt's hosted service, and the owner attested both. The two offers rank on one cost frontier with the
+    dearer one dominated, and the report states that scope instead of a blocker, whichever offer the synthesis picks."""
+    brief = installer_brief()
+    truth = {("candidate_a", ONSITE): "pass", ("candidate_b", ONSITE): "not_applicable"}
+    receipts = {("option_costs", option_id, None): "supported" for option_id in ("candidate_a", "candidate_b")}
+    receipts.update({("requirement", option_id, requirement_id): result for (option_id, requirement_id), result in truth.items()})
+    verdicts = [verdict(option_id, requirement_id, result, f"quote_{option_id}") for (option_id, requirement_id), result in truth.items()]
+    reports = {f"live, the synthesis picks {chosen}": publish_stub(brief, chosen=chosen, verdicts=verdicts, attest=receipts)
+               for chosen in ("candidate_a", "candidate_b")}
+    meeting = run_simulated(factory, brief=DraftBrief.model_validate(brief), suffix="cr8")
+    assert attest_all(factory, tmp_path, meeting.run_id, truth)
+    reports["simulated, attested through the API"] = meeting.report
+    for case, report in reports.items():
+        ranking = report["decision_insights"]
+        assert_corrected(ranking["cost_comparison_blocker"] is None,
+                         f"{case}: a not-applicable result versus a pass blocks the cost ranking ({ranking['cost_comparison_blocker']})")
+        assert_corrected((ranking["cost_frontier_option_ids"], ranking["dominated_option_ids"]) == (["candidate_a"], ["candidate_b"]),
+                         f"{case}: USD 1600 and USD 1840 are not ranked on one cost frontier with the dearer offer dominated "
+                         f"(frontier {ranking['cost_frontier_option_ids']}, dominated {ranking['dominated_option_ids']})")
+        reasons = " ".join(report["main_reasons"])
+        assert_corrected("common cost ranking is unavailable" not in reasons, f"{case}: the report says that no common cost ranking exists")
+        assert_corrected("“An on-site installer is available for set-up” does not apply to Cobalt hosted labels" in reasons,
+                         f"{case}: the report does not state that the on-site installer requirement does not apply to Cobalt")
+        assert_corrected("USD 240 less" in report["tradeoff"] and "before ranking these options" not in narrative(report),
+                         f"{case}: the decisive tradeoff and the next action ask where the requirement applies instead of stating the "
+                         f"USD 240 difference: {report['tradeoff']!r} / {report['next_action']!r}")
+    assert_corrected(insights.comparable_cost_leaders({ONSITE}, meeting.report["comparison"]) == ["candidate_a"],
+                     "The simulated adviser's choice rule (providers/simulated.py) finds no comparable lowest-cost offer between them")
+
+
 def attested_brief(**changes) -> dict:
     brief = golden_brief("Replace the label printer", "Which printer should we buy?", "Print shipping labels in-house.",
                          [golden_option("candidate_a", "Amber Supply", upfront="1000", monthly="50"),

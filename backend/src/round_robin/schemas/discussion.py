@@ -105,7 +105,11 @@ class CostSensitivity(Contract):
 
 class DecisionInsights(Contract):
     failed_option_ids: list[Id] = Field(default_factory=list, max_length=5)
-    cost_comparison_blocker: Literal["unresolved_options", "different_applicability", "different_cost_basis", "all_options_failed"] | None = None
+    #: Since comparable_cost_choices_v4 a requirement that does not apply to an option no longer blocks the cost ranking
+    #: (reports/insights.py; calculation-readiness-8), so different_applicability comes only from a report published under
+    #: an earlier policy, which is read as published. The product never published the former different_cost_basis: every
+    #: option of a report is costed in the brief's currency over its horizon (orchestration/reporting.py comparison_data).
+    cost_comparison_blocker: Literal["unresolved_options", "different_applicability", "all_options_failed"] | None = None
     tied_lowest_cost_option_ids: list[Id] = Field(default_factory=list, max_length=5)
     cost_frontier_option_ids: list[Id] = Field(default_factory=list, max_length=5)
     dominated_option_ids: list[Id] = Field(default_factory=list, max_length=5)

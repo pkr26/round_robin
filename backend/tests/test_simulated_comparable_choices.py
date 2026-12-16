@@ -83,7 +83,7 @@ def test_simulation_report_and_text_exports_preserve_comparable_choices(factory,
                        for identity in insights["unresolved_option_ids"] + insights["failed_option_ids"])
 
 
-def test_only_proven_failure_excludes_a_competing_option_and_applicability_must_match():
+def test_only_proven_failure_excludes_a_competing_option_and_not_applicable_counts_as_met():
     def option(identity, cost, result, refs):
         return {"option_id": identity, "total": cost, "missing_components": [],
                 "constraint_results": [{"requirement_id": "requirement", "result": result, "basis_refs": refs}]}
@@ -93,5 +93,7 @@ def test_only_proven_failure_excludes_a_competing_option_and_applicability_must_
     unresolved = deepcopy(failed)
     unresolved["constraint_results"][0]["basis_refs"] = []
     assert comparable_cost_leaders({"requirement"}, [first, unresolved]) == []
-    different = option("option_c", "90", "not_applicable", ["source_c"])
-    assert comparable_cost_leaders({"requirement"}, [first, different]) == []
+    # calculation-readiness-8: a requirement that does not apply to option_c counts as met, so the cheaper option leads.
+    exempt = option("option_c", "90", "not_applicable", ["source_c"])
+    assert comparable_cost_leaders({"requirement"}, [first, exempt]) == ["option_c"]
+    assert comparable_cost_leaders({"requirement"}, [first, {**exempt, "total": "100.00"}]) == ["option_a", "option_c"]
