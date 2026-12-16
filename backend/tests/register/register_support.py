@@ -844,7 +844,79 @@ class HeldProposal:
         return self.adviser.generate(request)
 
 
-# --- closure receipts (SESSION-TOOL01; REGISTER.md, Closure receipts) --------------------------------------
+# --- simulated wall time (orchestration-control-11) ---------------------------------------------------------
+
+def wall_clock(monkeypatch) -> SimpleNamespace:
+    """Simulated wall time for the whole runtime: round_robin.database.models.utcnow, which every lease, deadline, retry
+    timer, active clock and provider circuit reads, follows the returned ``now`` (an aware time, as tier0/harness.py
+    _ClockDateTime does). It starts at the real time, and only the calling test sees it."""
+    from round_robin.database import models
+
+    state = SimpleNamespace(now=datetime.now(timezone.utc))
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return state.now.astimezone(tz) if tz is not None else state.now.astimezone(timezone.utc).replace(tzinfo=None)
+
+    monkeypatch.setattr(models, "datetime", Clock)
+    return state
+
+
+class OutageAdviser(SimulatedProvider):
+    """A simulated adviser for a provider outage on a simulated clock (wall_clock).
+
+    ``plan`` maps (stage, n), n counting this adviser's calls of that stage, to what that call does: "transient" fails at
+    once with a 5xx, ("transient", seconds) does so and names a retry-after, and ("timeout", seconds) times out after a
+    request of that many simulated seconds; any other call answers as the simulator does. ``hang`` makes every call time
+    out after 90 seconds. ``during(provider, request)`` runs while each call is in flight. ``sent`` records each call as
+    (run id, stage, simulated time it was sent).
+    """
+
+    def __init__(self, provider: str, clock, plan: dict | None = None, *, hang: bool = False, during=None):
+        super().__init__(provider)
+        self.clock, self.plan, self.hang, self.during = clock, dict(plan or {}), hang, during
+        self.counts, self.sent = Counter(), []
+
+    def generate(self, request):
+        request.packet()
+        self.counts[request.stage] += 1
+        self.sent.append((request.run_id, request.stage, self.clock.now))
+        action = ("timeout", 90) if self.hang else self.plan.get((request.stage, self.counts[request.stage]))
+        if self.during is not None:
+            self.during(self.provider, request)
+        if action is None:
+            return super().generate(request)
+        self.calls += 1
+        if isinstance(action, tuple) and action[0] == "timeout":
+            self.clock.now += timedelta(seconds=action[1])
+            raise ProviderFailure("timeout", retryable=True, may_have_sent=True)
+        assert action == "transient" or isinstance(action, tuple) and action[0] == "transient", f"unknown planned call {action!r}"
+        raise ProviderFailure("transient", retryable=True, retry_after=action[1] if isinstance(action, tuple) else None)
+
+
+def run_on_clock(factory, registry, run_id: str, clock, *, ceiling: int = 60) -> str:
+    """Advance one meeting and execute its pending steps in order, as the worker does, until it ends; return its status.
+
+    A saved retry timer is waited out by moving the simulated clock (wall_clock) to it, never by rewriting it, so every
+    rule that reads the time sees the wait. Every other meeting stays as it is.
+    """
+    for _ in range(ceiling):
+        with factory() as session, session.begin():
+            advance_run(session, lock_work_run(session, run_id))
+        with factory() as session:
+            run = session.get(Run, run_id)
+            status, controls = run.status, dict(run.configuration.get("step_dispatch", {}))
+            pending = list(session.scalars(select(Step.id).where(Step.run_id == run_id, Step.status == "pending").order_by(Step.created_at, Step.id)))
+        if not pending and status not in {"queued", "running"}:
+            return status
+        for step_id in pending:
+            due = (controls.get(step_id) or {}).get("not_before")
+            if due:
+                clock.now = max(clock.now, datetime.fromisoformat(due))
+            execute_step(step_id, session_factory=factory, adapter_registry=registry)
+    raise AssertionError(f"meeting {run_id} did not end within the bounded run")
+
 
 RECORDER = Path(__file__).resolve().parents[3] / "scripts" / "record_closure.py"
 CLOSURE_ENTRY = "alpha-finding-1"

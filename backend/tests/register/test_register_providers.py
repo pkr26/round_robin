@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import httpx
 from pydantic import ValidationError
+import pytest
 from sqlalchemy import select
 
 from audit_register import assert_corrected, finding
@@ -485,3 +486,126 @@ def test_provider_retry_hints_are_honoured_and_an_exhausted_quota_is_never_retri
     assert_corrected(calls.count(("openai", "synthesis")) == 1 and run.status == "completed" and [move["reason"] for move in moves] == ["credit_exhausted"],
                      f"An exhausted OpenAI quota at synthesis is sent {calls.count(('openai', 'synthesis'))} times and the meeting ends "
                      f"{run.status}/{run.stop_reason} (synthesis and audit steps {steps}, reassignments {moves})")
+
+
+#: A fast provider outage: openai's proposal fails at once with a 5xx twice and its synthesis once, three consecutive transient
+#: failures within seconds, which open its circuit for 30 s (the audit's probe_f11_circuit_e2e.py, scenario A).
+FAST_OUTAGE = {("proposal", 1): "transient", ("proposal", 2): "transient", ("synthesis", 1): "transient"}
+CIRCUIT_PARTS = ("slow_probe", "fenced_probe", "proposal_waits")
+
+
+@finding("orchestration-control-11")
+@pytest.mark.parametrize("part", CIRCUIT_PARTS)
+def test_a_half_open_circuit_is_decided_by_its_one_probe(factory, monkeypatch, part):
+    """The audit's probes probe_f11_circuit_e2e.py (A-slow and B) and probe_circuit_halfopen.py, through the real controller
+    and worker with simulated advisers, every rule on one simulated wall clock (register_support.wall_clock).
+
+    slow_probe: the half-open probe, a synthesis retry after a 5xx that named a 31 s retry-after, times out after a 90 s
+    request, more than 60 s after the streak that opened the circuit; the circuit must stay open, so the next meeting, whose
+    openai calls all hang, moves its intake to another provider and completes instead of failing at intake.
+    fenced_probe: the half-open probe, a meeting's openai intake, answers while its meeting is cancelled, so its result is
+    fenced; the probe must still settle, so the next meeting's openai calls are sent, none refused as circuit_open.
+    proposal_waits: a meeting starts while its provider's circuit is open for 30 s; its openai proposal, which has no
+    fallback provider and plenty of time, must wait out the circuit and be sent, instead of failing as circuit_open.
+    """
+    from datetime import timedelta
+
+    from register_support import PROVIDERS, OutageAdviser, run_on_clock, wall_clock
+    from round_robin.database.models import Attempt, Event, ReportVersion
+
+    clock = wall_clock(monkeypatch)
+    healthy = {provider: OutageAdviser(provider, clock) for provider in ("anthropic", "google")}
+
+    def meeting(run_id):
+        with factory() as session:
+            run = session.get(Run, run_id)
+            steps = list(session.scalars(select(Step).where(Step.run_id == run_id).order_by(Step.created_at, Step.id)))
+            events = [(event.event_type, event.payload) for event in session.scalars(select(Event).where(Event.run_id == run_id).order_by(Event.sequence))]
+            report = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id).order_by(ReportVersion.version.desc()).limit(1))
+        return run, steps, events, report.content if report else None
+
+    def refusals(steps, events):
+        """Every attempt of a meeting that its provider's circuit refused: failed steps, moved roles and scheduled waits."""
+        return ([f"{step.stage} {step.provider} failed" for step in steps if step.error_code == "circuit_open"]
+                + [f"{payload['original_provider']} {kind} moved to {payload['provider']}" for kind, payload in events
+                   if kind == "role.reassigned" and payload.get("reason") == "circuit_open"]
+                + [f"{payload['retry_after_seconds']} s wait" for kind, payload in events
+                   if kind == "step.retry_scheduled" and payload.get("error_code") == "circuit_open" and payload.get("retry_after_seconds", 0) > 0])
+
+    if part == "slow_probe":
+        first = seed(factory, suffix="first")
+        openai = OutageAdviser("openai", clock, {**FAST_OUTAGE, ("synthesis", 1): ("transient", 31), ("synthesis", 2): ("timeout", 90)})
+        assert run_on_clock(factory, {"openai": openai, **healthy}, first, clock) == "completed_with_limitations"
+        # openai answers the intake, then fails its proposal twice and its synthesis once at once; the synthesis's retry is the probe.
+        assert [stage for _, stage, _ in openai.sent] == ["intake", "proposal", "proposal", "synthesis", "synthesis"]
+        streak, probe_sent, probe_failed = [sent for _, _, sent in openai.sent[1:4]], openai.sent[4][2], clock.now
+        assert (probe_sent - streak[2]).total_seconds() >= 30 and (probe_failed - streak[1]).total_seconds() > 60
+        clock.now += timedelta(seconds=1)
+        second = seed(factory, suffix="second")
+        hanging = OutageAdviser("openai", clock, hang=True)
+        status = run_on_clock(factory, {"openai": hanging, **healthy}, second, clock)
+        run, steps, events, _ = meeting(second)
+        sent = [(stage, (sent - probe_failed).total_seconds()) for run_id, stage, sent in hanging.sent if run_id == second]
+        failed_late = (probe_failed - streak[1]).total_seconds()
+        assert_corrected(not [stage for stage, _ in sent if stage == "intake"],
+                         f"The half-open probe failed slowly (a 90 s timeout recorded {failed_late:.0f} s after the streak's second failure) and closed the circuit "
+                         f"instead of reopening it: the next meeting's intake was sent to the hanging provider {sum(stage == 'intake' for stage, _ in sent)} time(s), "
+                         f"and the meeting ended {run.status} ({run.stop_reason})")
+        assert_corrected(status in {"completed", "completed_with_limitations"} and run.stop_reason != "intake_unavailable",
+                         f"After the slow probe failed, the next meeting ended {run.status} ({run.stop_reason})")
+        assert_corrected(all(after >= 30 for _, after in sent),
+                         f"A call was sent to the failing provider inside the circuit's reopened period: {sent} (stage, seconds after the probe failed)")
+    elif part == "fenced_probe":
+        opener = seed(factory, suffix="opener")
+        openai = OutageAdviser("openai", clock, FAST_OUTAGE)
+        assert run_on_clock(factory, {"openai": openai, **healthy}, opener, clock) in {"completed", "completed_with_limitations"}
+        opened = openai.sent[-1][2]
+        clock.now = opened + timedelta(seconds=31)
+        probe_run = seed(factory, suffix="probe")
+
+        def cancel_during_probe(provider, request):
+            # The owner's Stop commits while the meeting's first openai call, the half-open probe, is in flight.
+            if request.run_id == probe_run and request.stage == "intake":
+                with factory() as session, session.begin():
+                    run = lock_work_run(session, probe_run)
+                    run.status, run.stop_reason = "cancel_requested", "user_cancellation"
+                clock.now += timedelta(seconds=4)
+
+        prober = OutageAdviser("openai", clock, during=cancel_during_probe)
+        assert run_on_clock(factory, {"openai": prober, **healthy}, probe_run, clock) == "cancelled"
+        with factory() as session:
+            probe = session.scalar(select(Attempt).where(Attempt.run_id == probe_run))
+            assert (probe.provider, probe.status, probe.response_json.get("content_discarded")) == ("openai", "succeeded", True)
+        probed = clock.now
+        clock.now += timedelta(seconds=6)
+        victim = seed(factory, suffix="victim")
+        later = OutageAdviser("openai", clock)
+        status = run_on_clock(factory, {"openai": later, **healthy}, victim, clock)
+        run, steps, events, _ = meeting(victim)
+        refused = refusals(steps, events)
+        proposal = next(step for step in steps if step.stage == "proposal" and step.role_slot_id == "openai")
+        assert_corrected(not refused,
+                         f"The half-open probe answered, but its result was fenced by its meeting's cancellation and never released the probe: "
+                         f"{(clock.now - probed).total_seconds():.0f} s later the next meeting's openai attempts were refused as circuit_open: {refused}")
+        assert_corrected(proposal.status == "succeeded" and [stage for run_id, stage, _ in later.sent if run_id == victim].count("proposal") == 1,
+                         f"The next meeting's openai proposal ended {proposal.status} ({proposal.error_code}) with {proposal.calls} call(s) after the fenced "
+                         f"probe, and the meeting {status} ({run.stop_reason})")
+    else:
+        opener = seed(factory, suffix="opener")
+        openai = OutageAdviser("openai", clock, FAST_OUTAGE)
+        assert run_on_clock(factory, {"openai": openai, **healthy}, opener, clock) in {"completed", "completed_with_limitations"}
+        opened = openai.sent[-1][2]
+        waiting = seed(factory, suffix="waiting")
+        recovered = OutageAdviser("openai", clock)
+        status = run_on_clock(factory, {"openai": recovered, **healthy}, waiting, clock)
+        run, steps, events, report = meeting(waiting)
+        proposal = next(step for step in steps if step.stage == "proposal" and step.role_slot_id == "openai")
+        sent = [(sent - opened).total_seconds() for run_id, stage, sent in recovered.sent if run_id == waiting and stage == "proposal"]
+        assert_corrected(proposal.status == "succeeded" and proposal.calls == 1,
+                         f"A proposal with enough time, claimed while its provider's circuit was open for 30 s, ended {proposal.status} "
+                         f"({proposal.error_code}) with {proposal.calls} call(s) instead of waiting out the circuit")
+        assert_corrected(sent and all(after >= 30 for after in sent),
+                         f"The proposal was sent {sent} s after its provider's circuit opened for 30 s")
+        providers = (report or {}).get("assessment", {}).get("proposal_providers", [])
+        assert_corrected(status in {"completed", "completed_with_limitations"} and sorted(providers) == sorted(PROVIDERS),
+                         f"The meeting ended {status} ({run.stop_reason}) with proposals from {providers}")

@@ -7,8 +7,13 @@ from sqlalchemy import select
 from round_robin.database.models import BudgetOperation, Step, utcnow
 
 from .budget import BudgetDenied, aware, checked_finish_hold, validate_run_ledger, remaining_active
+from .circuits import POLICY as CIRCUIT_POLICY
 
-MANUAL_RETRY_CODES = {"connection_failure", "timeout", "rate_limited", "rate_limit", "provider_unavailable", "server_error", "transient", "transport_failure", "response_limit", "schema_invalid", "invalid_reference", "missing_audit_result", "malformed_response", "truncated", "empty", "worker_lost", "worker_lost_after_authorization", "lease_expired", "persistence_failed"}
+#: The failures of a synthesis or audit step that its owner's manual Retry may send again. Each is a code the product sets
+#: (backend/tests/providers/test_circuit_half_open.py keeps it so; orchestration-control-11).
+MANUAL_RETRY_CODES = {"connection_failure", "timeout", "rate_limit", "transient", "transport_failure", "response_limit", "schema_invalid", "invalid_reference", "missing_audit_result", "malformed_response", "truncated", "empty", "worker_lost_after_authorization", "lease_expired"}
+#: The roles that move to a fallback provider when theirs is unavailable; any other role (a proposal) never switches.
+MODERATOR_STAGES = frozenset({"intake", "synthesis", "audit"})
 
 
 def retryable_steps(session, run, *, steps=None):
@@ -163,7 +168,7 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
 
     def fallback():
         # A moderator role's next fallback provider, sent at once; any other role, or no fallback that fits, stops here.
-        if step.stage in {"intake", "synthesis", "audit"}:
+        if step.stage in MODERATOR_STAGES:
             for provider in run.configuration.get("fallbacks", {}).get(step.stage, []):
                 if provider != step.provider and provider in {"openai", "anthropic", "google"} and (step.stage != "audit" or provider != synthesizer):
                     permitted = fits(0)
@@ -174,6 +179,21 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
                     return Recovery(True, 0, provider)
         return Recovery(False)
 
+    if failure.code == "circuit_open" and step.stage not in MODERATOR_STAGES:
+        # A proposal has no fallback provider, so it waits out a short open circuit, for the time the circuit named
+        # (orchestration/circuits.py Verdict) and at most its first open period, when the call it then sends still gets
+        # its stage's minimum viable deadline; otherwise it makes no call. A longer wait is a reopened circuit, whose
+        # provider just failed a probe, or another attempt's probe in flight: unlike a vendor's named wait (ADR 0019), it
+        # promises nothing, and waiting would hold the deployment's one admission slot for minutes and then probe into the
+        # outage. Nothing was sent, so the wait uses none of its calls (orchestration-control-11; docs/adr/0020). A
+        # moderator role moves to its fallback provider at once, below.
+        wait = failure.retry_after
+        if type(wait) not in (int, float) or not math.isfinite(wait) or wait < 0 or wait > CIRCUIT_POLICY.open_seconds:
+            return Recovery(False)
+        permitted = fits(wait)
+        if permitted is None:
+            return Recovery(False, clock_regressed=True)
+        return Recovery(True, wait) if permitted else Recovery(False)
     if not failure.retryable or not resend_allowed:
         # Moderator transport/config unavailability can use only the existing
         # second call. Refusal never falls back to evade refusal. A truncated answer that its own provider could only be

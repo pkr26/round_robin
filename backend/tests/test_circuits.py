@@ -37,7 +37,8 @@ def failures(app, run_id, clock):
     for seconds in (0, 10, 20):
         clock[0] = baseline + timedelta(seconds=seconds)
         with app.state.session_factory.begin() as session:
-            circuits.record_outcome(session, session.get(Run, run_id), "openai", ProviderFailure("timeout", may_have_sent=True, cost_usd=None))
+            circuits.record_outcome(session, session.get(Run, run_id), "openai", ProviderFailure("timeout", may_have_sent=True, cost_usd=None),
+                                    attempt_id=f"attempt_streak_{seconds}")
     return baseline
 
 
@@ -48,17 +49,17 @@ def test_three_transient_failures_open_for_30_seconds_and_isolate_model_credenti
     with app.state.session_factory.begin() as session:
         run = session.get(Run, run_id)
         with pytest.raises(ProviderFailure) as error:
-            circuits.before_attempt(session, run, "openai")
+            circuits.before_attempt(session, run, "openai", attempt_id="attempt_refused")
         assert error.value.code == "circuit_open" and error.value.may_have_sent is False
-        circuits.before_attempt(session, run, "anthropic")
+        circuits.before_attempt(session, run, "anthropic", attempt_id="attempt_other_provider")
         changed_model = SimpleNamespace(owner_id=run.owner_id, configuration={**run.configuration, "models": {**run.configuration["models"], "openai": "another-explicit-model"}})
-        circuits.before_attempt(session, changed_model, "openai")
+        circuits.before_attempt(session, changed_model, "openai", attempt_id="attempt_other_model")
         changed_key_version = SimpleNamespace(owner_id=run.owner_id, configuration={**run.configuration, "credential_versions": {"openai": "credential-v2"}})
-        circuits.before_attempt(session, changed_key_version, "openai")
+        circuits.before_attempt(session, changed_key_version, "openai", attempt_id="attempt_other_key")
     clock[0] = baseline + timedelta(seconds=49)
     with app.state.session_factory.begin() as session:
         with pytest.raises(ProviderFailure):
-            circuits.before_attempt(session, session.get(Run, run_id), "openai")
+            circuits.before_attempt(session, session.get(Run, run_id), "openai", attempt_id="attempt_refused_again")
 
 
 def test_half_open_probe_has_one_durable_slot_and_uses_original_paid_request_counter(circuit_context):
@@ -68,7 +69,7 @@ def test_half_open_probe_has_one_durable_slot_and_uses_original_paid_request_cou
     step_id = new_id("step")
     with app.state.session_factory.begin() as session:
         run = session.get(Run, run_id)
-        circuits.before_attempt(session, run, "openai")
+        circuits.before_attempt(session, run, "openai", attempt_id="operation_half_open_probe")
         step = Step(id=step_id, run_id=run_id, stage="proposal", role_slot_id="openai", provider="openai", status="claimed", calls=0)
         session.add(step)
         session.flush()
@@ -77,12 +78,12 @@ def test_half_open_probe_has_one_durable_slot_and_uses_original_paid_request_cou
     # is the deterministic transaction assertion, not proof of a PG race.
     with app.state.session_factory.begin() as session:
         with pytest.raises(ProviderFailure):
-            circuits.before_attempt(session, session.get(Run, run_id), "openai")
+            circuits.before_attempt(session, session.get(Run, run_id), "openai", attempt_id="operation_contender")
         assert session.get(Step, step_id).calls == 1
         assert session.get(BudgetOperation, "operation_half_open_probe").metadata_json["model_call"] is True
-        circuits.record_outcome(session, session.get(Run, run_id), "openai", None)
+        circuits.record_outcome(session, session.get(Run, run_id), "openai", None, attempt_id="operation_half_open_probe")
     with app.state.session_factory.begin() as session:
-        circuits.before_attempt(session, session.get(Run, run_id), "openai")
+        circuits.before_attempt(session, session.get(Run, run_id), "openai", attempt_id="operation_after_close")
         assert session.get(Step, step_id).calls == 1
 
 
@@ -93,13 +94,13 @@ def test_old_failures_and_permanent_configuration_errors_do_not_accumulate_a_tra
         clock[0] = baseline + timedelta(seconds=seconds)
         with app.state.session_factory.begin() as session:
             run = session.get(Run, run_id)
-            circuits.record_outcome(session, run, "openai", ProviderFailure("transport_failure", may_have_sent=False, cost_usd=None))
-            circuits.before_attempt(session, run, "openai")
+            circuits.record_outcome(session, run, "openai", ProviderFailure("transport_failure", may_have_sent=False, cost_usd=None), attempt_id=f"attempt_old_{seconds}")
+            circuits.before_attempt(session, run, "openai", attempt_id=f"attempt_next_{seconds}")
     with app.state.session_factory.begin() as session:
         run = session.get(Run, run_id)
-        for _ in range(5):
-            circuits.record_outcome(session, run, "anthropic", ProviderFailure("authentication", may_have_sent=False, cost_usd=None))
-        circuits.before_attempt(session, run, "anthropic")
+        for index in range(5):
+            circuits.record_outcome(session, run, "anthropic", ProviderFailure("authentication", may_have_sent=False, cost_usd=None), attempt_id=f"attempt_auth_{index}")
+        circuits.before_attempt(session, run, "anthropic", attempt_id="attempt_anthropic")
         bucket = session.query(PolicyBucket).filter_by(key="deployment").one()
         assert "credential-v1" not in str(bucket.metadata_json)
 
@@ -108,8 +109,8 @@ def test_empty_circuit_accepts_attempt_and_success(circuit_context):
     app, run_id, _ = circuit_context
     with app.state.session_factory.begin() as session:
         run = session.get(Run, run_id)
-        circuits.before_attempt(session, run, "openai")
-        circuits.record_outcome(session, run, "openai", None)
+        circuits.before_attempt(session, run, "openai", attempt_id="attempt_first")
+        circuits.record_outcome(session, run, "openai", None, attempt_id="attempt_first")
         assert session.query(PolicyBucket).filter_by(key="owner:None").one_or_none() is None
 
 
@@ -122,19 +123,19 @@ def test_default_scope_matches_explicit_fallbacks_and_separates_versions(circuit
 
         default = run({})
         explicit = run({"models": {"openai": "openai"}, "credential_versions": {"openai": "simulated"}})
-        for _ in range(3):
-            circuits.record_outcome(session, default, "openai", ProviderFailure("timeout"))
+        for index in range(3):
+            circuits.record_outcome(session, default, "openai", ProviderFailure("timeout"), attempt_id=f"attempt_default_{index}")
         with pytest.raises(ProviderFailure, match="circuit_open"):
-            circuits.before_attempt(session, explicit, "openai")
-        circuits.before_attempt(session, run({"version": "new-version"}), "openai")
-        circuits.before_attempt(session, run({"credential_versions": {"openai": "new-key"}}), "openai")
+            circuits.before_attempt(session, explicit, "openai", attempt_id="attempt_explicit")
+        circuits.before_attempt(session, run({"version": "new-version"}), "openai", attempt_id="attempt_new_version")
+        circuits.before_attempt(session, run({"credential_versions": {"openai": "new-key"}}), "openai", attempt_id="attempt_new_key")
 
         versioned = run({"version": "v1"})
-        for _ in range(3):
-            circuits.record_outcome(session, versioned, "openai", ProviderFailure("timeout"))
+        for index in range(3):
+            circuits.record_outcome(session, versioned, "openai", ProviderFailure("timeout"), attempt_id=f"attempt_versioned_{index}")
         with pytest.raises(ProviderFailure, match="circuit_open"):
-            circuits.before_attempt(session, run({"credential_versions": {"openai": "v1"}}), "openai")
-        circuits.before_attempt(session, run({"version": "v2"}), "openai")
+            circuits.before_attempt(session, run({"credential_versions": {"openai": "v1"}}), "openai", attempt_id="attempt_v1_key")
+        circuits.before_attempt(session, run({"version": "v2"}), "openai", attempt_id="attempt_v2")
 
 
 @pytest.mark.parametrize("elapsed,opens", [(60, True), (60.001, False)])
@@ -144,45 +145,51 @@ def test_transient_failure_window_includes_exactly_sixty_seconds(circuit_context
     for seconds in (0, 1, elapsed):
         clock[0] = start + timedelta(seconds=seconds)
         with app.state.session_factory.begin() as session:
-            circuits.record_outcome(session, session.get(Run, run_id), "openai", ProviderFailure("timeout"))
+            circuits.record_outcome(session, session.get(Run, run_id), "openai", ProviderFailure("timeout"), attempt_id=f"attempt_{seconds}")
     with app.state.session_factory.begin() as session:
         if opens:
             with pytest.raises(ProviderFailure, match="circuit_open"):
-                circuits.before_attempt(session, session.get(Run, run_id), "openai")
+                circuits.before_attempt(session, session.get(Run, run_id), "openai", attempt_id="attempt_next")
         else:
-            circuits.before_attempt(session, session.get(Run, run_id), "openai")
+            circuits.before_attempt(session, session.get(Run, run_id), "openai", attempt_id="attempt_next")
 
 
 def test_cooldown_and_probe_lease_expire_at_their_deadlines(circuit_context):
+    # The probe's lease is the model-call task's hard time limit (450 s), so no second probe is admitted while a live worker
+    # may still hold the first; a probe still without an outcome then is abandoned, which reopens the circuit for twice its
+    # last open period (orchestration-control-11; docs/adr/0020).
     app, run_id, clock = circuit_context
     start = failures(app, run_id, clock)
     clock[0] = start + timedelta(seconds=50)
     with app.state.session_factory.begin() as session:
-        circuits.before_attempt(session, session.get(Run, run_id), "openai")
-    clock[0] = start + timedelta(seconds=199.999)
+        circuits.before_attempt(session, session.get(Run, run_id), "openai", attempt_id="attempt_probe")
+    for refused in (199.999, 200, 499.999, 500, 559.999):
+        clock[0] = start + timedelta(seconds=refused)
+        with app.state.session_factory.begin() as session:
+            with pytest.raises(ProviderFailure, match="circuit_open"):
+                circuits.before_attempt(session, session.get(Run, run_id), "openai", attempt_id=f"attempt_at_{refused}")
+    clock[0] = start + timedelta(seconds=560)
     with app.state.session_factory.begin() as session:
-        with pytest.raises(ProviderFailure, match="circuit_open"):
-            circuits.before_attempt(session, session.get(Run, run_id), "openai")
-    clock[0] = start + timedelta(seconds=200)
-    with app.state.session_factory.begin() as session:
-        circuits.before_attempt(session, session.get(Run, run_id), "openai")
+        assert circuits.before_attempt(session, session.get(Run, run_id), "openai", attempt_id="attempt_next_probe").probe is True
 
 
-def test_permanent_failure_of_probe_reopens_for_thirty_seconds(circuit_context):
+def test_permanent_failure_of_probe_reopens_for_twice_the_open_period(circuit_context):
+    # The circuit first opened for 30 s, so its failed probe reopens it for 60 s (orchestration-control-11).
     app, run_id, clock = circuit_context
     start = failures(app, run_id, clock)
     clock[0] = start + timedelta(seconds=50)
     with app.state.session_factory.begin() as session:
         run = session.get(Run, run_id)
-        circuits.before_attempt(session, run, "openai")
-        circuits.record_outcome(session, run, "openai", ProviderFailure("authentication"))
-    clock[0] = start + timedelta(seconds=79.999)
+        circuits.before_attempt(session, run, "openai", attempt_id="attempt_probe")
+        circuits.record_outcome(session, run, "openai", ProviderFailure("authentication"), attempt_id="attempt_probe")
+    for refused in (79.999, 80, 109.999):
+        clock[0] = start + timedelta(seconds=refused)
+        with app.state.session_factory.begin() as session:
+            with pytest.raises(ProviderFailure, match="circuit_open"):
+                circuits.before_attempt(session, session.get(Run, run_id), "openai", attempt_id=f"attempt_at_{refused}")
+    clock[0] = start + timedelta(seconds=110)
     with app.state.session_factory.begin() as session:
-        with pytest.raises(ProviderFailure, match="circuit_open"):
-            circuits.before_attempt(session, session.get(Run, run_id), "openai")
-    clock[0] = start + timedelta(seconds=80)
-    with app.state.session_factory.begin() as session:
-        circuits.before_attempt(session, session.get(Run, run_id), "openai")
+        circuits.before_attempt(session, session.get(Run, run_id), "openai", attempt_id="attempt_next_probe")
 
 
 def test_transient_failure_releases_probe_and_reopens_circuit(circuit_context):
@@ -191,21 +198,21 @@ def test_transient_failure_releases_probe_and_reopens_circuit(circuit_context):
     clock[0] = start + timedelta(seconds=50)
     with app.state.session_factory.begin() as session:
         run = session.get(Run, run_id)
-        circuits.before_attempt(session, run, "openai")
-        circuits.record_outcome(session, run, "openai", ProviderFailure("timeout"))
+        circuits.before_attempt(session, run, "openai", attempt_id="attempt_probe")
+        circuits.record_outcome(session, run, "openai", ProviderFailure("timeout"), attempt_id="attempt_probe")
         bucket = session.query(PolicyBucket).filter_by(key="deployment").one()
         state = bucket.metadata_json["circuits"][circuits._scope(run, "openai")]
         assert state["probe_in_flight"] is False
         with pytest.raises(ProviderFailure, match="circuit_open"):
-            circuits.before_attempt(session, run, "openai")
+            circuits.before_attempt(session, run, "openai", attempt_id="attempt_next")
 
 
 def test_failure_history_is_bounded_to_three_entries(circuit_context):
     app, run_id, _ = circuit_context
     with app.state.session_factory.begin() as session:
         run = session.get(Run, run_id)
-        for _ in range(5):
-            circuits.record_outcome(session, run, "openai", ProviderFailure("timeout"))
+        for index in range(5):
+            circuits.record_outcome(session, run, "openai", ProviderFailure("timeout"), attempt_id=f"attempt_{index}")
         bucket = session.query(PolicyBucket).filter_by(key="deployment").one()
         records = list(bucket.metadata_json["circuits"].values())
         assert len(records) == 1

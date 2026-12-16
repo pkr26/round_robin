@@ -27,6 +27,7 @@ from round_robin.database.session import SessionLocal
 from round_robin.orchestration.saved_state import read_saved_step, read_saved_steps
 from round_robin.orchestration.admission import TERMINAL, attempt_occupies_capacity, lock_work_run
 from round_robin.orchestration.budget import BudgetDenied, aware, ledger_amount, reconcile_operation, release_unused_finish, remaining_active
+from round_robin.orchestration.circuits import record_outcome
 from round_robin.orchestration.controller import advance_run, finalize_cancelled_safely, finalize_run, isolate_transition
 from round_robin.worker.app import celery_app
 
@@ -207,6 +208,9 @@ def _expire_step(session, run, step):
             attempt.status, attempt.usage_certainty = "unknown", "unknown"
             attempt.completed_at = utcnow()
             reconcile_operation(session, attempt.id, None, "unknown")
+            # The worker lost its authority: no beat proved it for 150 seconds (FAILURE_HANDLING.md JOB-12). A half-open probe
+            # it held is abandoned and reopens its circuit, and a late answer from it no longer counts (orchestration-control-11).
+            record_outcome(session, run, attempt.provider, attempt_id=attempt.id, abandoned=True)
         step.status, step.error_code = "failed", "worker_lost_after_authorization"
         append_event(session, run, "attempt.outcome_unknown", {"step_id": step.id, "attempt_ids": [attempt.id for attempt in attempts]})
     elif step.status == "authorized":
@@ -305,6 +309,10 @@ def reconcile_once(*, session_factory=SessionLocal):
                 attempt.status, attempt.usage_certainty = "unknown", "unknown"
                 attempt.completed_at = utcnow()
                 reconcile_operation(session, attempt.id, None, "unknown")
+                # Its circuit hears nothing here: no heartbeat runs for a finished run's step, so its call may still be live
+                # past this 150-second capacity bound (admission._attempt_capacity_expiry). A probe it holds is settled by its
+                # receipt, even one that arrives after this, or abandoned when the probe's lease ends (orchestration-control-11;
+                # docs/adr/0020).
                 append_event(session, run, "attempt.outcome_unknown", {"step_id": attempt.step_id, "attempt_ids": [attempt.id]})
                 changed += 1
         except (SQLAlchemyError, BudgetDenied):

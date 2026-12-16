@@ -457,15 +457,9 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 provider = adapter_registry[step.provider] if adapter_registry is not None else configured_provider(step.provider, run.configuration)
                 request = build_request(session, run, step, task_deadline=task_deadline)
                 bound = provider.conservative_bound(request)
-                # A denied authorization must not commit a phantom half-open
-                # probe or any partial ledger changes made while checking it.
-                with session.begin_nested():
-                    before_attempt(session, run, step.provider)
-                    authorize_operation(session, run, attempt_id, "model", bound, step=step, finish_role=step.stage if step.stage in {"synthesis", "audit"} else None)
-                step.status = "authorized"
-                # The lease runs from the authorization, not from the claim: the packet, the checks and their database
-                # waits before it may take most of the task's pre-call allowance, and must not eat into the call's lease.
-                step.lease_expires_at = utcnow() + timedelta(seconds=LEASE_SECONDS)
+                # The request and configuration to be saved with the attempt are checked before the circuit and the ledger
+                # see it, so a request that cannot be saved denies the authorization before any probe or reservation exists
+                # (orchestration-control-11; docs/adr/0020).
                 authorized_request = deepcopy(request.packet())
                 authorized_request_digest = _saved_packet_digest(authorized_request)
                 if authorized_request_digest is None:
@@ -475,6 +469,15 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 authorized_configuration_digest = _saved_packet_digest(authorized_configuration)
                 if authorized_configuration_digest is None:
                     raise BudgetDenied("invalid_saved_request")
+                # A denied authorization must not commit a phantom half-open
+                # probe or any partial ledger changes made while checking it.
+                with session.begin_nested():
+                    before_attempt(session, run, step.provider, attempt_id=attempt_id)
+                    authorize_operation(session, run, attempt_id, "model", bound, step=step, finish_role=step.stage if step.stage in {"synthesis", "audit"} else None)
+                step.status = "authorized"
+                # The lease runs from the authorization, not from the claim: the packet, the checks and their database
+                # waits before it may take most of the task's pre-call allowance, and must not eat into the call's lease.
+                step.lease_expires_at = utcnow() + timedelta(seconds=LEASE_SECONDS)
                 session.add(Attempt(id=attempt_id, run_id=run.id, step_id=step.id, provider=step.provider, status="authorized", authorization_epoch=run.deployment_epoch, recovery_generation=run.recovery_generation, lease_owner=token, reserved_usd=str(bound), usage_certainty="reserved", request_json=authorized_request, configuration=authorized_configuration))
                 authorization_identity = (run.id, run.owner_id, step.id, step.provider, str(bound), run.execution_fence, run.deployment_epoch, run.recovery_generation, token)
                 append_event(session, run, "attempt.authorized", {"attempt_id": attempt_id, "step_id": step.id, "provider": step.provider, "reserved_usd": str(bound), "calls_used": step.calls})
@@ -595,6 +598,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 certainty = ("reported" if cost is not None else "not_billed" if failure and getattr(failure, "not_billed", False)
                              else "proven_not_sent" if failure and not failure.may_have_sent else "unknown")
                 if attempt.completed_at:
+                    # The reconciler settled this attempt first: a finished run's call past its 150-second capacity fallback,
+                    # whose worker may still be live, or a lost worker's call (JOB-12). The call's real outcome still settles
+                    # the half-open probe the attempt may still be, whichever branch follows, and is counted nowhere else
+                    # (orchestration-control-11; docs/adr/0020).
+                    record_outcome(session, run, saved_provider, None if result is not None else failure, attempt_id=attempt_id, probe_only=True)
                     if attempt.usage_certainty == "unknown" and certainty != "unknown":
                         reconcile_operation(session, attempt_id, cost, certainty)
                         attempt.settled_usd, attempt.usage_certainty = str(cost) if cost is not None else "0", certainty
@@ -607,6 +615,10 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 attempt.provider_request_id = result.provider_request_id if result else failure.provider_request_id
                 attempt.completed_at = utcnow()
                 attempt.status = "succeeded" if result else "unknown" if certainty == "unknown" else "failed"
+                # The provider's circuit hears how the call ended here, where its attempt settles and before any fence,
+                # whatever then happens to the result: kept, fenced, discarded or unreadable, it is still the provider's
+                # answer, so a half-open probe always settles with it (orchestration-control-11; docs/adr/0020).
+                record_outcome(session, run, saved_provider, None if result is not None else failure, attempt_id=attempt_id)
                 if deleted_redacted:
                     # Deletion intentionally erased the packet and config. The
                     # remaining committed identity supports usage only; never
@@ -692,7 +704,6 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                                 result = None
                                 attempt.status = "unknown" if certainty == "unknown" else "failed"
                         if result:
-                            record_outcome(session, run, step.provider)
                             step.status, step.error_code = "succeeded", None
                             contribution = {"output": committed_output, "usage": result.usage, "simulated": result.simulated, "actual_provider": result.actual_provider, "actual_model": result.actual_model, "attempt_id": attempt_id}
                             if request.real_model_v0:
@@ -709,7 +720,6 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                             integrity.seal_step_result(step, event=committed)
                             follow_up = _queue_transition(session, run, "advance")
                         else:
-                            record_outcome(session, run, step.provider, failure)
                             attempt.response_json = {"error_code": failure.code}
                             if isinstance(failure.truncation, dict):
                                 # The stop reason, the output and reasoning tokens, and the cap and effort the call was sent

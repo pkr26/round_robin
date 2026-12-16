@@ -61,13 +61,18 @@ def test_saved_step_decode_rollback_keeps_authenticated_receipt(
 
     def inspect_nested(session):
         if after_send:
-            dirty.append(
-                (
-                    {(type(obj).__name__, obj.id) for obj in session.dirty},
-                    list(session.new),
-                    list(session.deleted),
-                )
+            pending = (
+                {(type(obj).__name__, obj.id) for obj in session.dirty},
+                list(session.new),
+                list(session.deleted),
             )
+            # The receipt's settlement as the outer transaction holds it when the savepoint begins (the read flushes what is
+            # pending, as SAVEPOINT itself does). Since orchestration-control-11 the provider circuit's update runs first in
+            # that transaction, so its reads may already have flushed the settlement; either way it precedes the savepoint.
+            settled = session.execute(
+                text("SELECT id, completed_at IS NOT NULL, usage_certainty FROM attempts")
+            ).all()
+            dirty.append((*pending, [tuple(row) for row in settled]))
         return original(session)
 
     monkeypatch.setattr(Session, "begin_nested", inspect_nested)
@@ -105,14 +110,14 @@ def test_saved_step_decode_rollback_keeps_authenticated_receipt(
         outcome["status"] == "receipt_persisted_state_unavailable"
         and provider.calls == 1
     )
-    assert dirty[0] == (
-        {
-            ("Attempt", outcome["attempt_id"]),
-            ("BudgetOperation", outcome["attempt_id"]),
-        },
-        [],
-        [],
-    )
+    # At the first savepoint only the settlement of the paid call is pending, or none, and it is already part of the outer
+    # transaction.
+    pending, new, deleted, settled = dirty[0]
+    assert pending <= {
+        ("Attempt", outcome["attempt_id"]),
+        ("BudgetOperation", outcome["attempt_id"]),
+    } and (new, deleted) == ([], [])
+    assert settled == [(outcome["attempt_id"], 1, usage)]
     with factory() as session:
         attempt = session.get(Attempt, outcome["attempt_id"])
         ledger = session.get(BudgetOperation, attempt.id)

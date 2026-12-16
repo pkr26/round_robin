@@ -155,11 +155,11 @@ def test_circuit_failed_half_open_probe_cannot_remain_leased(factory):
         run=lock_work_run(session,run_id);dep,_=lock_policies(session,run.owner_id)
         scope=_scope(run,'openai')
         dep.metadata_json={**dep.metadata_json,'circuits':{scope:{'open_until':(utcnow()-timedelta(seconds=1)).isoformat(),'probe_in_flight':False}}}
-        before_attempt(session,run,'openai')
+        before_attempt(session,run,'openai',attempt_id='attempt_probe')
         assert dep.metadata_json['circuits'][scope]['probe_in_flight']
-        record_outcome(session,run,'openai',ProviderFailure('refusal'))
+        record_outcome(session,run,'openai',ProviderFailure('refusal'),attempt_id='attempt_probe')
         assert dep.metadata_json['circuits'][scope]['probe_in_flight'] is False
-        with pytest.raises(ProviderFailure,match='circuit_open'): before_attempt(session,run,'openai')
+        with pytest.raises(ProviderFailure,match='circuit_open'): before_attempt(session,run,'openai',attempt_id='attempt_next')
 
 
 def test_recovery_and_manual_retry_never_renew_exhausted_counters(factory):

@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "entry": "orchestration-control-11",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_providers.py::test_a_half_open_circuit_is_decided_by_its_one_probe",
+  "legacy_check": null,
+  "closed_by": "x-orchestration-control-11",
+  "inputs": {
+    "sha256": "a6642eaa832b590ebe175c90bc79e09fb6b7a0faa9289d3df8b7a50f9b31e52a",
+    "files": 1281
+  },
+  "recorded_at": "2026-12-16T18:05:58+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_providers.py::test_a_half_open_circuit_is_decided_by_its_one_probe"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T18:03:08+00:00",
+      "seconds": 5.392,
+      "nodes": {
+        "backend/tests/register/test_register_providers.py::test_a_half_open_circuit_is_decided_by_its_one_probe[fenced_probe]": "passed",
+        "backend/tests/register/test_register_providers.py::test_a_half_open_circuit_is_decided_by_its_one_probe[proposal_waits]": "passed",
+        "backend/tests/register/test_register_providers.py::test_a_half_open_circuit_is_decided_by_its_one_probe[slow_probe]": "passed"
+      },
+      "files": {},
+      "output_sha256": "5e0e4e9be57b3fe1489015229aee62e1a1a942f173c224d2395256db18431800",
+      "output_tail": "...                                                                      [100%]\naudit register: 369 entries (46 expected-failure, 1 requires-live-conformance, 238 needs-port, 55 needs-reproduction, 29 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 6 (6 requires-live-conformance); legacy checks 0\n3 passed in 4.73s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "probe fails (timeout)              -> recorded     state={'probe_in_flight': False, 'open_until': '2026-11-29T12:02:15+00:00', 'backoff_seconds': 60}",
+        "--require",
+        "next attempt (should be blocked)   -> circuit_open",
+        "--forbid",
+        "next attempt (should be blocked)   -> allowed",
+        "--forbid",
+        "probe fails (timeout)              -> recorded     state={'probe_in_flight': False} failures_in_state=1",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_circuit_halfopen.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T18:03:13+00:00",
+      "seconds": 0.971,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "d6612ca6d9f0691ac87850ee8f50c8637104bfa83fd157a421401adad2a4d5db",
+        "<kit>/probes/audit/side/units/orchestration-control/probe_circuit_halfopen.py": "95e3a5f31b425a2606b7c7af7e44da0ea8c6b0abf0bf378e1c4f86b901b3a0a5"
+      },
+      "output_sha256": "9488778b865a51ef728a56dff258bacd260d18934f8be5a76e3bebc7b7c32e35",
+      "output_tail": "5+00:00'} failures_in_state=3\n  t+   75s probe fails (timeout)              -> recorded     state={'probe_in_flight': False, 'open_until': '2026-11-29T12:02:15+00:00', 'backoff_seconds': 60} failures_in_state=3\n  t+   76s next attempt (should be blocked)   -> circuit_open state={'probe_in_flight': False, 'open_until': '2026-11-29T12:02:15+00:00', 'backoff_seconds': 60} failures_in_state=3\n(b) probe result never reported (fenced late result)\n  t+    0s timeout 1                          -> recorded     state={'probe_in_flight': False} failures_in_state=1\n  t+    0s timeout 2                          -> recorded     state={'probe_in_flight': False} failures_in_state=2\n  t+    0s timeout 3                          -> recorded     state={'probe_in_flight': False, 'open_until': '2026-11-29T12:01:46+00:00', 'backoff_seconds': 30} failures_in_state=3\n  t+   31s half-open probe (then fenced)      -> allowed      state={'probe_in_flight': True, 'open_until': '2026-11-29T12:01:46+00:00', 'backoff_seconds': 30, 'probe_expires_at': '2026-11-29T12:09:17+00:00'} failures_in_state=3\n  t+   41s other meeting, 10s after probe     -> circuit_open state={'probe_in_flight': True, 'open_until': '2026-11-29T12:01:46+00:00', 'backoff_seconds': 30, 'probe_expires_at': '2026-11-29T12:09:17+00:00'} failures_in_state=3\n  t+   91s other meeting, 60s after probe     -> circuit_open state={'probe_in_flight': True, 'open_until': '2026-11-29T12:01:46+00:00', 'backoff_seconds': 30, 'probe_expires_at': '2026-11-29T12:09:17+00:00'} failures_in_state=3\n  t+  171s other meeting, 140s after probe    -> circuit_open state={'probe_in_flight': True, 'open_until': '2026-11-29T12:01:46+00:00', 'backoff_seconds': 30, 'probe_expires_at': '2026-11-29T12:09:17+00:00'} failures_in_state=3\n  t+  182s other meeting, 151s after probe    -> circuit_open state={'probe_in_flight': True, 'open_until': '2026-11-29T12:01:46+00:00', 'backoff_seconds': 30, 'probe_expires_at': '2026-11-29T12:09:17+00:00'} failures_in_state=3"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "t+  127s synthesis openai    -> persisted                       step=failed    calls=2  circuit: OPEN probe_in_flight=False failures_kept=3",
+        "--require",
+        "t+  128s intake    anthropic -> persisted                       step=succeeded calls=1  circuit: OPEN",
+        "--require",
+        "circuit after fenced probe: closed(no state)",
+        "--require",
+        "t+   10s proposal  openai    -> persisted                       step=succeeded calls=1  circuit: closed(no state)",
+        "--require",
+        "openai_adapter_calls=3",
+        "--require",
+        "t+  128s proposal  openai    -> provider_blocked  circuit_open  step=failed    calls=0",
+        "--forbid",
+        "intake_unavailable",
+        "--forbid",
+        "HALF-OPEN probe_in_flight=True",
+        "--forbid",
+        "synthesis openai    -> persisted                       step=failed    calls=2  circuit: closed",
+        "--forbid",
+        "proposal  openai    -> provider_blocked  circuit_open  step=pending",
+        "<kit>/probes/audit/verify/batch-orchestration-control-11/probe_f11_circuit_e2e.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T18:03:14+00:00",
+      "seconds": 4.062,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "d6612ca6d9f0691ac87850ee8f50c8637104bfa83fd157a421401adad2a4d5db",
+        "<kit>/probes/audit/verify/batch-orchestration-control-11/probe_f11_circuit_e2e.py": "b95234dfb5719dfe7d62253957d4ada2b033ec32049b9db2402107fcce4c2a44"
+      },
+      "output_sha256": "1270e3322c17269cca6fdb80de8b4a90ef33874680b042ab09efd544658087fc",
+      "output_tail": " t+  128s audit     google    -> persisted                       step=succeeded calls=1  circuit: OPEN probe_in_flight=False failures_kept=3\n    meeting 2 final: status=completed_with_limitations stop_reason=protocol_complete proposal_providers=['anthropic', 'google'] reassigned=[('openai', 'anthropic', 'circuit_open'), ('openai', 'anthropic', 'circuit_open'), ('openai', 'google', 'circuit_open')] openai_calls_sent=0\n--- B: half-open probe (meeting P's openai intake) succeeds, but P is cancelled during the call\n  circuit before: HALF-OPEN probe_in_flight=False failures_kept=0\n  meeting P:\n    t+    4s intake    openai    -> late_result_fenced               step=authorized calls=1  circuit: closed(no state)\n    probe attempt.status=succeeded response_json={'content_discarded': True, 'usage': {'input_tokens': 0, 'output_tokens': 0}}\n    meeting P final: status=cancelled stop_reason=user_cancellation proposal_providers=[] reassigned=[]\n  circuit after fenced probe: closed(no state)\n  meeting V (next meeting, healthy openai, within the 150 s probe lease):\n    t+   10s intake    openai    -> persisted                       step=succeeded calls=1  circuit: closed(no state)\n    t+   10s proposal  openai    -> persisted                       step=succeeded calls=1  circuit: closed(no state)\n    t+   10s proposal  anthropic -> persisted                       step=succeeded calls=1  circuit: closed(no state)\n    t+   10s proposal  google    -> persisted                       step=succeeded calls=1  circuit: closed(no state)\n    t+   10s synthesis openai    -> persisted                       step=succeeded calls=1  circuit: closed(no state)\n    t+   10s audit     anthropic -> persisted                       step=succeeded calls=1  circuit: closed(no state)\n    meeting V final: status=completed stop_reason=protocol_complete proposal_providers=['anthropic', 'openai', 'google'] reassigned=[] openai_adapter_calls=3\n  t+  151s before_attempt(openai) -> allowed (probe lease expired)"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "streak=[0, 15, 55] probe admitted t+86s, fails after 0s -> next attempt: circuit_open (re-opened)",
+        "--require",
+        "streak=[0, 15, 55] probe admitted t+86s, fails after 2s -> next attempt: circuit_open (re-opened)",
+        "--require",
+        "streak=[0, 3, 6] probe admitted t+37s, fails after 30s -> next attempt: circuit_open (re-opened)",
+        "--forbid",
+        "ALLOWED (circuit closed)",
+        "<kit>/probes/audit/verify/batch-orchestration-control-11/probe_f11_fast_probe_spread.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T18:03:18+00:00",
+      "seconds": 1.134,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "d6612ca6d9f0691ac87850ee8f50c8637104bfa83fd157a421401adad2a4d5db",
+        "<kit>/probes/audit/verify/batch-orchestration-control-11/probe_f11_fast_probe_spread.py": "ba6d01c9f73b0a1b74f4eb2966645ae55c54e02dd321ca27e2b3ef152bc0c56d"
+      },
+      "output_sha256": "f06ef75e8cc9dbb83d795d6696523ceab2a269495c5cfbc35c8e5ccb2d3a3ad2",
+      "output_tail": "streak=[0, 3, 6] probe admitted t+37s, fails after 0s -> next attempt: circuit_open (re-opened)\nstreak=[0, 25, 31] probe admitted t+62s, fails after 0s -> next attempt: circuit_open (re-opened)\nstreak=[0, 15, 55] probe admitted t+86s, fails after 0s -> next attempt: circuit_open (re-opened)\nstreak=[0, 15, 55] probe admitted t+86s, fails after 2s -> next attempt: circuit_open (re-opened)\nstreak=[0, 3, 6] probe admitted t+37s, fails after 25s -> next attempt: circuit_open (re-opened)\nstreak=[0, 3, 6] probe admitted t+37s, fails after 30s -> next attempt: circuit_open (re-opened)"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/providers/test_circuit_half_open.py",
+        "backend/tests/test_circuits.py",
+        "backend/tests/test_circuit_consecutive_regressions.py",
+        "backend/tests/test_circuit_probe_authorization_regressions.py",
+        "backend/tests/test_plan_recovery_fallback_regressions.py",
+        "backend/tests/test_exhaustive_runtime_ledger.py",
+        "backend/tests/test_post_receipt_active_step_regressions.py",
+        "backend/tests/test_post_receipt_corrupt_step_regressions.py",
+        "backend/tests/test_post_receipt_success_regressions.py",
+        "backend/tests/test_shared_ledger_deleted_receipt_regressions.py",
+        "backend/tests/faults/test_worker_boundaries.py",
+        "backend/tests/test_recovery_clock_mutation_regressions.py",
+        "backend/tests/test_provider_outcomes.py",
+        "backend/tests/test_reasoning_budget.py",
+        "backend/tests/providers/test_retry_hints.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T18:03:19+00:00",
+      "seconds": 89.659,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "10d2454e6d6499b68ea46d5723e7e8950db15eea373f557907b85e37969f9981",
+      "output_tail": "....................................................... [ 45%]\n........................................................................ [ 51%]\n........................................................................ [ 57%]\n........................................................................ [ 62%]\n........................................................................ [ 68%]\n........................................................................ [ 74%]\n........................................................................ [ 79%]\n........................................................................ [ 85%]\n........................................................................ [ 91%]\n........................................................................ [ 96%]\n......................................                                   [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (46 expected-failure, 1 requires-live-conformance, 238 needs-port, 55 needs-reproduction, 29 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 6 (6 requires-live-conformance); legacy checks 0\n1262 passed, 2 warnings in 87.38s (0:01:27)"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T18:04:49+00:00",
+      "seconds": 68.921,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "7c79c24e5487b0d83c04ade680b1e6d3d3e153cf1ef533808e22ac1009ab609e",
+      "output_tail": "stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\n== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_10b_protocol_release_while_a_meeting_awaits_input: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 6, 'execute': 12}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 9 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 9 chaos scenario(s) in 68.5s on 8 worker processes."
+    }
+  ]
+}
