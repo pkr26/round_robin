@@ -4547,8 +4547,8 @@
       "severity": "medium",
       "class": "a",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "passing",
+      "test": "backend/tests/register/test_register_decisions.py::test_cost_lines_count_by_their_unit_and_express_real_quote_terms",
       "legacy_check": null,
       "probes": [
         "probes/audit/verify/batch-calculation-readiness-7/probes/p7_calculator_semantics.out",
@@ -4557,11 +4557,11 @@
       "location": "backend/src/round_robin/research/calculator.py:143",
       "audit_status": "confirmed",
       "theme": "T6 Deterministic core: calculator, readiness, report rules",
-      "evidence": null,
+      "evidence": "Reproduced at the item's base e1b522b. The ported check backend/tests/register/test_register_decisions.py::test_cost_lines_count_by_their_unit_and_express_real_quote_terms runs there as a strict expected failure, and python -m pytest --runxfail on it fails with DefectStillPresent: ''$50 per month, quantity 12, unit month' over 12 months totals USD 7200.00: the 12 months are counted twice'. The kit probe probes/audit/verify/batch-calculation-readiness-7/probes/p7_calculator_semantics.py, run with its frozen REPO path pointed at the checkout (the runner's only change, printed as a diff), prints at e1b522b exactly the audit's recorded output: unit 'month' gives 7200.00 like unit 'item', annual and quarterly are rejected, one EUR line makes the option 'Cost calculation unavailable; check units and currencies.', and backend/src has no call of evaluate(), Operation or Operand. Fixed by x-calculation-readiness-7 (docs/adr/0016-a-quote-line-counts-by-its-unit-schedule-and-rate-lines.md). In research/calculator.py a line's amount is the price of one unit; each charge of a recurring line in months pays for its whole billing period, so another month count raises AmbiguousQuoteTerms. charge_months counts quarterly and annual charges with term_months and start_month. The option's dated, sourced TaxRate and ExchangeRate lines are computed through evaluate() and its new convert operation, and an included line in another currency without a rate raises CurrencyConversionRequired. comparison_data states the calculator's reason for an unavailable option and, over 24 months at the owner's present_value_rate, puts a present value beside each complete nominal total, which every rule keeps using; a main reason lists the present values and, when the options can be ranked on cost, says whether discounting would change which of them costs least. On the fix the check passes. The unchanged kit probe stops at section (1) with AmbiguousQuoteTerms. With --show-refusals, three insertions printed in the same diff that return section (1)'s refusals as results, sections (1), (2), (3) and (5) flip: the month-count line is refused, annual and quarterly are accepted and the schema lists start_month and term_months, the EUR line's refusal names the missing exchange rate line, and production calls evaluate(), Operation and Operand. Section (4) prints the same numbers, because it computes present values by hand from the nominal totals, which do not change; the registered check shows the report's present values beside them. backend/tests/domain/test_calculator_quote_terms.py holds the plan's acceptance, the refusals, a whole simulated meeting with rate lines and four Hypothesis properties. Preflight, Start and a clarification size the brief that the run sends: plan_input_evidence binds every quote fact, rate lines included, to its evidence ID, and preflight's packet carries the run's cost date. With production-length run IDs, the test module's three briefs, with and without rate lines, that preflight admits at exactly the initial packet ceiling complete their meetings with no failed step. Tier 0 --check passes and its 2,706 output fields equal the base's apart from the timestamp, process ids and run time, so it was not re-recorded.",
       "live_check": null,
       "item_key": "x-calculation-readiness-7",
-      "closed_by": null,
-      "notes": null
+      "closed_by": "x-calculation-readiness-7",
+      "notes": "The kit probe's section (6), what the live editor can enter, is prior-audit-recheck-a-9's, owned by rd-36-quote-line-editor; this entry covers the calculator, the schema and the report. Its merged duplicate docs-eng-phases-blueprint-7 closes with it."
     },
     {
       "id": "calculation-readiness-8",

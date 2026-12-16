@@ -4,7 +4,7 @@ from typing import Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from .common import Contract, Currency, Hash, Id, ShortText, TotalMoney
+from .common import Contract, Currency, Hash, Id, Percent, ShortText, SignedTotalMoney, TotalMoney
 
 
 class EvidencePassage(Contract):
@@ -39,6 +39,15 @@ class CalculationInput(Contract):
     source_ref: Id
 
 
+class PresentValue(Contract):
+    """The present value of a nominal total at the owner's annual rate: a sensitivity reported beside the total, which it
+    never replaces."""
+
+    annual_rate: Percent
+    value: SignedTotalMoney
+    method: ShortText
+
+
 class Calculation(Contract):
     id: Id
     label: ShortText
@@ -55,3 +64,11 @@ class Calculation(Contract):
     # Thirty entered components plus five omitted applicable categories.
     missing_components: list[ShortText] = Field(default_factory=list, max_length=35)
     known_subtotal: TotalMoney | None = None
+    #: Set only beside a complete nominal ``output`` (orchestration/reporting.py comparison_data).
+    present_value: PresentValue | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def present_value_beside_a_total(self) -> Self:
+        if self.present_value is not None and self.output is None:
+            raise ValueError("A present value needs a complete nominal total beside it")
+        return self

@@ -14,6 +14,7 @@ from round_robin.reports.read_adapters import UnreadableReport, read_runtime_rep
 from round_robin.research.claims import ClaimRejected
 from round_robin.research.discussion import assessment_expiry, assessment_target, current_assessments, expired_quote_refs
 from round_robin.research.reuse import claim_packet
+from round_robin.schemas.briefs import quote_facts
 from round_robin.schemas.discussion import AssessmentPage, ScopedAssessment, ScopedAssessmentCommand
 from .auth import get_db, require_owner
 from .commands import command_begin, command_commit, fail
@@ -28,7 +29,8 @@ def _evidence(session, run):
 
 
 def _cost_sources(option):
-    return {component["source_ref"] for component in option.get("cost_components", [])}
+    """The sources of the option's cost lines and of its tax and exchange rate lines (schemas/briefs.py quote_facts)."""
+    return {entry["source_ref"] for _, entry in quote_facts(option)}
 
 
 def _requirement_sources(brief, evidence, today):

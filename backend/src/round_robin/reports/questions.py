@@ -11,6 +11,9 @@ from round_robin.schemas.common import checked_decimal
 _INFINITY = Decimal("Infinity")
 _ZERO = Decimal(0)
 _RELATION = {"lte": "at most", "gte": "at least", "eq": "exactly"}
+#: How a request names a line's frequency, and the period of its per-unit price (research/calculator.py PERIOD_MONTHS).
+_FREQUENCY = {"once": "one-time", "monthly": "monthly", "quarterly": "quarterly", "annual": "annual"}
+_PER_PERIOD = {"monthly": " per month", "quarterly": " per quarter", "annual": " per year"}
 
 
 def _excerpt(text, limit):
@@ -70,7 +73,7 @@ def _cost_gaps(option, row, entries):
         if entry.expiry is None:
             component, = entry.lines
             subject = subject_of(component)
-            frequency = "monthly" if component.frequency == "monthly" else "one-time"
+            frequency = _FREQUENCY[component.frequency]
             if component.status == "excluded":
                 question = f"What amount, if any, applies to {subject} for {option.label}? The quote excludes it."
                 detail = "Confirm the applicable amount or document why this excluded entry does not apply."
@@ -205,7 +208,7 @@ def _match_note(gap, peer, peer_quote, subtotal, exact, other_entries, combined_
     change = "increase" if difference > 0 else "decrease"
     per_unit = ""
     if not combined_count and unit_price and gap.units != 1:
-        period = " per month" if gap.frequency == "monthly" else ""
+        period = _PER_PERIOD.get(gap.frequency, "")
         per_unit = f" ({currency} {unit_price} per unit{period})"
     prefix = ("If other open entries on both offers net to zero, a" if peer_quote.gaps else
               "If other open entries net to zero, a" if other_entries else "A")

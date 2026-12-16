@@ -66,6 +66,11 @@ def rate(value: object) -> str:
     return checked_decimal(value, maximum="1000000", places=12, positive=True)
 
 
+def percent(value: object) -> str:
+    """A percentage above 0 and at most 100, with at most six decimal places ("8.875" is 8.875 %)."""
+    return checked_decimal(value, maximum="100", places=6, positive=True)
+
+
 def total_money(value: object) -> str:
     if not isinstance(value, str) or len(value) > 64 or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})?", value):
         raise ValueError("A calculated monetary result must be a bounded plain decimal string")
@@ -74,7 +79,20 @@ def total_money(value: object) -> str:
     return value
 
 
+def signed_total_money(value: object) -> str:
+    """A calculated amount that can be below zero, such as a present value in which an early discount outweighs later,
+    discounted charges. A zero is written without a sign."""
+    if isinstance(value, str) and value.startswith("-"):
+        magnitude = total_money(value[1:])
+        if Decimal(magnitude) == 0:
+            raise ValueError("A zero result is written without a sign")
+        return "-" + magnitude
+    return total_money(value)
+
+
 Money = Annotated[str, BeforeValidator(money), Field(pattern=r"^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})?$")]
 Quantity = Annotated[str, BeforeValidator(quantity), Field(pattern=r"^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})?$")]
 Rate = Annotated[str, BeforeValidator(rate), Field(pattern=r"^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,12})?$")]
+Percent = Annotated[str, BeforeValidator(percent), Field(pattern=r"^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})?$")]
 TotalMoney = Annotated[str, BeforeValidator(total_money), Field(max_length=64, pattern=r"^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})?$")]
+SignedTotalMoney = Annotated[str, BeforeValidator(signed_total_money), Field(max_length=65, pattern=r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]{1,6})?$")]

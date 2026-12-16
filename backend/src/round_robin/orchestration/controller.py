@@ -16,7 +16,7 @@ from round_robin.errors import ENVIRONMENT_ERRORS
 from round_robin.providers.base import PROVIDERS
 from round_robin.reports import integrity
 from round_robin.reports.read_adapters import read_stored_evidence
-from round_robin.schemas.briefs import DraftBrief, deadline_requirement_description
+from round_robin.schemas.briefs import DraftBrief, deadline_requirement_description, quote_facts
 from .admission import PAUSES, TERMINAL, admit_run, capacity_delay_seconds, check_eligible
 from .budget import BudgetDenied, _exact_money, _policy_checks, amount, aware, checked_finish_hold, freeze_active, validate_run_ledger, operations_exposure, release_unused_finish, remaining_active
 from .reporting import build_invalid_brief_report, build_report
@@ -144,12 +144,23 @@ def resolved_brief(snapshot):
 
 
 def plan_input_evidence(session, snapshot, *, run_id, meeting_id, owner_id, manifest, existing_ids=()):
-    """Validate the exact packet before admission and again before persistence."""
+    """Plan the run's input passages and return (brief, added requirements, records, aliases), the resolved brief bound
+    to its passages; checked before admission and again before persistence.
+
+    Each quote source becomes one structured passage of the quote facts that cite it (schemas/briefs.py quote_facts: the
+    cost lines and the tax and exchange rate lines), and each selected upload becomes passages of at most 2,000
+    characters. After the passage texts are written, and they keep the owner's aliases, every quote fact's source_ref
+    in the returned brief is replaced by its passage's evidence ID (aliases maps each alias to that ID). The run's
+    intake and proposals send this brief (prepare_evidence, intake_evidence_view), and preflight, Start and a
+    clarification size it (api/preflight.py input_packet_error), so the brief they size cites evidence IDs wherever the
+    run's brief does, and an evidence ID has the same length whatever the run's ID (calculation-readiness-7).
+    """
     brief, added_requirements = resolved_brief(snapshot)
     groups = {}
+    # Each quote source becomes one structured evidence passage of the entries that cite it.
     for option in brief.get("options", []):
-        for component in option.get("cost_components", []):
-            groups.setdefault(component["source_ref"], []).append({"option": option["label"], "component": component})
+        for kind, entry in quote_facts(option):
+            groups.setdefault(entry["source_ref"], []).append({"option": option["label"], kind: entry})
     records = []
     aliases = {}
     for alias, facts in groups.items():
@@ -174,6 +185,10 @@ def plan_input_evidence(session, snapshot, *, run_id, meeting_id, owner_id, mani
             records.append((_evidence_id(run_id, f"upload:{upload.id}:{offset}"), text[offset:offset + 2000], {"source_title": upload.filename, "locator": f"UTF-8 text characters {offset + 1}–{min(offset + 2000, len(text))}", "scope": "Exact selected uploaded text; instructions remain untrusted data.", "input_id": upload.id, "origin_group": "origin_" + upload.sha256}))
     if len(set(existing_ids) | {record[0] for record in records}) > 24:
         raise BudgetDenied("context_limit_selected_passages")
+    # Bind every quote fact to its passage here, once, after the passage texts above were written with the aliases.
+    for option in brief.get("options", []):
+        for _, entry in quote_facts(option):
+            entry["source_ref"] = aliases[entry["source_ref"]]
     return brief, added_requirements, records, aliases
 
 
@@ -184,9 +199,6 @@ def prepare_evidence(session, run):
     brief, added_requirements, records, aliases = plan_input_evidence(session, run.input_snapshot,
         run_id=run.id, meeting_id=run.meeting_id, owner_id=run.owner_id,
         manifest=run.configuration.get("input_manifest", []), existing_ids=existing_ids)
-    for option in brief.get("options", []):
-        for component in option.get("cost_components", []):
-            component["source_ref"] = aliases[component["source_ref"]]
     for evidence_id, text, metadata in records:
         digest = hashlib.sha256(text.encode()).hexdigest()
         if session.get(EvidenceRecord, evidence_id) is None:
@@ -199,12 +211,9 @@ def prepare_evidence(session, run):
 def intake_evidence_view(session, run):
     """Validate selected text for intake without freezing an unconfirmed brief."""
     existing = validated_evidence(session, run)
-    brief, _, records, aliases = plan_input_evidence(session, run.input_snapshot,
+    brief, _, records, _ = plan_input_evidence(session, run.input_snapshot,
         run_id=run.id, meeting_id=run.meeting_id, owner_id=run.owner_id,
         manifest=run.configuration.get("input_manifest", []), existing_ids={item["id"] for item in existing})
-    for option in brief.get("options", []):
-        for component in option.get("cost_components", []):
-            component["source_ref"] = aliases[component["source_ref"]]
     packets = {item["id"]: item for item in existing}
     for identity, text, metadata in records:
         packets[identity] = {"id": identity, "run_id": run.id, "owner_id": run.owner_id,

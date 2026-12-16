@@ -222,6 +222,9 @@ class RuntimeDecisionReport(Contract):
                 raise ValueError("Comparison known subtotal must match its saved calculation")
             if option.missing_components != calculation.missing_components:
                 raise ValueError("Comparison cost gaps must match its saved calculation")
+            calculated = calculation.present_value.value if calculation.present_value is not None else None
+            if (option.present_value is None) != (calculated is None) or option.present_value is not None and Decimal(option.present_value) != Decimal(calculated):
+                raise ValueError("Comparison present value must match its saved calculation")
             if len({result.requirement_id for result in option.constraint_results}) != len(option.constraint_results):
                 raise ValueError("An option cannot assess the same hard requirement twice")
             for result in option.constraint_results:

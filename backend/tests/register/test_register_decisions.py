@@ -8,8 +8,9 @@ validated live advisers, exactly as the audit's probes did.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from datetime import date, datetime, timedelta, timezone
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+from fractions import Fraction
 import json
 import re
 from uuid import uuid4
@@ -22,9 +23,11 @@ from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
 from round_robin.database.models import Run, Step
 from round_robin.orchestration import protocol
+from round_robin.orchestration.reporting import comparison_data
 from round_robin.providers.base import ProviderFailure
 from round_robin.reports import insights
 from round_robin.reports.exports import render_saved_report
+from round_robin.research import calculator
 from round_robin.schemas.briefs import DraftBrief
 from sqlalchemy import select
 
@@ -423,6 +426,114 @@ def test_a_provably_over_budget_option_fails_the_budget_with_open_lines():
     assert_corrected(report["readiness"] == "no_feasible_option",
                      f"Two offers that both provably break the budget are published as {report['readiness']}, not no_feasible_option")
     assert_corrected("simulation cannot establish it" not in json.dumps(report), "A live report says 'simulation cannot establish it'")
+
+
+QUOTE_DAY = date(2026, 11, 29)
+
+
+def quote_line(label: str, amount: str, frequency: str, **terms) -> dict:
+    """One more line of candidate_a's quote, as an API client sends it."""
+    line = {"id": "cost_candidate_a_" + re.sub(r"\W+", "_", label.lower()), "label": label, "kind": "other", "amount": amount,
+            "currency": "USD", "quantity": "1", "frequency": frequency, "status": "included", "unknown_reason": None,
+            "source_ref": "quote_candidate_a", "unit": "item", "quote_valid_until": None}
+    return {**line, **terms}
+
+
+def quote_row(lines: list, horizon: int, *, upfront: str = "0", **option_terms) -> dict:
+    """candidate_a's comparison row: the editor's five standard lines plus ``lines`` and any rate lines."""
+    option = golden_option("candidate_a", "Amber Supply", upfront=upfront)
+    option["cost_components"] += lines
+    option.update(option_terms)
+    rows, _ = comparison_data(golden_brief("Quote terms", "Which offer?", "Pick one", [option], horizon=horizon), as_of=QUOTE_DAY)
+    return rows[0]
+
+
+def operations(node):
+    """An operation tree's operations, depth first."""
+    yield node
+    for part in node.operands:
+        if hasattr(part, "operands"):
+            yield from operations(part)
+
+
+def valid_brief(option_terms: dict) -> bool:
+    option = {**golden_option("candidate_a", "Amber Supply"), **option_terms}
+    try:
+        golden_brief("Quote terms", "Which offer?", "Pick one", [option])
+    except ValueError:
+        return False
+    return True
+
+
+def hand_present_value(upfront: str, monthly: str, months: int, annual_percent: str) -> str:
+    """An upfront charge in month 1 and a monthly charge in each month, each discounted from the start of its month at
+    annual_percent / 12 % a month: exact rational arithmetic, rounded to cents only at the end."""
+    factor = 1 / (1 + Fraction(annual_percent) / 1200)
+    value = Fraction(upfront) + Fraction(monthly) * sum(factor ** elapsed for elapsed in range(months))
+    with localcontext() as context:
+        context.prec = 60
+        return format((Decimal(value.numerator) / Decimal(value.denominator)).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN), "f")
+
+
+@finding("calculation-readiness-7")
+def test_cost_lines_count_by_their_unit_and_express_real_quote_terms(monkeypatch):
+    """The kit probe p7_calculator_semantics.py: (1) the unit, (2) quote terms, (3) a foreign line, (4) present value and
+    (5) the typed-operation engine, through the report's comparison and a published live report."""
+    month_count = quote_row([quote_line("Subscription", "50", "monthly", quantity="12", unit="month")], 12)
+    assert_corrected(month_count["total"] != "7200.00",
+                     "'$50 per month, quantity 12, unit month' over 12 months totals USD 7200.00: the 12 months are counted twice")
+    assert_corrected(month_count["total"] is None and month_count["known_subtotal"] is None
+                     and "unit 'month'" in month_count["missing_components"][0],
+                     "A per-month line whose quantity counts months again is not refused with a reason that names its unit")
+    per_month = quote_row([quote_line("Subscription", "50", "monthly", unit="month")], 12)
+    assert_corrected(per_month["total"] == "600.00", "A per-month line in months, one month per monthly charge, does not total USD 600.00 over 12 months")
+
+    evaluated = []
+    engine = calculator.evaluate
+    monkeypatch.setattr(calculator, "evaluate", lambda operation: evaluated.append(operation) or engine(operation))
+    terms = {"an annual charge over 36 months, counted 3 times": (quote_row([quote_line("Maintenance contract", "1200", "annual")], 36), "3600.00"),
+             "a quarterly charge over 12 months, counted 4 times": (quote_row([quote_line("Service plan", "150", "quarterly")], 12), "600.00"),
+             "a 12-month term inside a 24-month horizon, counted 12 times": (quote_row([quote_line("Subscription", "50", "monthly", term_months=12)], 24), "600.00"),
+             "a renewal fee charged in month 13 of a 12-month horizon": (quote_row([quote_line("Renewal fee", "500", "once", start_month=13)], 12), "0.00")}
+    for case, (row, expected) in terms.items():
+        assert_corrected(row["total"] == expected, f"The calculator cannot express {case}: it totals {row['total']}, not USD {expected}")
+
+    evaluated.clear()
+    sales_tax = {"id": "tax_sales", "label": "Sales tax", "percent": "8", "applies_to": ["cost_candidate_a_upfront"],
+                 "rate_date": "2026-11-01", "source_ref": "quote_candidate_a"}
+    taxed = quote_row([], 12, upfront="1000", tax_rates=[sales_tax])
+    assert_corrected(taxed["total"] == "1080.00", f"An 8% sales tax rate line on a USD 1000 line totals {taxed['total']}, not USD 1080.00")
+    assert_corrected(bool(evaluated), "The percentage tax is not computed by evaluate(), the typed-operation engine")
+
+    evaluated.clear()
+    euro = {"id": "rate_eur_usd", "label": "Reference rate", "from_currency": "EUR", "to_currency": "USD", "rate": "1.08",
+            "rate_date": "2026-11-28", "source_ref": "rate_reference"}
+    shipping = quote_line("Shipping", "40", "once", currency="EUR")
+    converted = quote_row([shipping], 12, upfront="1000", exchange_rates=[euro])
+    assert_corrected(converted["total"] == "1043.20", f"A EUR 40 line at a dated 1.08 USD per EUR totals {converted['total']}, not USD 1043.20")
+    assert_corrected("convert" in {node.operation for item in evaluated for node in operations(item)},
+                     "The conversion does not use evaluate()'s convert operation")
+    unconverted = quote_row([shipping], 12, upfront="1000")
+    assert_corrected(unconverted["total"] is None and "exchange rate line" in unconverted["missing_components"][0],
+                     "A EUR line without a rate line is not refused with a reason that names the missing exchange rate line")
+    assert_corrected(not valid_brief({"exchange_rates": [{key: value for key, value in euro.items() if key != "rate_date"}]}),
+                     "An exchange rate line without a date is accepted")
+
+    buy = golden_option("option_buy", "Buy", upfront="10000", monthly="50")
+    lease = golden_option("option_lease", "Lease", monthly="140")
+    brief = golden_brief("Printer", "Buy or lease?", "Print labels", [buy, lease], horizon=120).model_dump(mode="json")
+    brief["present_value_rate"] = "6"
+    report = publish_stub(brief, chosen="option_buy")
+    rows = {row["option_id"]: row for row in report["comparison"]}
+    assert_corrected((rows["option_buy"]["total"], rows["option_lease"]["total"]) == ("16000.00", "16800.00"),
+                     "The present value replaced the nominal totals")
+    expected = {"option_buy": hand_present_value("10000", "50", 120, "6"), "option_lease": hand_present_value("0", "140", 120, "6")}
+    assert_corrected({key: row.get("present_value") for key, row in rows.items()} == expected,
+                     f"At 120 months and an owner's 6% a year, the rows carry no present value equal to the hand calculation {expected}")
+    assert_corrected(report["decision_insights"]["cost_frontier_option_ids"] == ["option_buy"],
+                     "The cost ranking no longer uses the nominal totals")
+    assert_corrected(any("discounting would change which option costs least" in reason and "Lease" in reason for reason in report["main_reasons"]),
+                     "The report does not say that discounting at the owner's rate makes Lease, not Buy, the cheaper option")
 
 
 def attested_brief(**changes) -> dict:

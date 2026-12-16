@@ -1035,6 +1035,7 @@ export interface components {
             missing_components: string[];
             /** Known Subtotal */
             known_subtotal: string | null;
+            present_value?: components["schemas"]["PresentValue"] | null;
         };
         /** CalculationInput */
         CalculationInput: {
@@ -1239,7 +1240,14 @@ export interface components {
             /** Open Questions */
             open_questions: string[];
         };
-        /** CostComponent */
+        /**
+         * CostComponent
+         * @description One quote line. The amount is the price of one unit and the quantity counts units; the unit says what one unit is:
+         *     an item, or one month of service. A one-time line is charged once, in its start month. A recurring line is charged
+         *     at the start of every billing period of its frequency (1, 3 or 12 months) from its start month, for its term in
+         *     months or to the end of the horizon. Each charge of a recurring line in months pays for its whole billing period, so
+         *     its quantity is that period's months, or 0; any other quantity is refused as ambiguous.
+         */
         "CostComponent-Input": {
             /** Id */
             id: string;
@@ -1263,7 +1271,7 @@ export interface components {
              * Frequency
              * @enum {string}
              */
-            frequency: "once" | "monthly";
+            frequency: "once" | "monthly" | "quarterly" | "annual";
             /**
              * Status
              * @default included
@@ -1282,8 +1290,19 @@ export interface components {
             unit: "item" | "month";
             /** Quote Valid Until */
             quote_valid_until?: string | null;
+            /** Term Months */
+            term_months?: number | null;
+            /** Start Month */
+            start_month?: number | null;
         };
-        /** CostComponent */
+        /**
+         * CostComponent
+         * @description One quote line. The amount is the price of one unit and the quantity counts units; the unit says what one unit is:
+         *     an item, or one month of service. A one-time line is charged once, in its start month. A recurring line is charged
+         *     at the start of every billing period of its frequency (1, 3 or 12 months) from its start month, for its term in
+         *     months or to the end of the horizon. Each charge of a recurring line in months pays for its whole billing period, so
+         *     its quantity is that period's months, or 0; any other quantity is refused as ambiguous.
+         */
         "CostComponent-Output": {
             /** Id */
             id: string;
@@ -1307,7 +1326,7 @@ export interface components {
              * Frequency
              * @enum {string}
              */
-            frequency: "once" | "monthly";
+            frequency: "once" | "monthly" | "quarterly" | "annual";
             /**
              * Status
              * @default included
@@ -1326,6 +1345,10 @@ export interface components {
             unit: "item" | "month";
             /** Quote Valid Until */
             quote_valid_until: string | null;
+            /** Term Months */
+            term_months?: number | null;
+            /** Start Month */
+            start_month?: number | null;
         };
         /** CostSensitivity */
         CostSensitivity: {
@@ -1752,6 +1775,8 @@ export interface components {
             selected_attachment_ids?: string[];
             /** Public Research Terms */
             public_research_terms?: components["schemas"]["PublicTerm"][];
+            /** Present Value Rate */
+            present_value_rate?: string | null;
         };
         /** DraftBrief */
         "DraftBrief-Output": {
@@ -1804,6 +1829,8 @@ export interface components {
             selected_attachment_ids: string[];
             /** Public Research Terms */
             public_research_terms: components["schemas"]["PublicTerm"][];
+            /** Present Value Rate */
+            present_value_rate?: string | null;
         };
         /** DraftView */
         DraftView: {
@@ -1936,6 +1963,56 @@ export interface components {
             time_sensitive: boolean;
             /** Origin Group */
             origin_group: string;
+        };
+        /**
+         * ExchangeRate
+         * @description What one unit of from_currency costs in to_currency, as stated on a date in a source. A quote line in another
+         *     currency than the brief's counts only through such a rate of its option into the brief's currency. A rate dated after
+         *     the valuation date is refused.
+         */
+        "ExchangeRate-Input": {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** From Currency */
+            from_currency: string;
+            /** To Currency */
+            to_currency: string;
+            /** Rate */
+            rate: string;
+            /**
+             * Rate Date
+             * Format: date
+             */
+            rate_date: string;
+            /** Source Ref */
+            source_ref: string;
+        };
+        /**
+         * ExchangeRate
+         * @description What one unit of from_currency costs in to_currency, as stated on a date in a source. A quote line in another
+         *     currency than the brief's counts only through such a rate of its option into the brief's currency. A rate dated after
+         *     the valuation date is refused.
+         */
+        "ExchangeRate-Output": {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** From Currency */
+            from_currency: string;
+            /** To Currency */
+            to_currency: string;
+            /** Rate */
+            rate: string;
+            /**
+             * Rate Date
+             * Format: date
+             */
+            rate_date: string;
+            /** Source Ref */
+            source_ref: string;
         };
         /** ExportRequest */
         ExportRequest: {
@@ -2385,6 +2462,10 @@ export interface components {
             cost_components?: components["schemas"]["CostComponent-Input"][];
             /** Consequences */
             consequences?: string[];
+            /** Tax Rates */
+            tax_rates?: components["schemas"]["TaxRate-Input"][];
+            /** Exchange Rates */
+            exchange_rates?: components["schemas"]["ExchangeRate-Input"][];
         };
         /** Option */
         "Option-Output": {
@@ -2407,6 +2488,10 @@ export interface components {
             cost_components: components["schemas"]["CostComponent-Output"][];
             /** Consequences */
             consequences: string[];
+            /** Tax Rates */
+            tax_rates?: components["schemas"]["TaxRate-Output"][];
+            /** Exchange Rates */
+            exchange_rates?: components["schemas"]["ExchangeRate-Output"][];
         };
         /** OptionComparison */
         OptionComparison: {
@@ -2435,6 +2520,8 @@ export interface components {
             calculation_id: string;
             /** Caveat */
             caveat: string;
+            /** Present Value */
+            present_value?: string | null;
         };
         /** OutcomeList */
         OutcomeList: {
@@ -2690,6 +2777,19 @@ export interface components {
             warnings: string[];
             /** Paid Access Enabled */
             paid_access_enabled: boolean;
+        };
+        /**
+         * PresentValue
+         * @description The present value of a nominal total at the owner's annual rate: a sensitivity reported beside the total, which it
+         *     never replaces.
+         */
+        PresentValue: {
+            /** Annual Rate */
+            annual_rate: string;
+            /** Value */
+            value: string;
+            /** Method */
+            method: string;
         };
         /** PublicResearchView */
         PublicResearchView: {
@@ -3123,6 +3223,8 @@ export interface components {
             calculation_id: string;
             /** Caveat */
             caveat: string;
+            /** Present Value */
+            present_value?: string | null;
         };
         /** RuntimeRecommendation */
         RuntimeRecommendation: {
@@ -3451,6 +3553,52 @@ export interface components {
             selection_method: string | null;
             /** Uninspected Characters */
             uninspected_characters: number | null;
+        };
+        /**
+         * TaxRate
+         * @description A percentage tax that a quote charges on some of its own lines, as stated on a date in a source. It is charged with
+         *     each line it applies to, on that line's amount in the brief's currency; a discount line among them lowers the taxed
+         *     amount. A rate dated after the valuation date is refused.
+         */
+        "TaxRate-Input": {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Percent */
+            percent: string;
+            /** Applies To */
+            applies_to: string[];
+            /**
+             * Rate Date
+             * Format: date
+             */
+            rate_date: string;
+            /** Source Ref */
+            source_ref: string;
+        };
+        /**
+         * TaxRate
+         * @description A percentage tax that a quote charges on some of its own lines, as stated on a date in a source. It is charged with
+         *     each line it applies to, on that line's amount in the brief's currency; a discount line among them lowers the taxed
+         *     amount. A rate dated after the valuation date is refused.
+         */
+        "TaxRate-Output": {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Percent */
+            percent: string;
+            /** Applies To */
+            applies_to: string[];
+            /**
+             * Rate Date
+             * Format: date
+             */
+            rate_date: string;
+            /** Source Ref */
+            source_ref: string;
         };
         /** Usage */
         Usage: {

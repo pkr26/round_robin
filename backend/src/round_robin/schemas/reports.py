@@ -2,7 +2,7 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
-from .common import Contract, Currency, Id, Money, ShortText, TotalMoney
+from .common import Contract, Currency, Id, Money, ShortText, SignedTotalMoney, TotalMoney
 from .contributions import ConstraintResult, Provider
 from .evidence import Calculation
 
@@ -27,11 +27,15 @@ class OptionComparison(Contract):
     constraint_results: list[ConstraintResult] = Field(default_factory=list, max_length=20)
     calculation_id: Id
     caveat: ShortText
+    #: The owner's present-value sensitivity of ``total``, from its calculation; the comparison ranks ``total``.
+    present_value: SignedTotalMoney | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def unknown_total(self) -> Self:
         if self.missing_components and self.total is not None:
             raise ValueError("An incomplete cost cannot have an all-in total")
+        if self.present_value is not None and self.total is None:
+            raise ValueError("A present value needs a complete nominal total beside it")
         return self
 
 

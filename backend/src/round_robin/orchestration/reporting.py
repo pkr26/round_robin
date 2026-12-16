@@ -11,7 +11,8 @@ from round_robin.reports.insights import comparison_blocker_note, decision_insig
 from round_robin.reports.questions import rank_question_worklist
 from round_robin.reports.tradeoffs import explain_tradeoff
 from round_robin.research.discussion import current_assessments, discussion_issues, expired_quote_refs
-from round_robin.research.calculator import STANDARD_COST_KINDS, CalculationError, cost_bounds, lifecycle_total
+from round_robin.research.calculator import (PRESENT_VALUE_MIN_HORIZON, STANDARD_COST_KINDS, CalculationError, cost_bounds,
+                                             lifecycle_total, present_value)
 from round_robin.schemas.briefs import DraftBrief
 from round_robin.schemas.contributions import ConstraintResult
 from round_robin.schemas.reports import EssentialDependency, OptionComparison, ReviewCoverage
@@ -28,6 +29,7 @@ ALGORITHM_POLICY_VERSION = "comparable_cost_choices_v3"
 #: The reason a hard requirement that no calculation settles keeps until an accepted adviser's or owner's assessment
 #: replaces it (build_report). It is accurate in either mode, unlike the former "simulation cannot establish it".
 UNASSESSED_REASON = "This requirement needs supplied evidence or the owner's verification; the entered inputs alone do not establish it."
+COST_CAVEAT = "Entered costs are arithmetic inputs, not independently verified supplier facts."
 
 
 def _display(value, maximum):
@@ -56,6 +58,11 @@ def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
     A cost limit is checked against a complete total. An incomplete quote fails an at-most or exact limit when even its
     lowest possible total breaks it (research/calculator.py cost_bounds: the total of its current priced lines, when no
     open entry can lower it); otherwise its result stays unknown (calculation-readiness-4).
+
+    Over a horizon of more than 24 months, an owner's ``present_value_rate`` adds a present value beside each complete
+    total, in its calculation and its row; the total stays nominal and is what every rule uses. An option whose lines the
+    calculator refuses states the calculator's reason, for example an ambiguous unit or a missing exchange rate line
+    (calculation-readiness-7).
     """
     comparisons, calculations = [], []
     # One valuation day for every option, the default lifecycle_total itself would take.
@@ -73,8 +80,12 @@ def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
                     missing.append(f"Confirm whether {category.replace('_', ' ')} applies; no explicit component or not-applicable entry exists.")
             if missing:
                 calculation = calculation.model_copy(update={"output": None, "missing_components": missing})
-        except (CalculationError, ValueError):
-            calculation = Calculation(id=_derived_id("calc_", option.id), label=f"{_display(option.label, 469)}: unavailable cost calculation", operation="lifecycle_total", inputs=[], formula="Unavailable: incompatible or incomplete monetary inputs", output=None, unit=brief.currency, currency=brief.currency, horizon_months=brief.horizon_months, rounding="No arithmetic result was established", missing_components=["Cost calculation unavailable; check units and currencies."], known_subtotal=None)
+            elif brief.present_value_rate is not None and brief.horizon_months > PRESENT_VALUE_MIN_HORIZON:
+                discounted = present_value(option, brief.horizon_months, brief.currency, brief.present_value_rate, as_of=as_of)
+                calculation = calculation.model_copy(update={"present_value": discounted})
+        except (CalculationError, ValueError) as error:
+            reason = f"Cost calculation unavailable: {error}" if isinstance(error, CalculationError) else "Cost calculation unavailable; check units and currencies."
+            calculation = Calculation(id=_derived_id("calc_", option.id), label=f"{_display(option.label, 469)}: unavailable cost calculation", operation="lifecycle_total", inputs=[], formula="Unavailable: incompatible or incomplete monetary inputs", output=None, unit=brief.currency, currency=brief.currency, horizon_months=brief.horizon_months, rounding="No arithmetic result was established", missing_components=[_display(reason, 500)], known_subtotal=None)
             calculations.append(calculation.model_dump(mode="json"))
             comparisons.append({"option_id": option.id, "label": option.label, "role": option.role, "total": None, "known_subtotal": None, "missing_components": calculation.missing_components, "currency": brief.currency, "horizon_months": brief.horizon_months, "constraint_results": [], "calculation_id": calculation.id, "caveat": "No checked comparable total exists."})
             continue
@@ -103,8 +114,35 @@ def comparison_data(brief: DraftBrief, *, as_of: date | None = None):
                             reason = (f"Even the lowest possible {brief.horizon_months}-month cost, {bounds.lower:f} {brief.currency}, exceeds {limit} "
                                       f"{right} {brief.currency}: the current priced lines already total that, and nothing still open can lower it.")
             constraints.append(ConstraintResult(requirement_id=requirement.id, result=result, reason=reason, basis_refs=refs, method="deterministic_calculation" if refs else "fixture_assessment").model_dump(mode="json"))
-        comparisons.append(OptionComparison(option_id=option.id, label=option.label, role=option.role, total=calculation.output, known_subtotal=calculation.known_subtotal, missing_components=calculation.missing_components, currency=brief.currency, horizon_months=brief.horizon_months, constraint_results=[ConstraintResult.model_validate(item) for item in constraints], calculation_id=calculation.id, caveat="Entered costs are arithmetic inputs, not independently verified supplier facts.").model_dump(mode="json"))
+        discounted = calculation.present_value
+        caveat = COST_CAVEAT if discounted is None else (
+            f"{COST_CAVEAT} Present value at the owner's {discounted.annual_rate}% a year: {brief.currency} {discounted.value}, "
+            "a sensitivity beside the nominal total, which the comparison uses.")
+        comparisons.append(OptionComparison(option_id=option.id, label=option.label, role=option.role, total=calculation.output, known_subtotal=calculation.known_subtotal, missing_components=calculation.missing_components, currency=brief.currency, horizon_months=brief.horizon_months, constraint_results=[ConstraintResult.model_validate(item) for item in constraints], calculation_id=calculation.id, caveat=caveat, present_value=discounted.value if discounted else None).model_dump(mode="json"))
     return comparisons, calculations
+
+
+def present_value_note(brief: DraftBrief, comparisons, insights) -> str | None:
+    """State the owner's present-value sensitivity beside the nominal totals, and whether discounting would change which
+    of the ranked options costs least; the ranking itself always uses the nominal totals (calculation-readiness-7)."""
+    rows = [row for row in comparisons if row.get("present_value") is not None]
+    if not rows:
+        return None
+    values = "; ".join(f"{_display(row['label'], 80)} {brief.currency} {row['present_value']} (nominal {brief.currency} {row['total']})"
+                       for row in rows)
+    note = (f"Present value at the owner's {brief.present_value_rate}% a year, each charge discounted from the start of its "
+            f"month: {values}. The comparison ranks the nominal totals.")
+    ranked = set(insights["cost_frontier_option_ids"]) | set(insights["dominated_option_ids"])
+    scored = [row for row in rows if row["option_id"] in ranked]
+    if insights["cost_comparison_blocker"] is None and len(scored) > 1:
+        lowest = min(Decimal(row["present_value"]) for row in scored)
+        cheapest = sorted(row["label"] for row in scored if Decimal(row["present_value"]) == lowest)
+        if {row["option_id"] for row in scored if Decimal(row["present_value"]) == lowest} != set(insights["cost_frontier_option_ids"]):
+            note += (f" At this rate the lowest present value belongs to {', '.join(_display(label, 80) for label in cheapest)}, "
+                     "so discounting would change which option costs least.")
+        else:
+            note += " Discounting at this rate does not change which option costs least."
+    return note
 
 
 def build_invalid_brief_report(run, steps, *, status, stop_reason, report_id, version, usage, evidence, parent_report=None, parent_report_id=None, parent_report_unavailable=False, parent_brief_unavailable=False, invalid_brief=True, invalid_discussion=False, invalid_evidence=False, published_at=None):
@@ -252,7 +290,9 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
     relevant = comparisons
     for item in relevant:
         refs = [item["calculation_id"]] if item["calculation_id"] in {calculation["id"] for calculation in calculations} else []
-        cost_sources = list(dict.fromkeys(component.source_ref for option in brief.options if option.id == item["option_id"] for component in option.cost_components))
+        # An option's cost sources are those of its cost lines and of its tax and exchange rate lines.
+        cost_sources = list(dict.fromkeys(line.source_ref for option in brief.options if option.id == item["option_id"]
+                                          for line in [*option.cost_components, *option.tax_rates, *option.exchange_rates]))
         attested = next((record for record in accepted_assessments if record["target_type"] == "option_costs" and record["option_id"] == item["option_id"] and record["result"] == "supported"), None)
         supported = bool(not simulated and item["total"] is not None and cost_sources and attested and set(cost_sources) <= set(attested["reference_ids"]))
         dependencies.append(EssentialDependency(id=_derived_id("dependency_", item['option_id']), description=f"All applicable cost components for {_display(item['label'], 430)} must be supplied and current.", status="supported" if supported else "unverified", accepted_scoped_support=supported, reference_ids=refs + cost_sources[:20], origin="user_supplied"))
@@ -297,7 +337,7 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
     )
     changes = []
     if parent_brief is not None:
-        for key, label in (("budget", "Budget"), ("deadline", "Deadline"), ("horizon_months", "Comparison horizon"), ("options", "Options and quoted cost inputs"), ("hard_requirements", "Hard requirements"), ("user_facts", "User-supplied facts"), ("selected_attachment_ids", "Selected evidence")):
+        for key, label in (("budget", "Budget"), ("deadline", "Deadline"), ("horizon_months", "Comparison horizon"), ("options", "Options and quoted cost inputs"), ("hard_requirements", "Hard requirements"), ("user_facts", "User-supplied facts"), ("selected_attachment_ids", "Selected evidence"), ("present_value_rate", "Present-value rate")):
             if parent_brief.get(key) != run.input_snapshot.get(key):
                 changes.append(f"{label} changed; dependent conclusions were recomputed for this run.")
         changes.append("Historical time-sensitive evidence is not treated as current merely because it appeared in the parent run.")
@@ -317,6 +357,8 @@ def build_report(run, steps, *, status: str, stop_reason: str, report_id: str, v
         labels = sorted(item["label"] for item in comparisons if item["option_id"] in insights["tied_lowest_cost_option_ids"])
         main_reasons.append("Tied for the lowest comparable total: " + ", ".join(labels) + ".")
     if note := comparison_blocker_note(insights, comparisons):
+        main_reasons.append(note)
+    if note := present_value_note(brief, comparisons, insights):
         main_reasons.append(note)
     body = {
         "schema_version": "1.0", "id": report_id, "run_id": run.id, "version": version,

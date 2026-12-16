@@ -623,7 +623,9 @@ def publish_stub(brief: dict, *, chosen: str | None, verdicts=(), audit_passed: 
     if resolve:
         brief, _ = resolved_brief(deepcopy(brief))
     resolved = DraftBrief.model_validate(brief).model_dump(mode="json")
-    references = sorted({component["source_ref"] for option in resolved["options"] for component in option["cost_components"]})
+    # Every quote source becomes evidence, as plan_input_evidence makes it: the cost lines' and the rate lines'.
+    references = sorted({entry["source_ref"] for option in resolved["options"]
+                         for key in ("cost_components", "tax_rates", "exchange_rates") for entry in option.get(key, [])})
     evidence = [{"id": reference, "verification_status": "user_supplied", "sha256": format(index + 1, "x").rjust(64, "a")}
                 for index, reference in enumerate(references)]
     created_at = created_at or published_at

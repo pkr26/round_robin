@@ -3058,6 +3058,16 @@
               }
             ],
             "title": "Known Subtotal"
+          },
+          "present_value": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PresentValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -3780,7 +3790,9 @@
             "type": "string",
             "enum": [
               "once",
-              "monthly"
+              "monthly",
+              "quarterly",
+              "annual"
             ],
             "title": "Frequency"
           },
@@ -3834,6 +3846,32 @@
               }
             ],
             "title": "Quote Valid Until"
+          },
+          "term_months": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 120.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Months"
+          },
+          "start_month": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 120.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Month"
           }
         },
         "additionalProperties": false,
@@ -3847,7 +3885,8 @@
           "frequency",
           "source_ref"
         ],
-        "title": "CostComponent"
+        "title": "CostComponent",
+        "description": "One quote line. The amount is the price of one unit and the quantity counts units; the unit says what one unit is:\nan item, or one month of service. A one-time line is charged once, in its start month. A recurring line is charged\nat the start of every billing period of its frequency (1, 3 or 12 months) from its start month, for its term in\nmonths or to the end of the horizon. Each charge of a recurring line in months pays for its whole billing period, so\nits quantity is that period's months, or 0; any other quantity is refused as ambiguous."
       },
       "CostComponent-Output": {
         "properties": {
@@ -3904,7 +3943,9 @@
             "type": "string",
             "enum": [
               "once",
-              "monthly"
+              "monthly",
+              "quarterly",
+              "annual"
             ],
             "title": "Frequency"
           },
@@ -3958,6 +3999,32 @@
               }
             ],
             "title": "Quote Valid Until"
+          },
+          "term_months": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 120.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Months"
+          },
+          "start_month": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 120.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Month"
           }
         },
         "additionalProperties": false,
@@ -3976,7 +4043,8 @@
           "unit",
           "quote_valid_until"
         ],
-        "title": "CostComponent"
+        "title": "CostComponent",
+        "description": "One quote line. The amount is the price of one unit and the quantity counts units; the unit says what one unit is:\nan item, or one month of service. A one-time line is charged once, in its start month. A recurring line is charged\nat the start of every billing period of its frequency (1, 3 or 12 months) from its start month, for its term in\nmonths or to the end of the horizon. Each charge of a recurring line in months pays for its whole billing period, so\nits quantity is that period's months, or 0; any other quantity is refused as ambiguous."
       },
       "CostSensitivity": {
         "properties": {
@@ -5361,6 +5429,17 @@
             "type": "array",
             "maxItems": 8,
             "title": "Public Research Terms"
+          },
+          "present_value_rate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Present Value Rate"
           }
         },
         "additionalProperties": false,
@@ -5515,6 +5594,18 @@
             "type": "array",
             "maxItems": 8,
             "title": "Public Research Terms"
+          },
+          "present_value_rate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Present Value Rate"
           }
         },
         "additionalProperties": false,
@@ -5909,6 +6000,119 @@
           "origin_group"
         ],
         "title": "EvidencePassage"
+      },
+      "ExchangeRate-Input": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "from_currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$",
+            "title": "From Currency"
+          },
+          "to_currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$",
+            "title": "To Currency"
+          },
+          "rate": {
+            "type": "string",
+            "title": "Rate"
+          },
+          "rate_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Rate Date"
+          },
+          "source_ref": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "title": "Source Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "from_currency",
+          "to_currency",
+          "rate",
+          "rate_date",
+          "source_ref"
+        ],
+        "title": "ExchangeRate",
+        "description": "What one unit of from_currency costs in to_currency, as stated on a date in a source. A quote line in another\ncurrency than the brief's counts only through such a rate of its option into the brief's currency. A rate dated after\nthe valuation date is refused."
+      },
+      "ExchangeRate-Output": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "from_currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$",
+            "title": "From Currency"
+          },
+          "to_currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$",
+            "title": "To Currency"
+          },
+          "rate": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,12})?$",
+            "title": "Rate"
+          },
+          "rate_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Rate Date"
+          },
+          "source_ref": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "title": "Source Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "from_currency",
+          "to_currency",
+          "rate",
+          "rate_date",
+          "source_ref"
+        ],
+        "title": "ExchangeRate",
+        "description": "What one unit of from_currency costs in to_currency, as stated on a date in a source. A quote line in another\ncurrency than the brief's counts only through such a rate of its option into the brief's currency. A rate dated after\nthe valuation date is refused."
       },
       "ExportRequest": {
         "properties": {
@@ -7261,6 +7465,22 @@
             "type": "array",
             "maxItems": 10,
             "title": "Consequences"
+          },
+          "tax_rates": {
+            "items": {
+              "$ref": "#/components/schemas/TaxRate-Input"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Tax Rates"
+          },
+          "exchange_rates": {
+            "items": {
+              "$ref": "#/components/schemas/ExchangeRate-Input"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Exchange Rates"
           }
         },
         "additionalProperties": false,
@@ -7322,6 +7542,22 @@
             "type": "array",
             "maxItems": 10,
             "title": "Consequences"
+          },
+          "tax_rates": {
+            "items": {
+              "$ref": "#/components/schemas/TaxRate-Output"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Tax Rates"
+          },
+          "exchange_rates": {
+            "items": {
+              "$ref": "#/components/schemas/ExchangeRate-Output"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Exchange Rates"
           }
         },
         "additionalProperties": false,
@@ -7417,6 +7653,18 @@
             "maxLength": 500,
             "minLength": 1,
             "title": "Caveat"
+          },
+          "present_value": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Present Value"
           }
         },
         "additionalProperties": false,
@@ -8128,6 +8376,35 @@
           "paid_access_enabled"
         ],
         "title": "PreflightView"
+      },
+      "PresentValue": {
+        "properties": {
+          "annual_rate": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$",
+            "title": "Annual Rate"
+          },
+          "value": {
+            "type": "string",
+            "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$",
+            "title": "Value"
+          },
+          "method": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Method"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "annual_rate",
+          "value",
+          "method"
+        ],
+        "title": "PresentValue",
+        "description": "The present value of a nominal total at the owner's annual rate: a sensitivity reported beside the total, which it\nnever replaces."
       },
       "PublicResearchView": {
         "properties": {
@@ -9591,6 +9868,18 @@
             "maxLength": 500,
             "minLength": 1,
             "title": "Caveat"
+          },
+          "present_value": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Present Value"
           }
         },
         "additionalProperties": false,
@@ -10747,6 +11036,121 @@
           "uninspected_characters"
         ],
         "title": "StoredEvidence"
+      },
+      "TaxRate-Input": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "percent": {
+            "type": "string",
+            "title": "Percent"
+          },
+          "applies_to": {
+            "items": {
+              "type": "string",
+              "maxLength": 96,
+              "minLength": 3,
+              "pattern": "^[a-z][a-z0-9_:-]+$"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "minItems": 1,
+            "title": "Applies To"
+          },
+          "rate_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Rate Date"
+          },
+          "source_ref": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "title": "Source Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "percent",
+          "applies_to",
+          "rate_date",
+          "source_ref"
+        ],
+        "title": "TaxRate",
+        "description": "A percentage tax that a quote charges on some of its own lines, as stated on a date in a source. It is charged with\neach line it applies to, on that line's amount in the brief's currency; a discount line among them lowers the taxed\namount. A rate dated after the valuation date is refused."
+      },
+      "TaxRate-Output": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "percent": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,6})?$",
+            "title": "Percent"
+          },
+          "applies_to": {
+            "items": {
+              "type": "string",
+              "maxLength": 96,
+              "minLength": 3,
+              "pattern": "^[a-z][a-z0-9_:-]+$"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "minItems": 1,
+            "title": "Applies To"
+          },
+          "rate_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Rate Date"
+          },
+          "source_ref": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 3,
+            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "title": "Source Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "percent",
+          "applies_to",
+          "rate_date",
+          "source_ref"
+        ],
+        "title": "TaxRate",
+        "description": "A percentage tax that a quote charges on some of its own lines, as stated on a date in a source. It is charged with\neach line it applies to, on that line's amount in the brief's currency; a discount line among them lowers the taxed\namount. A rate dated after the valuation date is refused."
       },
       "Usage": {
         "properties": {

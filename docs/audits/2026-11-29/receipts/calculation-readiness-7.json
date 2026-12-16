@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "entry": "calculation-readiness-7",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_decisions.py::test_cost_lines_count_by_their_unit_and_express_real_quote_terms",
+  "legacy_check": null,
+  "closed_by": "x-calculation-readiness-7",
+  "inputs": {
+    "sha256": "23896f3709dcdf1f0910ee33cf7f02d52ed800d25617a177eeb27bddc51bd0be",
+    "files": 1272
+  },
+  "recorded_at": "2026-12-16T01:00:03+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_decisions.py::test_cost_lines_count_by_their_unit_and_express_real_quote_terms"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T00:58:29+00:00",
+      "seconds": 3.071,
+      "nodes": {
+        "backend/tests/register/test_register_decisions.py::test_cost_lines_count_by_their_unit_and_express_real_quote_terms": "passed"
+      },
+      "files": {},
+      "output_sha256": "b3a11240399e56d710abe61091b97338ae8ee130744c24c87e8b66a61a79409d",
+      "output_tail": ".                                                                        [100%]\naudit register: 369 entries (47 expected-failure, 1 requires-live-conformance, 242 needs-port, 55 needs-reproduction, 24 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n1 passed in 2.80s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "run_kit_probe: the probe raised AmbiguousQuoteTerms",
+        "--forbid",
+        "calculator gives 7200",
+        "<kit>/probes/audit/verify/batch-calculation-readiness-7/probes/p7_calculator_semantics.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T00:58:32+00:00",
+      "seconds": 0.519,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "cea35b0543654e744412a8469563e17d12642370b00c47a86ec3c4beaffe6656",
+        "<kit>/probes/audit/verify/batch-calculation-readiness-7/probes/p7_calculator_semantics.py": "eba33494f52340f9f370e9d595965ad8dea0e814bebc13027f02a519320f2e7d"
+      },
+      "output_sha256": "24acc772d1effcb076f8ac90db42e3d6dc2d1c767e0d06bd73882a148bdd3bd2",
+      "output_tail": "de-501/-Users-tim-Desktop-round-robin-main/eaf73b51-7619-4d74-995a-73339842fe1d/scratchpad/frozen\")\n+REPO = pathlib.Path('<checkout>')\n KINDS = (\"upfront\", \"installation\", \"recurring\", \"maintenance\", \"tax_delivery\")\n \n \n== (1) unit is accepted but has no effect\nTraceback (most recent call last):\n  File \"<repo>/.rr-probes/run_kit_probe.py\", line 106, in <module>\n    runpy.run_path(str(probe), run_name=\"__main__\")\n  File \"<frozen runpy>\", line 287, in run_path\n  File \"<frozen runpy>\", line 98, in _run_module_code\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-cr7-unzyn0aq/p7_calculator_semantics.py\", line 39, in <module>\n    calc = lifecycle_total(option([comp(\"sub\", \"other\", \"50\", frequency=freq, quantity=qty, unit=unit)]), 12, \"USD\", calculation_id=\"calc_x\", as_of=AS_OF)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<repo>/backend/src/round_robin/research/calculator.py\", line 286, in lifecycle_total\n    months = charge_months(component, horizon_months)\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<repo>/backend/src/round_robin/research/calculator.py\", line 170, in charge_months\n    _check_terms(component)\n  File \"<repo>/backend/src/round_robin/research/calculator.py\", line 153, in _check_terms\n    raise AmbiguousQuoteTerms(\nround_robin.research.calculator.AmbiguousQuoteTerms: sub: with unit 'month', each monthly charge pays for 1 month, so a recurring line in months has quantity 1 (or 0), not 12. Enter quantity 1 and set term_months for a fixed number of months, or use unit 'item' to count items.\nrun_kit_probe: the probe raised AmbiguousQuoteTerms: sub: with unit 'month', each monthly charge pays for 1 month, so a recurring line in months has quantity 1 (or 0), not 12. Enter quantity 1 and set term_months for a fixed number of months, or use unit 'item' to count items."
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--show-refusals",
+        "--count",
+        "unit=month -> ('refused (AmbiguousQuoteTerms)'",
+        "1",
+        "--count",
+        "calculator gives refused (AmbiguousQuoteTerms)",
+        "1",
+        "--count",
+        "identical=False",
+        "1",
+        "--count",
+        "identical=True",
+        "2",
+        "--count",
+        "frequency=annual: ACCEPTED",
+        "1",
+        "--count",
+        "frequency=quarterly: ACCEPTED",
+        "1",
+        "--count",
+        "frequency=yearly: rejected (literal_error)",
+        "1",
+        "--count",
+        "'start_month'",
+        "1",
+        "--count",
+        "'term_months'",
+        "1",
+        "--count",
+        "has no rate line from EUR to USD",
+        "2",
+        "--count",
+        "Cost calculation unavailable: Currency conversion requires a dated, sourced exchange rate line",
+        "1",
+        "--require",
+        "calls in backend/src: ['backend/src/round_robin/research/calculator.py:",
+        "--forbid",
+        "calls in backend/src: []",
+        "--forbid",
+        "check units and currencies",
+        "--forbid",
+        "calculator gives 7200",
+        "<kit>/probes/audit/verify/batch-calculation-readiness-7/probes/p7_calculator_semantics.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T00:58:33+00:00",
+      "seconds": 0.633,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "cea35b0543654e744412a8469563e17d12642370b00c47a86ec3c4beaffe6656",
+        "<kit>/probes/audit/verify/batch-calculation-readiness-7/probes/p7_calculator_semantics.py": "eba33494f52340f9f370e9d595965ad8dea0e814bebc13027f02a519320f2e7d"
+      },
+      "output_sha256": "7af7584f2a0c4d0260e4a30ccaef51591488c80aeade11b9c6d1d2053a02219a",
+      "output_tail": "quency=yearly: rejected (literal_error)\n  frequency=quarterly: ACCEPTED\n  frequency=term: rejected (literal_error)\n  CostComponent fields: ['amount', 'currency', 'frequency', 'id', 'kind', 'label', 'quantity', 'quote_valid_until', 'source_ref', 'start_month', 'status', 'term_months', 'unit', 'unknown_reason']\n== (3) one foreign-currency line\n  lifecycle_total raised: Currency conversion requires a dated, sourced exchange rate line: ship is in EUR, and X has no rate line from EUR to USD.\n  row: {'total': None, 'known_subtotal': None, 'missing_components': ['Cost calculation unavailable: Currency conversion requires a dated, sourced exchange rate line: ship is in EUR, and X has no rate line from EUR to USD.'], 'constraint_results': []}\n== (4) nominal totals vs present value at 6%/yr\n  h= 24: nominal buy=11200.00 lease=3360.00 -> lease;  PV buy=11128.14 lease=3158.80 -> lease\n  h= 60: nominal buy=13000.00 lease=8400.00 -> lease;  PV buy=12586.28 lease=7241.58 -> lease\n  h=120: nominal buy=16000.00 lease=16800.00 -> buy;  PV buy=14503.67 lease=12610.28 -> lease\n== (5) production callers of calculator.evaluate / Operation\n  calls in backend/src: ['backend/src/round_robin/research/calculator.py:205', 'backend/src/round_robin/research/calculator.py:214', 'backend/src/round_robin/research/calculator.py:207', 'backend/src/round_robin/research/calculator.py:209', 'backend/src/round_robin/research/calculator.py:210', 'backend/src/round_robin/research/calculator.py:214', 'backend/src/round_robin/research/calculator.py:212', 'backend/src/round_robin/research/calculator.py:208', 'backend/src/round_robin/research/calculator.py:212', 'backend/src/round_robin/research/calculator.py:213']\n  experiments importing calculator and calling evaluate/Operation: []\n== (6) what the shipped live editor can emit for a cost line\n  unit literals: ['item']\n  quantity literals: ['1']\n  editable cost fields via editCost/editCostStatus: ['amount', 'status']\n  currency setters (edit({ currency ...): 0"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/domain/test_calculator_quote_terms.py",
+        "backend/tests/test_calculator.py",
+        "backend/tests/test_calculator_mutation_regressions.py",
+        "backend/tests/test_calculator_maximum_intermediate_regression.py",
+        "backend/tests/test_break_even_balance_regressions.py",
+        "backend/tests/test_break_even_component_regressions.py",
+        "backend/tests/test_break_even_context_regressions.py",
+        "backend/tests/test_break_even_date_regressions.py",
+        "backend/tests/test_break_even_evidence_regressions.py",
+        "backend/tests/test_cost_bounds.py",
+        "backend/tests/test_decisive_report.py",
+        "backend/tests/test_contracts.py",
+        "backend/tests/golden/reports/test_golden_reports.py",
+        "backend/tests/test_audit_runtime_fixes.py::test_oversized_structured_source_is_rejected_before_intake",
+        "backend/tests/test_audit_runtime_fixes.py::test_preflight_and_start_share_passage_and_downstream_byte_capacity",
+        "backend/tests/test_preflight_packet_reserve.py",
+        "backend/tests/test_orchestration.py::test_followup_report_names_changed_inputs_parent_version_and_next_evidence"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T00:58:34+00:00",
+      "seconds": 23.031,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "468936bac150bba0cfbdd9eb1de8b6a82626b6fed575503885c14ca4bc91558d",
+      "output_tail": "........................................................................ [ 26%]\n........................................................................ [ 53%]\n........................................................................ [ 80%]\n...................................................                      [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (47 expected-failure, 1 requires-live-conformance, 242 needs-port, 55 needs-reproduction, 24 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 5 (5 requires-live-conformance); legacy checks 0\n267 passed, 2 warnings in 21.86s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T00:58:57+00:00",
+      "seconds": 66.775,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "3f23ef37539da848c127de6a827a8a6f1726563d55e54c2729fe79a01e2ce433",
+      "output_tail": "stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\n== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_10b_protocol_release_while_a_meeting_awaits_input: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 6, 'execute': 12}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 9 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 9 chaos scenario(s) in 66.5s on 8 worker processes."
+    }
+  ]
+}

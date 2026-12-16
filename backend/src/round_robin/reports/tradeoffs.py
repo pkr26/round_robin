@@ -90,8 +90,13 @@ def _pair_costs(brief, first, second, as_of):
         else:
             change = f"The rounded {horizon}-month totals tie. A revised charge that changes one total would break the cost tie."
         action = f"Confirm the quoted one-time and monthly charges for {left} and {right} over your {horizon}-month plan."
-        upfront_a, monthly_a = cost_schedule(a, currency, as_of=as_of)
-        upfront_b, monthly_b = cost_schedule(b, currency, as_of=as_of)
+        try:
+            upfront_a, monthly_a = cost_schedule(a, currency, as_of=as_of)
+            upfront_b, monthly_b = cost_schedule(b, currency, as_of=as_of)
+        except CalculationError:
+            # A start month, a term or a quarterly or annual charge has no one-time and monthly split (calculation-readiness-7).
+            action = f"Confirm the quoted charges and when each is charged for {left} and {right} over your {horizon}-month plan."
+            return facts, change, action, references
         if monthly_a == monthly_b:
             facts += f" Both have the same monthly cost of {currency} {_number(monthly_a)}."
             if upfront_a == upfront_b:

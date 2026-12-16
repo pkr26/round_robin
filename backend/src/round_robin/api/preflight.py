@@ -80,19 +80,16 @@ def input_packet_error(session, meeting_id, owner, brief, manifest, reuse, *, re
         # Imported parent passages occupy the same 24-record packet. Their
         # final child IDs are allocated at Start, but their count is frozen now.
         future_run_id = "run_" + "0" * 32
-        resolved, _, records, aliases = plan_input_evidence(session, brief, run_id=future_run_id, meeting_id=meeting_id,
+        resolved, _, records, _ = plan_input_evidence(session, brief, run_id=future_run_id, meeting_id=meeting_id,
             owner_id=owner, manifest=manifest,
             existing_ids={f"parent_passage_{index}" for index, item in enumerate(reuse) if item["kind"] == "evidence"})
         # Admit encoded provider input, not character counts. Keep mandatory
         # downstream discussion space separate from the frozen initial input.
-        from copy import deepcopy
+        # Size a proposal packet built as the run builds one (worker/tasks.py build_request): the brief bound to its
+        # evidence IDs by plan_input_evidence, its calculations and the run's cost date (calculation-readiness-7).
         from round_robin.providers.base import ProviderFailure, ProviderRequest
         from round_robin.orchestration.reporting import comparison_data
         from round_robin.schemas.briefs import DraftBrief
-        resolved = deepcopy(resolved)
-        for option in resolved["options"]:
-            for component in option["cost_components"]:
-                component["source_ref"] = aliases[component["source_ref"]]
         import hashlib
         passages = [{"id": identity, "run_id": future_run_id, "owner_id": owner,
             "text": text, "sha256": hashlib.sha256(text.encode()).hexdigest(), "origin": "user_supplied",
@@ -107,10 +104,12 @@ def input_packet_error(session, meeting_id, owner, brief, manifest, reuse, *, re
             if row is not None:
                 (passages if item["kind"] == "evidence" else imported_claims).append(row.content)
         from zoneinfo import ZoneInfo
-        _, calculations = comparison_data(DraftBrief.model_validate(resolved), as_of=utcnow().astimezone(ZoneInfo(resolved.get("timezone", "America/Phoenix"))).date())
+        as_of = utcnow().astimezone(ZoneInfo(resolved.get("timezone", "America/Phoenix"))).date()
+        _, calculations = comparison_data(DraftBrief.model_validate(resolved), as_of=as_of)
         refs = {item["id"] for item in passages + imported_claims + calculations}
         packet = ProviderRequest(future_run_id, "step_preflight", "proposal", "openai", resolved,
-            passages, [], frozenset(refs), 3072, 90, calculations=tuple(calculations), claims=tuple(imported_claims), real_model_v0=real_model_v0).packet()
+            passages, [], frozenset(refs), 3072, 90, calculations=tuple(calculations), claims=tuple(imported_claims),
+            cost_as_of=as_of.isoformat(), real_model_v0=real_model_v0).packet()
         import json
         encoded = len(json.dumps(packet, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode())
         # Imported items gain child IDs/provenance/hash metadata at Start.
@@ -121,7 +120,7 @@ def input_packet_error(session, meeting_id, owner, brief, manifest, reuse, *, re
     except BudgetDenied as error:
         messages = {
             "context_limit_selected_passages": "Selected attachments, structured quotes and reused passages exceed the 24-passage evidence limit. Select shorter excerpts or fewer sources.",
-            "context_limit_structured_quote": "A structured quote exceeds 2,000 characters. Split its cost components across distinct source references or shorten their text.",
+            "context_limit_structured_quote": "A structured quote exceeds 2,000 characters. Split its cost and rate lines across distinct source references or shorten their text.",
             "hard_requirement_limit_preserve_explicit_budget_deadline": "Leave room within 20 hard requirements for the explicit budget and deadline.",
             "context_limit_downstream_reserve": "Selected input leaves insufficient room for mandatory proposal, objection and audit context. Select shorter excerpts before starting.",
         }
