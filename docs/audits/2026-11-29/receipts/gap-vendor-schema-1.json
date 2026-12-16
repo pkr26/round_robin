@@ -1,0 +1,210 @@
+{
+  "schema_version": 1,
+  "entry": "gap-vendor-schema-1",
+  "status": "passing",
+  "test": "backend/tests/register/test_register_providers.py::test_gemini_receives_a_schema_it_can_compile",
+  "legacy_check": null,
+  "closed_by": "x-gap-vendor-schema-1",
+  "inputs": {
+    "sha256": "62567689466bb791ddff77efbf3727ede2fc40b9b131c200e3bc726dc9856e3d",
+    "files": 1283
+  },
+  "recorded_at": "2026-12-16T19:58:50+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_providers.py::test_gemini_receives_a_schema_it_can_compile"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T19:56:55+00:00",
+      "seconds": 1.628,
+      "nodes": {
+        "backend/tests/register/test_register_providers.py::test_gemini_receives_a_schema_it_can_compile[meeting]": "passed",
+        "backend/tests/register/test_register_providers.py::test_gemini_receives_a_schema_it_can_compile[rejection]": "passed",
+        "backend/tests/register/test_register_providers.py::test_gemini_receives_a_schema_it_can_compile[wire_schema]": "passed"
+      },
+      "files": {},
+      "output_sha256": "36dcdfada487249268e9c74f3a9df1ddcfad3bfb110620b0678675322fec5f1c",
+      "output_tail": "...                                                                      [100%]\naudit register: 369 entries (45 expected-failure, 1 requires-live-conformance, 237 needs-port, 55 needs-reproduction, 31 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 0\n3 passed in 1.36s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--flagged",
+        "--require",
+        "app google wire schema: unrolled-instance proxy = 106; with all maxItems removed = 106; blow-up x1",
+        "--forbid",
+        "31,245",
+        "--forbid",
+        "maxItems=40",
+        "--forbid",
+        "maxItems=100",
+        "<kit>/probes/audit/gaps2/vendor-schema/expansion.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T19:56:57+00:00",
+      "seconds": 0.107,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "3b722bafa22b52ac58ac10cb633b69a012b8e7575709128bc291e6325e2f0d52",
+        "<kit>/probes/audit/gaps2/vendor-schema/expansion.py": "2c7c5e5fa90745697fa53030081e24b6264be46ebc8a5f52391f786e29abffe9"
+      },
+      "output_sha256": "cb6545f83ec1579fcc46a70e9588c661e2db316c84783ff9689b35ed095dbdeb",
+      "output_tail": "app google wire schema: unrolled-instance proxy = 106; with all maxItems removed = 106; blow-up x1\nper top-level field (unrolled):\n   summary                       1   maxItems=None\n   recommendation_option_id        2   maxItems=None\n   reference_ids                 1   maxItems=None\n   questions                     1   maxItems=None\n   assumptions                   1   maxItems=None\n   constraints                  13   maxItems=None\n   audit_passed                  2   maxItems=None\n   critical_defects              1   maxItems=None\n   dissent                       1   maxItems=None\n   claims                       29   maxItems=None\n   proposed_changes             12   maxItems=None\n   objections                   19   maxItems=None\n   objection_responses          10   maxItems=None\nreported-rejected A (maxItems 60 x 9-property objects): 1,081\nreported-rejected B (maxItems 300 x 14-property objects, 20-value enum): 14,101"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--flagged",
+        "--require",
+        "   keywords: ['$defs', '$ref', 'additionalProperties', 'anyOf', 'description', 'enum', 'items', 'maxItems', 'minItems', 'pattern', 'properties', 'required', 'type']",
+        "--require",
+        "   keywords: ['$defs', '$ref', 'additionalProperties', 'anyOf', 'description', 'enum', 'items', 'minItems', 'properties', 'required', 'title', 'type']",
+        "--require",
+        "   patterns: []; unsupported regex features: none",
+        "--forbid",
+        "'maxLength', 'minItems', 'minLength'",
+        "<kit>/probes/audit/gaps2/vendor-schema/check_rules.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T19:56:57+00:00",
+      "seconds": 0.111,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "3b722bafa22b52ac58ac10cb633b69a012b8e7575709128bc291e6325e2f0d52",
+        "<kit>/probes/audit/gaps2/vendor-schema/check_rules.py": "91b09bbf127b0b4b5e42080f83d9a5a60fcd6895ded14bde33d2ec2acf6112f9"
+      },
+      "output_sha256": "41c6542b6261c670b0df76c65d53919226c2bba41a6bb273d00459f630f6a506",
+      "output_tail": "== openai: objects=7 properties=43 optional=0 union_params=7 enum_values=25\n   keywords: ['$defs', '$ref', 'additionalProperties', 'anyOf', 'description', 'enum', 'items', 'maxItems', 'minItems', 'pattern', 'properties', 'required', 'type']\n   anyOf beside type/properties: none; $ref with siblings: none\n   objects without additionalProperties:false: none; objects with optional fields: none\n   patterns: ['^[a-z][a-z0-9_:-]+$', '^new_claim_[1-9][0-9]*$', '^new_objection_[1-9][0-9]*$']; unsupported regex features: none\n   minItems values: [1]; maxItems values: [3, 5, 8, 12, 20, 40, 100]\n== anthropic: objects=7 properties=43 optional=0 union_params=7 enum_values=25\n   keywords: ['$defs', '$ref', 'additionalProperties', 'anyOf', 'description', 'enum', 'items', 'minItems', 'pattern', 'properties', 'required', 'title', 'type']\n   anyOf beside type/properties: none; $ref with siblings: none\n   objects without additionalProperties:false: none; objects with optional fields: none\n   patterns: ['^[a-z][a-z0-9_:-]+$', '^new_claim_[1-9][0-9]*$', '^new_objection_[1-9][0-9]*$']; unsupported regex features: none\n   minItems values: [1]; maxItems values: []\n== google: objects=7 properties=43 optional=0 union_params=7 enum_values=25\n   keywords: ['$defs', '$ref', 'additionalProperties', 'anyOf', 'description', 'enum', 'items', 'minItems', 'properties', 'required', 'title', 'type']\n   anyOf beside type/properties: none; $ref with siblings: none\n   objects without additionalProperties:false: none; objects with optional fields: none\n   patterns: []; unsupported regex features: none\n   minItems values: [1]; maxItems values: []"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--flagged",
+        "--require",
+        "  google    shipped                HTTP 200  accepted",
+        "--require",
+        "  google    ACCEPTED",
+        "--forbid",
+        "REJECTED",
+        "--forbid",
+        "too many states",
+        "--forbid",
+        "variant:",
+        "<kit>/probes/audit/gaps2/vendor-schema/schema_acceptance_probe.py",
+        "--dry-run"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T19:56:57+00:00",
+      "seconds": 0.258,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "3b722bafa22b52ac58ac10cb633b69a012b8e7575709128bc291e6325e2f0d52",
+        "<kit>/probes/audit/gaps2/vendor-schema/schema_acceptance_probe.py": "5ee747a748f4e20e9ca3de284c11662a94059f5aefb361540e6b0008899b31e5"
+      },
+      "output_sha256": "1d4c9dc52e453053806135bf2e8997477a7d4964bdeaec2263d009aa76e20aff",
+      "output_tail": "Round Robin request contract 5db9c0ed6e691f78  cap $0.3000  output cap 64 tokens\n  openai    gpt-6.2-sol                  https://api.openai.com/v1/responses\n            shipped body 19,341 bytes, worst-case bound $0.0591 (real charge is typically <15% of this)\n  anthropic claude-sonnet-5-5            https://api.anthropic.com/v1/messages\n            shipped body 21,384 bytes, worst-case bound $0.0642 (real charge is typically <15% of this)\n  google    gemini-4-hydrogen            https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent\n            shipped body 21,326 bytes, worst-case bound $0.0641 (real charge is typically <15% of this)\nDRY RUN: no network; vendor responses are SIMULATED and prove nothing about vendors.\n  openai    control                HTTP 200  accepted  charged $0.0036\n  openai    shipped                HTTP 200  accepted  charged $0.0216\n  anthropic control                HTTP 200  accepted  charged $0.0062\n  anthropic shipped                HTTP 200  accepted  charged $0.0131\n  google    control                HTTP 200  accepted  charged $0.0012\n  google    shipped                HTTP 200  accepted  charged $0.0145\n\nVerdicts:\n  openai    ACCEPTED      \n  anthropic ACCEPTED      \n  google    ACCEPTED      \nSpent (ledger, conservative): $0.0600   report: /private/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-zmcyc1r3/runs/acceptance-20261216T195657Z-DRYRUN/acceptance_report.json\nDRY RUN ONLY - simulated responses."
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--flagged",
+        "--require",
+        "default|google|audit",
+        "--require",
+        "raised|google|proposal",
+        "--forbid",
+        "provider_rejected_request",
+        "--forbid",
+        "provider_schema_rejected",
+        "<kit>/probes/audit/gaps2/vendor-schema/calibration_run.py",
+        "--dry-run",
+        "--yes"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T19:56:57+00:00",
+      "seconds": 0.415,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "3b722bafa22b52ac58ac10cb633b69a012b8e7575709128bc291e6325e2f0d52",
+        "<kit>/probes/audit/gaps2/vendor-schema/calibration_run.py": "13ea17d40489c23119719ecccf4632089de28bba1de5fef1683dac5490a4ba34"
+      },
+      "output_sha256": "30e5f70d385fa3e1ae3ddd8626ba8f6b1b7a88daebed72ea5dc7be4ca40008b9",
+      "output_tail": "      411  {'ok': 2} {'completed': 2}\ndefault|openai|proposal              2/2    0/0        0      0    6078    6388     0      748      851  {'ok': 2} {'completed': 2}\ndefault|openai|synthesis             1/2    1/1        0      0    7611    8592     1      485      549  {'ok': 2, 'schema_invalid': 1} {'completed': 3}\nraised|anthropic|audit               1/1    0/0        0      0    7635    7635     0        -        -  {'ok': 1} {'end_turn': 1}\nraised|anthropic|intake              2/2    0/0        0      0    2620    2634     0        -        -  {'ok': 2} {'end_turn': 2}\nraised|anthropic|proposal            2/2    0/0        0      0    6104    6568     0        -        -  {'ok': 2} {'end_turn': 2}\nraised|anthropic|synthesis           0/2    0/0        0      0    9078    9078     1        -        -  {'schema_invalid': 1, 'truncated': 1} {'end_turn': 1, 'max_tokens': 1}\nraised|google|audit                  0/1    0/0        0      0    9093    9093     1      203      203  {'schema_invalid': 1} {'STOP': 1}\nraised|google|intake                 2/2    0/0        0      0    2476    2490     0      244      469  {'ok': 2} {'STOP': 2}\nraised|google|proposal               2/2    0/0        0      0    6037    6361     0      572      709  {'ok': 2} {'STOP': 2}\nraised|google|synthesis              0/2    0/0        0      0    8151    8151     1      752      822  {'schema_invalid': 1, 'truncated': 1} {'STOP': 1, 'MAX_TOKENS': 1}\nraised|openai|intake                 2/2    0/0        0      0    2728    3282     0      612      782  {'ok': 2} {'completed': 2}\nraised|openai|proposal               2/2    0/0        0      0    6568    6604     0      800      807  {'ok': 2} {'completed': 2}\nraised|openai|synthesis              1/2    0/0        0      0    8210    8799     1      504      883  {'schema_invalid': 1, 'ok': 1} {'completed': 2}\n\nResults: /private/var/folders/93/yx5p90f57dj0t8m8qzb0g1sr0000gn/T/kit-probe-wxfne28r/runs/calibration-20261216T195657Z-DRYRUN"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/providers/test_wire_schema_allowlist.py",
+        "backend/tests/test_real_model_v0_flag.py",
+        "backend/tests/test_evidence_regressions.py",
+        "backend/tests/test_provider_configuration.py",
+        "backend/tests/test_plan_recovery_fallback_regressions.py",
+        "backend/tests/providers/test_retry_hints.py",
+        "backend/tests/test_providers.py",
+        "backend/tests/test_ledger_periods.py",
+        "backend/tests/test_provider_outcomes.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T19:56:57+00:00",
+      "seconds": 48.586,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "a86fba812bbfc73411b1c675eb661a29b2cf3c24a4f492ff86653982ae78d1e5",
+      "output_tail": "................................................................. [ 45%]\n........................................................................ [ 51%]\n........................................................................ [ 56%]\n........................................................................ [ 62%]\n........................................................................ [ 68%]\n........................................................................ [ 73%]\n........................................................................ [ 79%]\n........................................................................ [ 85%]\n........................................................................ [ 90%]\n........................................................................ [ 96%]\n.............................................                            [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (45 expected-failure, 1 requires-live-conformance, 237 needs-port, 55 needs-reproduction, 31 passing); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 0\n1269 passed, 2 warnings in 47.91s"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "backend.tests.tier0",
+        "--check",
+        "--samples",
+        "100"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2026-12-16T19:57:46+00:00",
+      "seconds": 63.986,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "69f079b76aab61da223ec3dbafb7e924e814e336bc48aff06ac8f2969015b572",
+      "output_tail": "stops {'protocol_complete': 94, 'independent_audit_incomplete_or_negative': 6}; step failures {}\n   wrong picks by cause {'the first audit approved it': 96}\n== chaos_0_no_fault: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1_report_value_error: passed: A failed (report_publication_blocked); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_1b_poisoned_dispatch_state: passed: A failed (insufficient_independent_proposals); B completed (protocol_complete); 59 dispatcher ticks, published {'advance': 31, 'execute': 7}\n== chaos_2_purge_tombstone: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_3_storage_errors: passed: A completed (protocol_complete); B completed (protocol_complete); 14 dispatcher ticks, published {'advance': 10, 'execute': 16}\n== chaos_7_worker_killed_after_authorization: passed: A completed_with_limitations (protocol_complete); B completed (protocol_complete); 30 dispatcher ticks, published {'advance': 17, 'execute': 12}\n== chaos_9_pause_lands_mid_call: passed: A completed (protocol_complete); B completed (protocol_complete); 13 dispatcher ticks, published {'advance': 9, 'execute': 14}\n== chaos_10_rule_change_with_saved_reports: passed: A completed (protocol_complete); B completed (protocol_complete); 10 dispatcher ticks, published {'advance': 7, 'execute': 12}\n== chaos_10b_protocol_release_while_a_meeting_awaits_input: passed: A completed (protocol_complete); B completed (protocol_complete); 9 dispatcher ticks, published {'advance': 6, 'execute': 12}\nTIER 0 GATE PASSED: 13 outcome scenarios x 100 meetings inside the recorded bands (15 gated metrics each), wire prompts 65ea172b023e unchanged, 9 chaos scenario(s) passed.\nTier 0: 13 scenarios x 100 meetings and 9 chaos scenario(s) in 63.8s on 8 worker processes."
+    }
+  ]
+}

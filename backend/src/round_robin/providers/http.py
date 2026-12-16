@@ -23,7 +23,8 @@ from round_robin.schemas.common import Contract
 from .base import (MAX_CONTRIBUTION_FOOTPRINT, MAX_INITIAL_PACKET_BYTES, MAX_OUTPUT_TOKENS_CEILING, MAX_PACKET_BYTES, OUTPUT_TOKENS, REASONING_EFFORTS,
                    REASONING_TOKENS, STAGE_REQUESTS, TRUNCATION_LADDER, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, default_effort,
                    packet_ceilings, validate_output)
-from .error_classifier import MAX_ERROR_BYTES, classify
+from .error_classifier import MAX_ERROR_BYTES, classify, schema_rejection
+from .structured import ALLOWLIST_VERSION, PROFILES, allowlisted_schema, schema_digest, schema_profile
 from .transport import DeadlineHTTPTransport, preserve_primary_http_error
 
 
@@ -141,18 +142,29 @@ def _wire_output_schema(provider: str):
     constraints. Unlike SDK parsing helpers, direct HTTP performs no automatic
     schema transformation. Preserve these requirements in field descriptions;
     ProviderOutput still enforces the original schema after every response.
+    This is the standard schema, sent by a run frozen without ROUND_ROBIN_REAL_MODEL_V0;
+    a flagged run sends its vendor profile's (flagged_wire_schemas).
     """
     from .structured import wire_schema
     return wire_schema(_output_schema(), provider)
+
+
+def flagged_wire_schemas() -> dict:
+    """The output schema of each vendor profile that a run frozen with ROUND_ROBIN_REAL_MODEL_V0 sends: each vendor gets only
+    the JSON Schema keywords its documentation settles (providers/structured.py PROFILES; gap-vendor-schema-1 and -2,
+    docs/adr/0021). ProviderOutput still enforces every keyword that is not sent."""
+    local = _output_schema()
+    return {profile: allowlisted_schema(local, profile) for profile in PROFILES}
 
 
 def request_contract(real_model_v0: bool = False) -> dict:
     """The application-owned prompt, shape and correction semantics that preflight freezes into a run.
 
     A run frozen with ROUND_ROBIN_REAL_MODEL_V0 binds the flagged contract: the contribution footprint is
-    measured, never enforced or stated in the instructions, and the raised packet byte ceilings apply. The flag's
-    request field is bound by that section, not by packet_fields, so the standard contract, and its hash,
-    are exactly what they were before the flag existed.
+    measured, never enforced or stated in the instructions, the raised packet byte ceilings apply, and each vendor
+    profile's allowlisted output schema replaces the standard wire schemas (gap-vendor-schema-1 and -2; the operator
+    configuration, frozen with the run, picks OpenAI's profile). The flag's request field is bound by that section,
+    not by packet_fields, so the standard contract, and its hash, are exactly what they were before the flag existed.
     """
     contract = {"system": SYSTEM, "stage_instructions": STAGE_INSTRUCTIONS, "output_schema": _output_schema(),
         "wire_output_schemas": {provider: _wire_output_schema(provider) for provider in KEY_NAMES},
@@ -179,7 +191,13 @@ def request_contract(real_model_v0: bool = False) -> dict:
     if real_model_v0:
         ceilings = packet_ceilings(True)
         contract.update(max_packet_bytes=ceilings.packet_bytes, max_initial_packet_bytes=ceilings.initial_packet_bytes, max_contribution_footprint=None,
-            real_model_v0={"version": "real-model-v0-fix9", "contribution_footprint": "measured_not_enforced", "footprint_instruction": False})
+            wire_output_schemas=flagged_wire_schemas(),
+            real_model_v0={"version": "real-model-v0-fix9", "contribution_footprint": "measured_not_enforced", "footprint_instruction": False,
+                           # gap-vendor-schema-1 and -2 (docs/adr/0021): the keyword allowlist, how OpenAI's profile is chosen,
+                           # and the vendor's refusal of the schema as its own failure, which moves a moderator role.
+                           "wire_schemas": {"version": ALLOWLIST_VERSION, "openai_fine_tuned_prefix": "ft:",
+                                            "openai_length_keywords": "probe_recorded_for_the_pinned_model_and_schema",
+                                            "schema_rejection": "provider_schema_rejected"}})
     return contract
 
 
@@ -241,9 +259,21 @@ class HTTPProvider:
         """The cap sent: the request's, clipped to the operator's billable bound, which the reservation already covers."""
         return min(request.max_output_tokens, self.output_token_limit())
 
+    def schema_profile(self) -> str:
+        """The vendor profile (providers/structured.py PROFILES) whose output schema this adapter sends for a run frozen with
+        ROUND_ROBIN_REAL_MODEL_V0. OpenAI's length keywords are sent only when the run's frozen operator configuration
+        records a conformance probe (capabilities.openai.schema_acceptance) for the pinned model and for the very schema
+        they would be sent in; a fine-tuned model ("ft:") gets the subset OpenAI documents for fine-tuned models."""
+        capability = self.configuration.get("capabilities", {}).get(self.provider, {})
+        record = capability.get("schema_acceptance") if isinstance(capability, dict) else None
+        digest = schema_digest(allowlisted_schema(_output_schema(), "openai-length-keywords")) if self.provider == "openai" and record else None
+        return schema_profile(self.provider, self.model, record, length_schema_sha256=digest)
+
     def _payload(self, request: ProviderRequest) -> tuple[str, dict, dict]:
         packet = json.dumps(request.packet(), ensure_ascii=False, separators=(",", ":"))
-        schema = _wire_output_schema(self.provider)
+        # A run frozen with ROUND_ROBIN_REAL_MODEL_V0 sends each vendor only the keywords its documentation settles; any
+        # other run sends the standard wire schema (gap-vendor-schema-1 and -2; docs/adr/0021).
+        schema = allowlisted_schema(_output_schema(), self.schema_profile()) if request.real_model_v0 else _wire_output_schema(self.provider)
         instructions = SYSTEM + " " + STAGE_INSTRUCTIONS.get(request.stage, "")
         if not request.real_model_v0:
             # The legacy footprint sentence; a run frozen with ROUND_ROBIN_REAL_MODEL_V0 neither states nor enforces it.
@@ -305,7 +335,7 @@ class HTTPProvider:
                     if candidate_identity and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", candidate_identity):
                         request_identity = candidate_identity
                     if response.status_code >= 300:
-                        self._http_failure(response)
+                        self._http_failure(response, real_model_v0=request.real_model_v0)
                     if response.headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
                         raise ProviderFailure("unsupported_response_encoding")
                     chunks = []
@@ -414,16 +444,26 @@ class HTTPProvider:
         return (isinstance(error, dict) and type(error.get("code")) is int and error["code"] == status
                 and isinstance(error.get("status"), str) and isinstance(error.get("message"), str))
 
-    def _http_failure(self, response: httpx.Response) -> None:
+    def _http_failure(self, response: httpx.Response, *, real_model_v0: bool = False) -> None:
         """Raise the failure an HTTP error response is: its class and the wait the vendor asks for, read from the status,
         the headers and the vendor's own error body (providers/error_classifier.py; real-llm-robustness-10, docs/adr/0019),
         and whether its vendor's billing rules leave it unbilled. A 429 whose body does not name a rate limit is an
         exhausted credit or quota, which no retry clears; a hinted wait is kept whole, and recovery decides whether it fits
-        (orchestration/policies.py plan_recovery); a retry the vendor declined (x-should-retry: false) is never sent to it."""
+        (orchestration/policies.py plan_recovery); a retry the vendor declined (x-should-retry: false) is never sent to it.
+
+        For a run frozen with ROUND_ROBIN_REAL_MODEL_V0 (``real_model_v0``), a 400 whose body is the vendor refusing the
+        output schema itself is ``provider_schema_rejected``, which carries the vendor's message and moves a moderator role
+        to its fallback provider (error_classifier.schema_rejection; gap-vendor-schema-1 and -2, docs/adr/0021). Any other
+        run keeps that 400 a final ``provider_rejected_request``."""
         body = self._error_body(response)
+        not_billed = self._not_billed(response.status_code, body)
+        if real_model_v0:
+            message = schema_rejection(getattr(self, "provider", None), response.status_code, body)
+            if message is not None:
+                raise ProviderFailure("provider_schema_rejected", vendor_message=message, not_billed=not_billed)
         verdict = classify(getattr(self, "provider", None), response.status_code, response.headers, body, now=time.time())
         raise ProviderFailure(verdict.code, retryable=verdict.retryable, retry_after=verdict.retry_after,
-                              retry_declined=verdict.retry_declined, not_billed=self._not_billed(response.status_code, body))
+                              retry_declined=verdict.retry_declined, not_billed=not_billed)
 
     def _truncated(self, raw: dict, reason: object) -> ProviderFailure:
         """A truncated answer, with the stop reason and the output and reasoning tokens the vendor reported (OpenAI

@@ -245,7 +245,7 @@ class ProviderResult:
 
 
 class ProviderFailure(RuntimeError):
-    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = (), truncation: dict | None = None, stop_reason: str | None = None, not_billed: bool = False, retry_declined: bool = False):
+    def __init__(self, code: str, *, retryable: bool = False, may_have_sent: bool = True, retry_after: float | None = None, cost_usd: Decimal | None = None, provider_request_id: str | None = None, raw_text: str | None = None, diagnostics: tuple[dict, ...] = (), truncation: dict | None = None, stop_reason: str | None = None, not_billed: bool = False, retry_declined: bool = False, vendor_message: str | None = None):
         # Exception text is deliberately content/credential free.
         super().__init__(code)
         self.code = code
@@ -269,6 +269,10 @@ class ProviderFailure(RuntimeError):
         # For any other answer the vendor stopped (a refusal, a context-window or account stop, or provider_stop): its own
         # stop reason as a plain identifier (providers/http.py STOP_REASONS), recorded with the attempt.
         self.stop_reason = stop_reason
+        # For provider_schema_rejected, the vendor's refusal of the output schema: its own message, one line of at most
+        # 300 printable characters (providers/error_classifier.py schema_rejection), recorded with the attempt so the
+        # operator can see which keyword or limit it named (gap-vendor-schema-1 and -2).
+        self.vendor_message = vendor_message
 
 
 def validate_output(output: ProviderOutput, request: ProviderRequest) -> ProviderOutput:

@@ -374,8 +374,13 @@ def test_without_the_flag_the_run_configuration_and_request_contract_are_unchang
     assert (standard["max_packet_bytes"], standard["max_initial_packet_bytes"], standard["max_contribution_footprint"]) == (MAX_PACKET_BYTES, MAX_INITIAL_PACKET_BYTES, MAX_CONTRIBUTION_FOOTPRINT)
     assert (flagged["max_packet_bytes"], flagged["max_initial_packet_bytes"], flagged["max_contribution_footprint"]) == (400_000, 200_000, None)
     assert flagged["real_model_v0"]["contribution_footprint"] == "measured_not_enforced" and request_contract_hash(True) != request_contract_hash(False)
-    assert {key: value for key, value in flagged.items() if key not in {"max_packet_bytes", "max_initial_packet_bytes", "max_contribution_footprint", "real_model_v0"}} == {
-        key: value for key, value in standard.items() if key not in {"max_packet_bytes", "max_initial_packet_bytes", "max_contribution_footprint"}}
+    # The standard contract keeps the standard wire schemas; the flagged one binds each vendor profile's allowlisted schema
+    # instead (gap-vendor-schema-1 and -2; docs/adr/0021), and nothing else differs.
+    from round_robin.providers.http import _wire_output_schema, flagged_wire_schemas
+    assert standard["wire_output_schemas"] == {provider: _wire_output_schema(provider) for provider in PROVIDERS}
+    assert flagged["wire_output_schemas"] == flagged_wire_schemas() and flagged["real_model_v0"]["wire_schemas"]["schema_rejection"] == "provider_schema_rejected"
+    flag_only = {"max_packet_bytes", "max_initial_packet_bytes", "max_contribution_footprint", "wire_output_schemas"}
+    assert {key: value for key, value in flagged.items() if key not in flag_only | {"real_model_v0"}} == {key: value for key, value in standard.items() if key not in flag_only}
 
 
 def over_footprint_request(real_model_v0: bool):

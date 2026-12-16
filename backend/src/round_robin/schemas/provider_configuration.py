@@ -5,7 +5,7 @@ from typing import Literal, Self
 
 from pydantic import AwareDatetime, Field, ValidationInfo, model_serializer, model_validator
 
-from .common import Contract, Money, Rate, ShortText
+from .common import Contract, Hash, Money, Rate, ShortText
 from .contributions import Provider
 from .preflight import FinishPolicy, Limits
 
@@ -34,6 +34,29 @@ Effort = Literal["low", "medium", "high"]
 StageName = Literal["intake", "proposal", "critique", "evidence_review", "revision", "synthesis", "audit"]
 
 
+class SchemaAcceptance(Contract):
+    """A recorded conformance probe (IMPROVEMENT_PLAN 4.10, A0b.5): OpenAI accepted the strict output schema with the
+    length keywords minLength and maxLength for exactly this model.
+
+    A run frozen with ROUND_ROBIN_REAL_MODEL_V0 sends those keywords to OpenAI only while ``model`` is the pinned model
+    and ``schema_sha256`` is the digest of the very schema they would be sent in (providers/structured.py schema_profile;
+    the ``openai-length-keywords`` schema of providers/http.py flagged_wire_schemas). Otherwise they move into the field
+    descriptions, and ProviderOutput still enforces them (gap-vendor-schema-2; docs/adr/0021).
+    """
+
+    model: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:/-]{1,128}$")
+    keywords: list[Literal["minLength", "maxLength"]] = Field(min_length=2, max_length=2)
+    schema_sha256: Hash
+    verified_at: AwareDatetime
+    evidence_version: ShortText
+
+    @model_validator(mode="after")
+    def both_length_keywords(self) -> Self:
+        if set(self.keywords) != {"minLength", "maxLength"}:
+            raise ValueError("Record the probe's acceptance of both minLength and maxLength")
+        return self
+
+
 class Capabilities(Contract):
     structured_text: Literal[True]
     context_window_tokens: int = Field(ge=8192, le=2000000, strict=True)
@@ -44,6 +67,9 @@ class Capabilities(Contract):
     # every current flagship accepts; an empty list declares a model that takes no reasoning control (a non-reasoning
     # OpenAI model, Gemini 2.5, Claude Haiku 4.5), whose requests then carry none.
     reasoning_efforts: list[Effort] | None = Field(default=None, max_length=3)
+    # OpenAI only: the recorded conformance probe under which a run frozen with ROUND_ROBIN_REAL_MODEL_V0 sends minLength and
+    # maxLength (SchemaAcceptance). Unset, they move into the field descriptions.
+    schema_acceptance: SchemaAcceptance | None = None
 
     @model_validator(mode="after")
     def distinct_efforts(self) -> Self:
@@ -53,7 +79,7 @@ class Capabilities(Contract):
 
     @model_serializer(mode="wrap")
     def canonical(self, handler):
-        return _without_unset(handler(self), "reasoning_efforts")
+        return _without_unset(handler(self), "reasoning_efforts", "schema_acceptance")
 
     def accepted_efforts(self) -> list[str]:
         return ["low", "medium", "high"] if self.reasoning_efforts is None else list(self.reasoning_efforts)
@@ -119,6 +145,18 @@ class ProviderConfiguration(Contract):
         for provider, model in self.models.items():
             if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", model) or provider == "google" and ("/" in model or ":" in model):
                 raise ValueError("Provider model identifier is invalid")
+        for provider, capability in self.capabilities.items():
+            # Only OpenAI's length keywords wait on a recorded probe: Anthropic documents them as refused and Gemini's
+            # structured-output guide does not list them, so neither is sent them (docs/adr/0021).
+            record = capability.schema_acceptance
+            if record is None:
+                continue
+            if provider != "openai":
+                raise ValueError("Only OpenAI records a schema acceptance probe")
+            if record.model != self.models[provider]:
+                raise ValueError("The recorded schema acceptance probe must name the pinned OpenAI model")
+            if record.model.startswith("ft:"):
+                raise ValueError("OpenAI documents minLength and maxLength as unsupported for fine-tuned models")
         if set(self.fallbacks) != {"intake", "synthesis", "audit"} or any(not values or len(set(values)) != len(values) for values in self.fallbacks.values()):
             raise ValueError("Declare bounded moderator fallback ordering")
         if Decimal(self.finish_policy.reserved_usd) > Decimal(self.limits.per_run_usd) or self.finish_policy.reserved_requests > self.limits.max_requests or self.finish_policy.reserved_active_seconds > self.limits.active_seconds:

@@ -728,12 +728,15 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                             if failure.stop_reason:
                                 # The vendor's own reason for any other stop, such as SPII behind a refusal (prompt-context-engineering-12).
                                 attempt.response_json = {**attempt.response_json, "stop_reason": failure.stop_reason}
+                            if getattr(failure, "vendor_message", None):
+                                # The vendor's own words for refusing the output schema (provider_schema_rejected; gap-vendor-schema-1).
+                                attempt.response_json = {**attempt.response_json, "vendor_message": failure.vendor_message}
                             follow_up = _settle_failure(session, run, step, failure, request=request)
                 except SavedStateUnreadable:
                     from round_robin.orchestration.controller import fence_unreadable_saved_state
                     fence_unreadable_saved_state(session, run)
                     safe_codes = {"refusal", "authentication", "credit_exhausted", "model_unavailable", "rate_limit", "transient", "provider_rejected_request", "connection_failure", "timeout", "transport_failure", "malformed_response", "schema_invalid", "invalid_reference", "response_limit", "truncated", "unclassified_provider_failure",
-                                  "provider_stop", "account_restricted", "context_limit"}
+                                  "provider_stop", "account_restricted", "context_limit", "provider_schema_rejected"}
                     provider_code = failure.code if failure and failure.code in safe_codes else "provider_failure" if failure else None
                     attempt.response_json = {"content_discarded": True, "error_code": "saved_state_integrity_failed", "provider_error_code": provider_code}
                     return {"status": "receipt_persisted_state_unavailable", "attempt_id": attempt_id}

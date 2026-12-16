@@ -202,7 +202,11 @@ def plan_recovery(run, step, failure, *, synthesizer=None, logical_calls=None, l
         # is an exhausted credit or quota, including any 429 that does not name a rate limit (providers/error_classifier.py).
         # A failure whose retry the vendor declined (x-should-retry: false) is not sent to that provider again either, so a
         # moderator role moves on at once, as for any request its provider would only refuse again (real-llm-robustness-10).
-        permanent_unavailable = failure.code in {"authentication", "credit_exhausted", "model_unavailable", "capability_unverified", "provider_configuration_invalid", "circuit_open", "account_restricted"}
+        # So does a vendor's refusal of the output schema itself (provider_schema_rejected, which only a run frozen with
+        # ROUND_ROBIN_REAL_MODEL_V0 records; providers/http.py): its provider would refuse the same schema again, while the
+        # fallback provider is sent its own vendor's schema (gap-vendor-schema-1 and -2; docs/adr/0021).
+        permanent_unavailable = failure.code in {"authentication", "credit_exhausted", "model_unavailable", "capability_unverified", "provider_configuration_invalid", "circuit_open", "account_restricted",
+                                                 "provider_schema_rejected"}
         if permanent_unavailable or getattr(failure, "retry_declined", False) or failure.retryable and not resend_allowed:
             return fallback()
         return Recovery(False)

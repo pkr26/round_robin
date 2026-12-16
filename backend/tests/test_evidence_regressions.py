@@ -30,7 +30,7 @@ from round_robin.database.services import canonical_hash, lock_policies
 from round_robin.fixtures import sample_brief
 from round_robin.orchestration.reporting import comparison_as_of, comparison_data
 from round_robin.providers.base import ProviderFailure, ProviderOutput, validate_output
-from round_robin.providers.http import HTTPProvider, _output_schema, _wire_output_schema
+from round_robin.providers.http import HTTPProvider, _output_schema, _wire_output_schema, flagged_wire_schemas
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.research.calculator import CalculationError, break_even, lifecycle_total
 from round_robin.research.claims import ClaimRejected, assign_claim_ids
@@ -351,4 +351,10 @@ def test_claude_wire_schema_is_accepted_by_documented_subset_and_local_constrain
     assert len(received) == 1
     assert "maxLength=4000" in _wire_output_schema("anthropic")["properties"]["summary"]["description"]
     assert _output_schema()["properties"]["summary"]["maxLength"] == 4000
+    # OpenAI's schema depends on the run. A run frozen without ROUND_ROBIN_REAL_MODEL_V0 keeps the standard contract, the full
+    # local schema; a flagged run sends OpenAI no minLength or maxLength unless a recorded probe covers them, and keeps them
+    # in the descriptions instead (gap-vendor-schema-2; docs/adr/0021).
     assert _wire_output_schema("openai") == _output_schema()
+    flagged = flagged_wire_schemas()["openai"]
+    assert '"minLength"' not in json.dumps(flagged) and '"maxLength"' not in json.dumps(flagged)
+    assert "maxLength=4000" in flagged["properties"]["summary"]["description"] and "minLength=1" in flagged["properties"]["summary"]["description"]

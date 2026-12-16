@@ -31,6 +31,11 @@ the body and raises the ProviderFailure this returns; rd-11's gateway/recovery.p
   provider at once. ``x-should-retry: true`` never makes a failure retryable that is not.
 - Every other status keeps its class: 401 and 403 ``authentication``, 402 ``credit_exhausted``, 404 ``model_unavailable``,
   408 ``timeout``, 409 and 5xx (Anthropic's 529 included) ``transient``, and anything else ``provider_rejected_request``.
+- **A vendor's refusal of the output schema** is told apart by ``schema_rejection``, also pure: a 400 whose error body is
+  the vendor refusing the schema itself (OpenAI's code ``invalid_json_schema``, Anthropic's documented "Schema is too
+  complex for compilation", a Gemini INVALID_ARGUMENT whose message names the schema and a state-machine limit), with the
+  vendor's message. providers/http.py raises it as ``provider_schema_rejected`` for a run frozen with
+  ROUND_ROBIN_REAL_MODEL_V0 (gap-vendor-schema-1 and -2; docs/adr/0021); any other 400 keeps its class.
 - **The work is bounded by what arrived.** A response is classified after it has arrived, where the call's total deadline
   no longer applies, so nothing here may cost more than a pass over what it reads. The body is read only up to
   MAX_ERROR_BYTES, and none of it is used when it broke off before its end (providers/http.py
@@ -124,6 +129,23 @@ _DURATION_UNITS = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 1e-3, "us": 1e-6, "µ
 #: value names no reset. OpenAI's samples are "1s", "6m0s" and "3s", and the longest duration Go writes
 #: ("2562047h47m16.854775807s") has 24 characters, so every real value fits, while the work on any other stays small.
 MAX_DURATION_CHARS = 64
+#: A vendor's refusal of the output schema itself (schema_rejection; gap-vendor-schema-1 and -2, docs/adr/0021). Only an
+#: HTTP 400 whose error body says so counts. Sources, read 2026-12-16:
+#: - OpenAI: developers.openai.com/api/docs/guides/structured-outputs, "Root objects must not be anyOf and must be an
+#:   object": its Go, Java and Ruby examples expect a strict schema the API refuses to fail with status 400 and error code
+#:   ``invalid_json_schema``.
+#: - Anthropic: platform.claude.com/docs/en/build-with-claude/structured-outputs, "Schema complexity limits": a schema
+#:   over the internal grammar limits gets "a 400 error with the message 'Schema is too complex for compilation.'" Its
+#:   400 for an unsupported keyword has no documented code or text, so it keeps its class.
+#: - Gemini: aistudio.google.com/docs/structured-output, "Simplifying complex schemas": a schema over the state machine's
+#:   "limits on total states, branching paths, and nesting depth" is refused with 400 INVALID_ARGUMENT. The message is not
+#:   documented; the refusal in the audit's evidence reads "The specified schema produces a constraint that has too many
+#:   states for serving", so an INVALID_ARGUMENT counts only when its message names the schema and one of those limits.
+OPENAI_SCHEMA_REJECTION_CODES = frozenset({"invalid_json_schema"})
+ANTHROPIC_SCHEMA_REJECTION = "schema is too complex for compilation"
+GOOGLE_SCHEMA_LIMITS = ("too many states", "nesting depth", "branching", "too complex")
+#: The most of a vendor's message kept with a schema rejection, in characters.
+MAX_VENDOR_MESSAGE_CHARS = 300
 
 
 @dataclass(frozen=True)
@@ -160,6 +182,42 @@ def classify(provider: str | None, status: int, headers: Mapping[str, str], body
     if _text(fields.get("x-should-retry")).strip().lower() == "false":
         return ErrorClass(code, False, None, True)
     return ErrorClass(code, True, _wait(provider, status, fields, error, now))
+
+
+def schema_rejection(provider: str | None, status: int, body: bytes | None) -> str | None:
+    """The vendor's own message when an HTTP error response is its refusal of the output schema, else None.
+
+    Only a 400 counts, and only when the body (at most MAX_ERROR_BYTES, or None) says so in the vendor's documented terms:
+    OpenAI's error code ``invalid_json_schema``; an Anthropic ``invalid_request_error`` whose message is the documented
+    "Schema is too complex for compilation"; a Gemini ``INVALID_ARGUMENT`` whose message names the schema and a limit of
+    its state machine (GOOGLE_SCHEMA_LIMITS). The message comes back as one line of at most MAX_VENDOR_MESSAGE_CHARS
+    printable characters, possibly empty. Any other response gives None and keeps its class (``classify``).
+    """
+    if status != 400:
+        return None
+    error = _error_object(body)
+    if error is None:
+        return None
+    message = _text(error.get("message"))
+    lowered = message.lower()
+    if provider == "openai":
+        code = error.get("code")
+        matched = isinstance(code, str) and code in OPENAI_SCHEMA_REJECTION_CODES
+    elif provider == "anthropic":
+        matched = error.get("type") == "invalid_request_error" and ANTHROPIC_SCHEMA_REJECTION in lowered
+    elif provider == "google":
+        matched = error.get("status") == "INVALID_ARGUMENT" and "schema" in lowered and any(limit in lowered for limit in GOOGLE_SCHEMA_LIMITS)
+    else:
+        matched = False
+    return _vendor_message(message) if matched else None
+
+
+def _vendor_message(message: str) -> str:
+    """A vendor's message as one line of at most MAX_VENDOR_MESSAGE_CHARS printable characters: every control character,
+    unpaired surrogate or other unprintable character becomes a space, and runs of spaces collapse. Only the first four
+    times that many characters are read, so the work stays bounded."""
+    text = "".join(character if character.isprintable() else " " for character in message[:4 * MAX_VENDOR_MESSAGE_CHARS])
+    return " ".join(text.split())[:MAX_VENDOR_MESSAGE_CHARS]
 
 
 def _status_class(status: int) -> tuple[str, bool]:

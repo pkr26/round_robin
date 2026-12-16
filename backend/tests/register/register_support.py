@@ -1024,3 +1024,100 @@ class ClosureProject:
     def status(self) -> list[str]:
         """git status --porcelain lines, untracked files included."""
         return [line for line in self.git("status", "--porcelain=v1", "--untracked-files=all").splitlines() if line]
+
+
+# --- vendor wire schemas (gap-vendor-schema-1 and gap-vendor-schema-2; docs/adr/0021) -----------------------------------
+
+#: The audit's proxy for the smallest schema publicly reported refused by Gemini as having "too many states for serving"
+#: (probes/audit/gaps2/vendor-schema/expansion.out: maxItems 60 over 9-property objects). The shipped schema scored 31,245.
+SMALLEST_REFUSED_PROXY = 1_081
+#: Gemini's refusal of a schema over its state-machine limits (400 INVALID_ARGUMENT, aistudio.google.com/docs/structured-output),
+#: in the words of the audit's evidence (probes/audit/gaps2/vendor-schema/probe_gemini_rejection.py).
+GEMINI_TOO_MANY_STATES = {"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                                    "message": "The specified schema produces a constraint that has too many states for serving."}}
+#: Anthropic's documented refusal of a schema over its grammar limits (platform.claude.com structured outputs, "Schema complexity limits").
+ANTHROPIC_TOO_COMPLEX = {"type": "error", "error": {"type": "invalid_request_error", "message": "Schema is too complex for compilation."},
+                         "request_id": "req_schema_too_complex"}
+#: OpenAI's refusal of a strict schema (error code invalid_json_schema, as its structured-outputs guide's examples expect), in
+#: the words of the December 2025 refusal the audit cites (coder/mux PR 1220).
+OPENAI_MIN_LENGTH_REFUSED = {"error": {"message": "Invalid schema for response_format 'round_robin_contribution': In context=('properties', 'summary'), "
+                                                  "'minLength' is not permitted.",
+                                       "type": "invalid_request_error", "param": "text.format.schema", "code": "invalid_json_schema"}}
+
+
+def schema_nodes(schema: dict):
+    """Every node of a JSON Schema: the root and each node under properties, $defs, anyOf, items and additionalProperties,
+    never a properties or $defs map itself."""
+    pending = [schema]
+    while pending:
+        node = pending.pop()
+        yield node
+        pending += [*node.get("properties", {}).values(), *node.get("$defs", {}).values(), *node.get("anyOf", [])]
+        pending += [node[key] for key in ("items", "additionalProperties") if isinstance(node.get(key), dict)]
+
+
+def unrolled_size(node: dict, root: dict | None = None) -> int:
+    """The audit's offline proxy for the grammar Gemini compiles (probes/audit/gaps2/vendor-schema/expansion.py, ported
+    unchanged): the leaf instances left when each array's maxItems copies its item schema into every counted position.
+    A relative indicator, not Google's algorithm."""
+    root = root or node
+    if "$ref" in node:
+        target = root
+        for part in node["$ref"].lstrip("#/").split("/"):
+            target = target[part]
+        return unrolled_size(target, root)
+    if "anyOf" in node:
+        return sum(unrolled_size(branch, root) for branch in node["anyOf"])
+    if "enum" in node:
+        return len(node["enum"])
+    if node.get("type") == "object":
+        return sum(1 + unrolled_size(child, root) for child in node.get("properties", {}).values())
+    if node.get("type") == "array":
+        inner = unrolled_size(node["items"], root)
+        return node["maxItems"] * inner if node.get("maxItems") else inner
+    if node.get("type") == "string":
+        return 1 + (1 if "pattern" in node else 0)
+    return 1
+
+
+def sent_schema(provider: str, body: dict) -> dict:
+    """The output schema a request body carries, in its vendor's request shape (providers/http.py _payload)."""
+    if provider == "openai":
+        return body["text"]["format"]["schema"]
+    if provider == "anthropic":
+        return body["output_config"]["format"]["schema"]
+    return body["generationConfig"].get("responseJsonSchema") or body["generationConfig"].get("responseSchema")
+
+
+def schema_meeting(factory, monkeypatch, suffix: str, refuse, *, flagged: bool = True, **updates) -> MeetingResult:
+    """One funded live meeting through the real controller, worker and adapters over httpx.MockTransport (http_advisers),
+    frozen with ROUND_ROBIN_REAL_MODEL_V0 unless ``flagged`` is False. ``refuse(provider, body)`` sees each request body
+    first and may answer it with an error response instead of the vendor's minimal valid answer."""
+    import httpx
+
+    if flagged:
+        monkeypatch.setenv("ROUND_ROBIN_REAL_MODEL_V0", "1")
+    else:
+        monkeypatch.delenv("ROUND_ROBIN_REAL_MODEL_V0", raising=False)
+    allow_live_configuration(monkeypatch)
+    configuration = vendor_configuration(**updates)
+    assert configuration.get("real_model_v0", False) is flagged
+    run_id = seed(factory, suffix=suffix, config=configuration)
+    fund(factory)
+    registry = http_advisers(configuration)
+    for provider, adapter in registry.items():
+        def handle(request, provider=provider, answer=adapter.transport.handler):
+            refusal = refuse(provider, json.loads(request.content))
+            return refusal if refusal is not None else answer(request)
+        adapter.transport = httpx.MockTransport(handle)
+    drain(factory, registry)
+    return MeetingResult(factory, run_id, registry)
+
+
+def failed_attempts(meeting: MeetingResult, provider: str) -> list[dict]:
+    """The response records of a meeting's failed attempts on ``provider``, oldest first."""
+    from round_robin.database.models import Attempt
+
+    with meeting.factory() as session:
+        rows = session.scalars(select(Attempt).where(Attempt.run_id == meeting.run_id, Attempt.provider == provider).order_by(Attempt.authorized_at, Attempt.id))
+        return [dict(row.response_json) for row in rows if row.response_json and "error_code" in row.response_json]

@@ -19,6 +19,8 @@ from sqlalchemy import select
 
 from audit_register import assert_corrected, finding
 from register_support import ScriptedAdviser, api_client, drain, factory, meeting_brief, ref_for, run_live, seed  # noqa: F401
+from register_support import (ANTHROPIC_TOO_COMPLEX, GEMINI_TOO_MANY_STATES, OPENAI_MIN_LENGTH_REFUSED, SMALLEST_REFUSED_PROXY, failed_attempts, schema_meeting,
+                              schema_nodes, sent_schema, unrolled_size)
 from round_robin.database.models import Run, Step
 from round_robin.fixtures import sample_brief
 from round_robin.orchestration.admission import lock_work_run
@@ -318,15 +320,173 @@ def test_the_finishing_reserve_funds_the_audit_or_refuses_before_spending(factor
                      f"After {paid} paid calls the finish reserve cannot fund the auditor's bound, so the audit is refused ({refused})")
 
 
+# --- gap-vendor-schema-1 and gap-vendor-schema-2: each vendor is sent only the schema keywords it documents ---------------
+
+LENGTHS = ("minLength", "maxLength")
+#: The keywords OpenAI documents as unsupported for fine-tuned models, and the two exclusive bounds it does not settle for them.
+FINE_TUNED_UNSUPPORTED = ("minLength", "maxLength", "pattern", "format", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+                          "patternProperties", "minItems", "maxItems")
+SCHEMA_PARTS = ("wire_schema", "meeting", "rejection")
+#: Google audits first, as in probe_gemini_rejection.py's second operator order.
+GOOGLE_AUDITS_FIRST = {"intake": ["openai", "anthropic", "google"], "synthesis": ["openai", "anthropic", "google"], "audit": ["google", "anthropic", "openai"]}
+
+
 @finding("gap-vendor-schema-1")
-def test_gemini_receives_a_schema_it_can_compile(monkeypatch):
+@pytest.mark.parametrize("part", SCHEMA_PARTS)
+def test_gemini_receives_a_schema_it_can_compile(factory, monkeypatch, part):
+    """The audit's probes expansion.py and probe_gemini_rejection.py (probes/audit/gaps2/vendor-schema), through the real
+    Gemini adapter and, for the meetings, the real controller and worker over httpx.MockTransport. Class (a2): the flag is
+    set before anything is built, and every request carries real_model_v0=True, as worker/tasks.py build_request gives it.
+
+    wire_schema: the schema Gemini is sent carries no maxItems, no minItems above 1 and no minLength or maxLength, and the
+    audit's unrolled-size proxy (31,245 at the base) stays far below that of the smallest schema publicly refused (1,081);
+    a list longer than its local bound is still refused locally.
+    meeting: probe_gemini_rejection.py's scenario. Gemini refuses any schema that still carries maxItems with its "too many
+    states" 400, and Google audits first: Gemini's proposal and its audit must both be answered, so no perspective is lost.
+    rejection: Gemini refuses every structured request (its limits shrank, say). The refusal must be provider_schema_rejected,
+    with Gemini's own message kept with the attempt, and the audit must move to a vendor other than Google and the
+    synthesizer, so the independent audit still completes; Anthropic's documented "Schema is too complex for compilation"
+    400 must be provider_schema_rejected too.
+    """
     monkeypatch.setenv(REAL_MODEL_FLAG, "1")
-    response = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": answer_text()}]}}], "usageMetadata": {"promptTokenCount": 10, "totalTokenCount": 20}}
-    adapter, sent = capture("google", response)
-    adapter.generate(request_for())
-    schema = json.dumps(sent[0]["generationConfig"].get("responseJsonSchema") or sent[0]["generationConfig"].get("responseSchema"))
-    bounds = schema.count('"maxItems"')
-    assert_corrected(bounds == 0, f"Gemini receives the full local schema with {bounds} nested maxItems bounds, which its state-machine compiler rejects")
+    if part == "wire_schema":
+        response = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": answer_text()}]}}], "usageMetadata": {"promptTokenCount": 10, "totalTokenCount": 20}}
+        adapter, sent = capture("google", response)
+        adapter.generate(request_for(real_model_v0=True))
+        wire = sent[0]["generationConfig"].get("responseJsonSchema") or sent[0]["generationConfig"].get("responseSchema")
+        schema = json.dumps(wire)
+        bounds = schema.count('"maxItems"')
+        assert_corrected(bounds == 0, f"Gemini receives the full local schema with {bounds} nested maxItems bounds, which its state-machine compiler rejects")
+        counted = sorted({node["minItems"] for node in schema_nodes(wire) if node.get("minItems", 0) > 1})
+        lengths = sorted({key for node in schema_nodes(wire) for key in LENGTHS if key in node})
+        assert_corrected(not counted and not lengths, f"Gemini still receives counted or length bounds: minItems {counted}, {lengths}")
+        proxy = unrolled_size(wire)
+        assert_corrected(proxy * 4 <= SMALLEST_REFUSED_PROXY,
+                         f"Gemini's schema unrolls to {proxy:,} leaf instances, against {SMALLEST_REFUSED_PROXY:,} for the smallest schema publicly refused as too complex")
+        # A bound that is not sent is still enforced: an answer whose list is one longer than its local bound is refused.
+        long_list = {**json.loads(answer_text()), "reference_ids": [f"evidence_extra_{index}" for index in range(41)]}
+        adapter, _ = capture("google", {**response, "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(long_list)}]}}]})
+        refused = failure_of(adapter, request_for(real_model_v0=True))
+        assert_corrected(isinstance(refused, ProviderFailure) and refused.code == "schema_invalid",
+                         f"A Gemini answer with 41 reference_ids, over the local bound of 40, is accepted: {refused!r}")
+    elif part == "meeting":
+        def refuse_bounds(provider, body):
+            if provider == "google" and '"maxItems"' in json.dumps(sent_schema(provider, body)):
+                return httpx.Response(400, json=GEMINI_TOO_MANY_STATES)
+            return None
+
+        meeting = schema_meeting(factory, monkeypatch, "gvs1_meeting", refuse_bounds, fallbacks=GOOGLE_AUDITS_FIRST)
+        run, steps = meeting.run, meeting.steps
+        lost = [(step.stage, step.error_code) for step in steps if step.provider == "google" and step.status != "succeeded"]
+        assert_corrected(not lost, f"Gemini refuses the schema it is sent, so the meeting loses its Gemini steps {lost} and ends {run.status}/{run.stop_reason}")
+        audits = [(step.provider, step.status) for step in steps if step.stage == "audit"]
+        assert_corrected(("google", "succeeded") in audits and run.stop_reason != "independent_audit_incomplete_or_negative",
+                         f"Google's independent audit is lost ({audits}); the meeting ends {run.status}/{run.stop_reason}")
+    else:
+        meeting = schema_meeting(factory, monkeypatch, "gvs1_rejection", lambda provider, body: httpx.Response(400, json=GEMINI_TOO_MANY_STATES) if provider == "google" else None,
+                                 fallbacks=GOOGLE_AUDITS_FIRST)
+        run, steps = meeting.run, meeting.steps
+        attempts = failed_attempts(meeting, "google")
+        codes = [attempt["error_code"] for attempt in attempts]
+        assert codes, "Gemini was never sent a request"
+        assert_corrected(set(codes) == {"provider_schema_rejected"}, f"Gemini's refusal of the schema is recorded as {codes}, the same as any rejected request")
+        messages = {attempt.get("vendor_message") for attempt in attempts}
+        assert_corrected(messages == {GEMINI_TOO_MANY_STATES["error"]["message"]}, f"Gemini's own words are not kept with its refused attempts: {messages}")
+        synthesizer = next((step.provider for step in steps if step.stage == "synthesis" and step.status == "succeeded"), None)
+        audits = [(step.provider, step.status) for step in steps if step.stage == "audit"]
+        moved = [(event.payload["original_provider"], event.payload["provider"], event.payload["reason"]) for event in meeting.events if event.event_type == "role.reassigned"]
+        assert_corrected(any(status == "succeeded" and provider not in {"google", synthesizer} for provider, status in audits)
+                         and ("google", "anthropic", "provider_schema_rejected") in moved and run.stop_reason != "independent_audit_incomplete_or_negative",
+                         f"Google's refused audit does not move to another vendor (audits {audits}, reassignments {moved}); the meeting ends {run.status}/{run.stop_reason}")
+        adapter = HTTPProvider("anthropic", adapter_configuration("anthropic"), api_key="synthetic-key",
+                               transport=httpx.MockTransport(lambda request: httpx.Response(400, json=ANTHROPIC_TOO_COMPLEX)))
+        refused = failure_of(adapter, request_for(real_model_v0=True))
+        assert_corrected(isinstance(refused, ProviderFailure) and refused.code == "provider_schema_rejected"
+                         and getattr(refused, "vendor_message", None) == "Schema is too complex for compilation.",
+                         f"Anthropic's 'Schema is too complex for compilation' 400 is {getattr(refused, 'code', refused)!r}, the same as any rejected request")
+
+
+@finding("gap-vendor-schema-2")
+@pytest.mark.parametrize("part", SCHEMA_PARTS)
+def test_openai_receives_only_the_length_keywords_it_accepts(factory, monkeypatch, part):
+    """The audit's vendor-schema probes for OpenAI (probes/audit/gaps2/vendor-schema: check_rules.py, and the critic's probe
+    whose re-run is rerun_probe_schema_rejection.out), through the real OpenAI adapter and, for the meetings, the real
+    controller and worker. Class (a2): the flag is set, and every request carries real_model_v0=True.
+
+    wire_schema: OpenAI's strict schema carries no minLength or maxLength unless the operator configuration records a
+    conformance probe that accepted both, for the pinned model and this very schema; with such a record they are sent as
+    the local schema states them, a record for another model or another schema sends none, and a fine-tuned model ("ft:")
+    is sent none of the keywords OpenAI documents as unsupported for fine-tuned models.
+    meeting: the critic's scenario. OpenAI refuses any strict schema that carries minLength ("'minLength' is not
+    permitted"), and every meeting's intake is OpenAI's: the meeting must not fail at intake after one call.
+    rejection: OpenAI refuses every strict schema with invalid_json_schema (a fine-tuned model, an older snapshot or a
+    validator change). The refusal must be provider_schema_rejected, with OpenAI's own message kept with the attempt, and
+    intake must move to another vendor, so the meeting goes on to an independent audit instead of failing at intake.
+    """
+    monkeypatch.setenv(REAL_MODEL_FLAG, "1")
+    if part == "wire_schema":
+        response = {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": answer_text()}]}],
+                    "usage": {"input_tokens": 10, "output_tokens": 10}}
+
+        def sent_to(model: str = "current-flagship", **capability) -> dict:
+            configuration = adapter_configuration("openai", **capability)
+            configuration["models"]["openai"] = model
+            sent = []
+            adapter = HTTPProvider("openai", configuration, api_key="synthetic-key",
+                                   transport=httpx.MockTransport(lambda request: sent.append(json.loads(request.content)) or httpx.Response(200, json=response)))
+            adapter.generate(request_for(real_model_v0=True))
+            return sent_schema("openai", sent[0])
+
+        def lengths_of(schema: dict) -> list:
+            return sorted((key, node[key]) for node in schema_nodes(schema) for key in LENGTHS if key in node)
+
+        sites = lengths_of(sent_to())
+        assert_corrected(not sites, f"OpenAI's strict schema carries {len(sites)} minLength and maxLength sites, although no recorded probe shows that the "
+                                    "pinned model accepts them (a December 2025 request was refused: 'minLength' is not permitted)")
+        from round_robin.providers.http import _output_schema, flagged_wire_schemas
+        from round_robin.providers.structured import schema_digest
+
+        record = {"model": "current-flagship", "keywords": ["minLength", "maxLength"], "schema_sha256": schema_digest(flagged_wire_schemas()["openai-length-keywords"]),
+                  "verified_at": "2026-12-16T00:00:00+00:00", "evidence_version": "synthetic-acceptance-probe"}
+        probed = lengths_of(sent_to(schema_acceptance=record))
+        assert_corrected(probed and probed == lengths_of(_output_schema()), f"A recorded probe for the pinned model does not send the local lengths: {len(probed)} sites")
+        unproven = {"another model": lengths_of(sent_to(schema_acceptance={**record, "model": "another-model"})),
+                    "another schema": lengths_of(sent_to(schema_acceptance={**record, "schema_sha256": "0" * 64})),
+                    "one keyword": lengths_of(sent_to(schema_acceptance={**record, "keywords": ["minLength"]}))}
+        assert_corrected(not any(unproven.values()), f"Lengths are sent on a probe that does not cover them: {sorted(name for name, found in unproven.items() if found)}")
+        fine_tuned = "ft:gpt-4.1-nano-2025-04-14:synthetic-org::abc123"
+        unsupported = sorted({key for node in schema_nodes(sent_to(fine_tuned, schema_acceptance={**record, "model": fine_tuned})) for key in FINE_TUNED_UNSUPPORTED if key in node})
+        assert_corrected(not unsupported, f"A fine-tuned OpenAI model is sent {unsupported}, which OpenAI documents as unsupported for fine-tuned models")
+    elif part == "meeting":
+        def refuse_lengths(provider, body):
+            if provider == "openai" and '"minLength"' in json.dumps(sent_schema(provider, body)):
+                return httpx.Response(400, headers={"x-request-id": "req_schema"}, json=OPENAI_MIN_LENGTH_REFUSED)
+            return None
+
+        meeting = schema_meeting(factory, monkeypatch, "gvs2_meeting", refuse_lengths)
+        run = meeting.run
+        refused = [(step.stage, step.error_code) for step in meeting.steps if step.provider == "openai" and step.status != "succeeded"]
+        assert_corrected(not refused and run.stop_reason != "intake_unavailable",
+                         f"OpenAI refuses the minLength and maxLength it is sent ({refused}), and the meeting ends {run.status}/{run.stop_reason}")
+    else:
+        meeting = schema_meeting(factory, monkeypatch, "gvs2_rejection",
+                                 lambda provider, body: httpx.Response(400, headers={"x-request-id": "req_schema"}, json=OPENAI_MIN_LENGTH_REFUSED) if provider == "openai" else None)
+        run, steps = meeting.run, meeting.steps
+        attempts = failed_attempts(meeting, "openai")
+        codes = [attempt["error_code"] for attempt in attempts]
+        assert codes, "OpenAI was never sent a request"
+        assert_corrected(set(codes) == {"provider_schema_rejected"}, f"OpenAI's refusal of the schema is recorded as {codes}, the same as any rejected request; "
+                                                                     f"the meeting ends {run.status}/{run.stop_reason}")
+        messages = {attempt.get("vendor_message") for attempt in attempts}
+        assert_corrected(messages == {OPENAI_MIN_LENGTH_REFUSED["error"]["message"]}, f"OpenAI's own words are not kept with its refused attempts: {messages}")
+        intake = [(step.provider, step.status) for step in steps if step.stage == "intake"]
+        moved = [(event.payload["original_provider"], event.payload["provider"], event.payload["reason"]) for event in meeting.events if event.event_type == "role.reassigned"]
+        synthesizer = next((step.provider for step in steps if step.stage == "synthesis" and step.status == "succeeded"), None)
+        audited = [step.provider for step in steps if step.stage == "audit" and step.status == "succeeded"]
+        assert_corrected(intake == [("anthropic", "succeeded")] and ("openai", "anthropic", "provider_schema_rejected") in moved
+                         and run.stop_reason != "intake_unavailable" and audited and synthesizer and synthesizer not in audited,
+                         f"OpenAI's refused intake does not move to another vendor (intake {intake}, reassignments {moved}, audits {audited}); "
+                         f"the meeting ends {run.status}/{run.stop_reason}")
 
 
 @finding("gap-vendor-data-privacy-1")
