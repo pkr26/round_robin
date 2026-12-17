@@ -1,11 +1,12 @@
 """Golden historical reports must stay readable and render byte for byte as they did (exports-read-adapters-3, fix #17).
 
-Each golden database holds reports that today's code published (README.md in this folder). Under the audit kit's rule
-changes, one at a time and together, every saved report still opens through the report, snapshot and calculation routes,
-exports in every format exactly as it was pinned, accepts a new owner attestation, and keeps its comparison as a
-follow-up's parent. The 2026-11-16 reports of docs/evidence are kept here as byte copies and must stay readable and
-render as pinned too. A database saved before reports were sealed upgrades through the migration's backfill and reads
-the same.
+Each golden database holds reports that the code of x-exports-read-adapters-3 published (README.md in this folder).
+Under the audit kit's rule changes, one at a time and together, every saved report still opens through the report,
+version, snapshot and calculation routes, its run route shows its readiness, it exports in every format exactly as it
+was pinned, and the golden parent keeps its comparison in a new follow-up; with every rule change together, a golden
+report still accepts a new owner attestation. The 2026-11-16 reports of docs/evidence are kept here as byte copies and
+must stay readable and render as pinned too. A database saved before reports were sealed upgrades through the
+migration's backfill and reads the same.
 """
 
 from __future__ import annotations
@@ -46,19 +47,50 @@ def latest_report(factory, run_id: str) -> ReportVersion:
         return session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id).order_by(ReportVersion.version.desc()).limit(1))
 
 
-def test_the_golden_fixtures_are_complete():
+def columns_at(revision: str, directory: Path) -> dict[str, set[str]]:
+    """Each table's columns at an Alembic revision: the schema a golden database was built with."""
+    from alembic import command
+    from sqlalchemy import create_engine, inspect
+    from round_robin.operations.recovery import alembic_config
+    directory.mkdir(parents=True)
+    url = f"sqlite:///{directory / 'schema.sqlite'}"
+    command.upgrade(alembic_config(url), revision)
+    engine = create_engine(url)
+    try:
+        inspector = inspect(engine)
+        return {name: {column["name"] for column in inspector.get_columns(name)} for name in inspector.get_table_names()}
+    finally:
+        engine.dispose()
+
+
+def test_the_golden_fixtures_are_complete(tmp_path):
     import round_robin.database.claim_models  # noqa: F401
     import round_robin.database.visual_models  # noqa: F401
     from round_robin.database.models import Base
     assert CASES == ["attested-live", "objections", "status-quo-follow-up"]
+    schemas = {}
     for case in CASES:
         built = fixture(case)
-        # Every column today's schema has is in the rows, so the loader drops nothing (golden_support.load).
+        revision = built["schema_revision"]
+        if revision not in schemas:
+            schemas[revision] = columns_at(revision, tmp_path / revision)
         for name, rows in built["tables"].items():
-            assert all(set(row) == set(Base.metadata.tables[name].columns.keys()) for row in rows), (case, name)
+            # Every row holds exactly the columns its table had at the revision the fixture was built at, and today's
+            # schema still has each of them, so the loader drops nothing (golden_support.load). A column added since then
+            # takes its default when the rows load, so it must be nullable or have one.
+            built_with, today = schemas[revision][name], Base.metadata.tables[name].columns
+            assert all(set(row) == built_with for row in rows), (case, name)
+            assert built_with <= set(today.keys()), (case, name, built_with - set(today.keys()))
+            assert all(column.nullable or column.default is not None or column.server_default is not None
+                       for column in today if column.name not in built_with), (case, name)
         assert built["runs"] and {run["run_id"] for run in built["runs"]} == {path.name for path in (EXPECTED / case).iterdir()}
         for run in built["runs"]:
-            assert {name for name in pinned(case, run["run_id"])} >= {"report-v1.json", "export.json", "export.md", "export-pdf.txt"}
+            files = pinned(case, run["run_id"])
+            assert {name for name in files} >= {"report-v1.json", "export.json", "export.md", "export-pdf.txt"}
+            # Each run's latest report states a readiness that the run route shows whatever the date, so the readiness
+            # check of test_a_golden_report_stays_readable_and_renders_byte_identically always compares a value.
+            latest = max((name for name in files if name.startswith("report-v")), key=lambda name: int(name[len("report-v"):-len(".json")]))
+            assert json.loads(files[latest])["readiness"] in {"conditional", "insufficient_evidence"}, (case, run["run_id"], latest)
 
 
 @pytest.mark.parametrize("drift", DRIFTS)
@@ -76,7 +108,9 @@ def test_a_golden_report_stays_readable_and_renders_byte_identically(case, drift
             snapshot = reader.get(f"/api/runs/{run_id}/snapshot")
             assert current.status_code == 200 and current.json() == latest, current.text
             assert snapshot.status_code == 200 and snapshot.json()["report"] == latest, snapshot.text
-            assert reader.get(f"/api/runs/{run_id}").status_code == 200
+            # The run route shows the saved report's readiness (the audit's symptom was 'readiness null' there).
+            view = reader.get(f"/api/runs/{run_id}")
+            assert view.status_code == 200 and view.json()["readiness"] == latest["readiness"], view.text
             for calculation in latest["calculations"]:
                 found = reader.get(f"/api/runs/{run_id}/calculations/{calculation['id']}", params={"report_id": latest["id"]})
                 assert found.status_code == 200 and found.json()["output"] == calculation["output"], found.text

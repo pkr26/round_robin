@@ -90,7 +90,9 @@ def verify_report_journal(session, row, run, content, committed):
     the journal's own record in journal order, the journal is represented in full, and every objection response a
     contribution made is accounted for. Which obligations a contribution opens, their severity and how a status follows
     from its events are decision rules of the policy the report was published under; they were checked at publication
-    and are not re-derived with today's code (exports-read-adapters-3).
+    and are not re-derived with today's code (exports-read-adapters-3). Each explicit check raises ValueError with a short
+    code that names it and carries no saved content (a reference that resolves to nothing fails as a KeyError), and the
+    reader turns every failure into the same UnreadableReport.
     """
     journal_rows = list(session.scalars(select(Event).where(
         Event.run_id == row.run_id, Event.sequence <= row.event_cutoff,
@@ -105,25 +107,25 @@ def verify_report_journal(session, row, run, content, committed):
         payload = recorded.payload
         key = (payload["objection_id"], payload["event"]["id"])
         if key in journal:
-            raise ValueError
+            raise ValueError("journal_record_duplicated")
         journal[key] = (recorded.sequence, payload["event"])
     steps = {step.id: step for step in session.scalars(select(Step).where(Step.run_id == row.run_id, Step.id.in_(committed)))}
     if set(steps) != committed:
-        raise ValueError
+        # read_runtime_report never gets here with a step missing: the seal check of the contributions committed by the
+        # cutoff (integrity.verify_committed) refuses it first. The check stays for any other caller.
+        raise ValueError("committed_step_missing")
     if any(
         step.status != "succeeded"
         or not isinstance(step.result_json, dict)
         or not isinstance(step.result_json.get("output"), dict)
         for step in steps.values()
     ):
-        raise ValueError
+        raise ValueError("committed_step_invalid")
     attempt_ids = {step.result_json.get("attempt_id") for step in steps.values()
                    if isinstance(step.result_json, dict) and step.result_json.get("attempt_id")}
     attempts = {attempt.id: attempt for attempt in session.scalars(
         select(Attempt).where(Attempt.run_id == row.run_id, Attempt.id.in_(attempt_ids)))}
-    for step in steps.values():
-        if step.status != "succeeded" or not isinstance(step.result_json, dict):
-            continue
+    for step in steps.values():  # each one succeeded, with a dict result and output (checked above)
         attempt_id = step.result_json.get("attempt_id")
         if attempt_id:
             attempt = attempts.get(attempt_id)
@@ -131,35 +133,34 @@ def verify_report_journal(session, row, run, content, committed):
                 or attempt.status != "succeeded" or attempt.response_json != step.result_json
                 or attempt.request_json.get("stage") != step.stage
                 or attempt.request_json.get("role") != step.role_slot_id):
-                raise ValueError
+                raise ValueError("attempt_mismatch")
     issues = content.get("issues", [])
     if len({item["id"] for item in issues}) != len(issues):
-        raise ValueError
+        raise ValueError("issue_duplicated")
     represented = set()
     for issue in issues:
         source = steps[issue["source_step_id"]]
         if (issue["source_provider"], issue["source_stage"]) != (source.provider, source.stage):
-            raise ValueError
+            raise ValueError("issue_source_mismatch")
         previous_sequence = -1
         for item in issue["events"]:
             key = (issue["id"], item["id"])
             if key in represented:
-                raise ValueError
+                raise ValueError("issue_event_duplicated")
             represented.add(key)
             sequence, event = journal[key]
             actual = steps[item["step_id"]]
             if (item != event or sequence <= previous_sequence or actual.status != "succeeded"
                 or (actual.provider, actual.stage) != (item["provider"], item["stage"])):
-                raise ValueError
+                raise ValueError("issue_event_mismatch")
             previous_sequence = sequence
     if represented != set(journal):
-        raise ValueError
+        raise ValueError("journal_unrepresented")
     responses = defaultdict(Counter)
     for step in steps.values():
-        if step.status == "succeeded" and step.result_json:
-            for response in step.result_json["output"].get("objection_responses", []):
-                key = (step.id, response["objection_id"], response["response"], tuple(response["reference_ids"]))
-                responses[key][response["disposition"]] += 1
+        for response in step.result_json["output"].get("objection_responses", []):
+            key = (step.id, response["objection_id"], response["response"], tuple(response["reference_ids"]))
+            responses[key][response["disposition"]] += 1
     represented_responses = defaultdict(Counter)
     for issue in issues:
         for event in issue["events"]:
@@ -167,7 +168,7 @@ def verify_report_journal(session, row, run, content, committed):
                 key = (event["step_id"], issue["id"], event["response"], tuple(event["reference_ids"]))
                 represented_responses[key][event["disposition"]] += 1
     if set(responses) != set(represented_responses):
-        raise ValueError
+        raise ValueError("response_unaccounted")
     for key, requested in responses.items():
         actual = represented_responses[key]
         if (sum(actual.values()) != sum(requested.values())
@@ -175,7 +176,7 @@ def verify_report_journal(session, row, run, content, committed):
             or set(actual) - {"answered", "resolved", "withdrawn"}
             or actual["resolved"] > requested["resolved"]
             or actual["withdrawn"] > requested["withdrawn"]):
-            raise ValueError
+            raise ValueError("response_count_mismatch")
 
 
 def read_runtime_report(session, row) -> dict:
@@ -248,12 +249,12 @@ def read_runtime_report(session, row) -> dict:
                     Event.sequence <= row.event_cutoff, Event.event_type == "evidence.attestation_recorded")):
                 receipt = ScopedAssessment.model_validate(payload["assessment"])
                 if receipt.id in receipts:
-                    raise ValueError
+                    raise ValueError("attestation_receipt_duplicated")
                 receipts[receipt.id] = receipt
             for assessment in report.evidence_assessments:
                 if (assessment.actor_id != run.owner_id or receipts.get(assessment.id) != assessment
                         or any(scoped_records[ref].sha256 != digest for ref, digest in assessment.evidence_hashes.items())):
-                    raise ValueError
+                    raise ValueError("attestation_mismatch")
         return report.model_dump(mode="json")
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         raise UnreadableReport("Saved report could not be safely read at its original version and cutoff") from None

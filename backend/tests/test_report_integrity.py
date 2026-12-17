@@ -3,8 +3,14 @@
 The strict tests of the audit's acceptance: a report or contribution altered by a direct SQL edit is refused on read and on
 export, also with every unkeyed digest recomputed and through the old escape hatches (2); a report published under a newer
 policy version validates with its own reducers and an older one is never re-derived with them (3). The golden suite
-(backend/tests/golden/reports) holds (1). Every test that needs only the product's routes also runs on the parent commit,
-where it fails for the audit's stated reason.
+(backend/tests/golden/reports) holds (1).
+
+On the parent commit (7e7a8b8) every test here fails but two: test_untouched_contributions_are_served_as_committed, which
+checks behaviour the change keeps, and the recommendation case of test_an_altered_decision_field_is_refused_on_read_and_on_export,
+a forgery that the parent's re-derived decision rules already refused. Each of the others fails there for the audit's
+stated reasons (a forged field or contribution is read or exported as the original, or a rule change makes a saved report
+unreadable or re-publishes it differently) or because it uses something fix #17 added (the seal and its refusal reasons,
+the seal columns and their migration, the reseal helper, or reporting.ALGORITHM_POLICY_VERSION).
 """
 
 from __future__ import annotations

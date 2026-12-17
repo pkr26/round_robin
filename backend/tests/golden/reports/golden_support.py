@@ -1,16 +1,17 @@
 """Shared by the golden report builder and its tests (README.md in this folder).
 
 A golden database is every row of a small deployment, written as JSON by build_golden_reports.py from meetings that
-today's code ran and published. ``load`` puts the rows back into a fresh SQLite database at today's schema, ``renders``
-reads each saved report through the product's own routes (the report, its exports and the text of its PDF), and
-``policy_drift`` applies the audit kit's "release N+1" (a changed readiness rule, an extra objection opening and the
-status quo treated as a baseline), the rule changes that made saved reports unreadable before fix #17.
+today's code ran and published. ``load`` puts the rows back into a fresh SQLite database at today's schema,
+``saved_before_seals`` gives a row as the code before seals saved it (for the upgrade tests), ``renders`` reads each
+saved report through the product's own routes (the report, its exports and the text of its PDF), and ``policy_drift``
+applies the audit kit's "release N+1" (a changed readiness rule, an extra objection opening and the status quo treated
+as a baseline), the rule changes that made saved reports unreadable before fix #17.
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -70,6 +71,19 @@ def load(fixture: dict, directory: Path):
             connection.execute(table.insert(), [{key: (datetime.fromisoformat(value) if key in stamps and value is not None else value)
                                                  for key, value in row.items() if key in table.columns} for row in rows])
     return factory
+
+
+def saved_before_seals(row: dict, table) -> dict:
+    """A fixture row as the code before reports were sealed saved it, for ``table`` reflected at that schema (revision
+    e7209a4f361c): only that table's columns, timestamps as UTC datetimes, and no digests in the journal's events."""
+    values = {key: value for key, value in row.items() if key in table.columns}
+    for key, value in list(values.items()):
+        if isinstance(table.columns[key].type, DateTime) and isinstance(value, str):
+            stamp = datetime.fromisoformat(value)
+            values[key] = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    if table.name == "events" and isinstance(values.get("payload"), dict):
+        values["payload"] = {key: item for key, item in values["payload"].items() if key not in {"content_sha256", "result_sha256"}}
+    return values
 
 
 def client(factory, directory: Path, owner: str):
