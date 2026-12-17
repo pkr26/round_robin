@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
+
 
 def test_migration_keeps_existing_application_logger_enabled():
     root = Path(__file__).resolve().parents[2]
@@ -32,6 +34,6 @@ assert records == ['migration logger probe']
 """
     result = subprocess.run(
         [sys.executable, "-c", script], cwd=root, env=environment,
-        capture_output=True, text=True, timeout=30, check=False,
+        capture_output=True, text=True, timeout=HANG_GUARD_SECONDS, check=False,
     )
     assert result.returncode == 0, result.stderr

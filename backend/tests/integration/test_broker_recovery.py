@@ -93,7 +93,7 @@ def test_real_broker_outage_and_lost_publish_ack_preserve_work_without_duplicate
         raise ConnectionError('Synthetic lost acknowledgement after publication')
     dispatch_once(session_factory=factory, sender=lost_ack)
     stack['worker'](); stack['dispatcher']()
-    assert wait_for(factory,run_id,{'completed','failed','completed_with_limitations'},stack['logs'],timeout=60)=='completed'
+    assert wait_for(factory,run_id,{'completed','failed','completed_with_limitations'},stack['logs'])=='completed'
     with factory() as session:
         attempts = list(session.scalars(select(Attempt).where(Attempt.run_id==run_id)))
         assert len(attempts)==6 and all(attempt.status=='succeeded' for attempt in attempts)

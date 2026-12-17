@@ -15,6 +15,7 @@ from round_robin.operations.maintenance import maintenance
 from round_robin.reports import storage
 from round_robin.reports.storage import ArtifactStore
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 
 
@@ -95,7 +96,7 @@ storage.ArtifactStore(Path(sys.argv[1])).put(b'private crash fixture')
     env = {**os.environ, "PYTHONPATH": str(Path(storage.__file__).parents[2])}
     process = subprocess.Popen([sys.executable, "-c", script, str(directory)], env=env, start_new_session=True)
     try:
-        assert process.wait(timeout=8) == 19
+        assert process.wait(timeout=HANG_GUARD_SECONDS) == 19
     finally:
         if process.poll() is None:
             import signal

@@ -24,6 +24,8 @@ from sqlalchemy.orm import sessionmaker
 from round_robin.database.models import Attempt, Base, BudgetOperation, Event, Outbox, ReportVersion, Run, Step, utcnow
 from round_robin.database.safety import require_disposable_postgres, require_disposable_redis
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
+
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "backend" / "tests"))
@@ -91,7 +93,7 @@ def process_stack(tmp_path):
         client.close()
 
 
-def wait_for(factory, run_id, statuses, logs, *, timeout=60):
+def wait_for(factory, run_id, statuses, logs, *, timeout=HANG_GUARD_SECONDS):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with factory() as session:
@@ -139,7 +141,7 @@ def test_killed_worker_after_authorization_retains_unknown_without_paid_replay(p
     run_id = seed(factory, config=config)
     worker = stack["worker"]()
     stack["dispatcher"]()
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + HANG_GUARD_SECONDS
     attempt_id = None
     while time.monotonic() < deadline:
         with factory() as session:

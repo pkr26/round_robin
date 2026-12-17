@@ -3,11 +3,12 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 from round_robin.operations import durability
+
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 
 
 def _child_environment():
@@ -26,9 +27,9 @@ def test_fifo_marker_keeps_gate_closed_without_blocking(tmp_path, swap):
     else:
         os.mkfifo(marker)
     script = """
-import os, signal, sys
+import os, signal, sys, time
 from pathlib import Path
-signal.alarm(3)
+signal.alarm(int(sys.argv[4]))
 from round_robin.operations import durability
 assert Path(durability.__file__).resolve() == Path(os.environ['ROUND_ROBIN_TEST_DURABILITY_FILE']).resolve()
 marker_pending = durability.marker_pending
@@ -40,20 +41,23 @@ if sys.argv[3] == 'swap':
             os.mkfifo(path)
         return original_open(path, flags, *args)
     os.open = swapping_open
-print('closed' if marker_pending(Path(sys.argv[1]), control_directory=Path(sys.argv[2])) else 'open', flush=True)
+started = time.monotonic()
+pending = marker_pending(Path(sys.argv[1]), control_directory=Path(sys.argv[2]))
+print('closed' if pending else 'open', time.monotonic() - started, flush=True)
 """
-    process = subprocess.Popen([sys.executable, "-c", script, str(tmp_path / "artifacts"), str(control), "swap" if swap else "none"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=_child_environment())
-    started = time.monotonic()
+    process = subprocess.Popen([sys.executable, "-c", script, str(tmp_path / "artifacts"), str(control), "swap" if swap else "none",
+        str(HANG_GUARD_SECONDS)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=_child_environment())
     try:
-        stdout, stderr = process.communicate(timeout=5)
+        stdout, stderr = process.communicate(timeout=HANG_GUARD_SECONDS)
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         stdout, stderr = process.communicate()
         pytest.fail("owned child exceeded deadline")
     assert process.returncode == 0, (process.returncode, stdout, stderr)
-    assert stdout.strip() == b"closed"
-    assert time.monotonic() - started < 3
+    state, seconds = stdout.split()
+    assert state == b"closed"
+    # The child timed the check alone: its interpreter start and imports are not part of it.
+    assert float(seconds) < 3, stdout
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO is unavailable")
@@ -65,23 +69,26 @@ def test_fifo_with_well_formed_data_is_not_treated_as_a_marker(tmp_path):
     descriptor = os.open(marker, os.O_RDWR | os.O_NONBLOCK)
     os.write(descriptor, b'{"code":"artifact_storage_failed","timestamp":"2026-01-01T00:00:00+00:00"}')
     script = """
-import os, signal, sys
+import os, signal, sys, time
 from pathlib import Path
-signal.alarm(3)
+signal.alarm(int(sys.argv[2]))
 from round_robin.operations import durability
 assert Path(durability.__file__).resolve() == Path(os.environ['ROUND_ROBIN_TEST_DURABILITY_FILE']).resolve()
 _markers = durability._markers
+started = time.monotonic()
 try:
     _markers(Path(sys.argv[1]))
 except ValueError:
-    print('rejected', flush=True)
+    state = 'rejected'
 else:
-    print('accepted', flush=True)
+    state = 'accepted'
+print(state, time.monotonic() - started, flush=True)
 """
-    process = subprocess.Popen([sys.executable, "-c", script, str(control)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=_child_environment())
+    process = subprocess.Popen([sys.executable, "-c", script, str(control), str(HANG_GUARD_SECONDS)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True, env=_child_environment())
     try:
         try:
-            stdout, stderr = process.communicate(timeout=5)
+            stdout, stderr = process.communicate(timeout=HANG_GUARD_SECONDS)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             stdout, stderr = process.communicate()
@@ -89,7 +96,10 @@ else:
     finally:
         os.close(descriptor)
     assert process.returncode == 0, (process.returncode, stdout, stderr)
-    assert stdout.strip() == b"rejected"
+    state, seconds = stdout.split()
+    assert state == b"rejected"
+    # The child timed the check alone, after its imports.
+    assert float(seconds) < 3, stdout
 
 
 def test_oversized_marker_with_valid_prefix_never_clears_gate(tmp_path):

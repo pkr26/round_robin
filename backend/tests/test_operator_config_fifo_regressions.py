@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from round_robin.orchestration import configuration
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
+
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO is unavailable")
 @pytest.mark.parametrize("consumer", ["frozen", "preflight", "visual"])
@@ -20,11 +22,11 @@ def test_operator_config_fifo_fails_closed_without_blocking(tmp_path, consumer, 
     loaded = Path(configuration.__file__).resolve()
     env = {**os.environ, "PYTHONPATH": str(loaded.parents[2]), "TEST_EXPECTED_CONFIG_MODULE": str(loaded)}
     script = """
-import os, signal, sys
+import os, signal, sys, time
 from pathlib import Path
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
-signal.alarm(3)
+signal.alarm(int(sys.argv[4]))
 from round_robin.orchestration import configuration
 from round_robin.orchestration.budget import BudgetDenied
 from round_robin.providers.images import ImageFundingLocked
@@ -41,35 +43,42 @@ if sys.argv[3] == 'swap':
     os.open = swapping_open
 settings = SimpleNamespace(provider_config_file=path, paid_access_enabled=True, deployment_epoch=1)
 run = SimpleNamespace(configuration={'mode': 'live', 'expires_at': (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()}, deployment_epoch=1)
+if consumer == 'preflight':
+    from round_robin.api.preflight import run_configuration
+elif consumer == 'visual':
+    from round_robin.providers.images import load_image_configuration
+    os.environ['ROUND_ROBIN_IMAGE_CONFIG_FILE'] = str(path)
+started = time.monotonic()
 try:
     if consumer == 'frozen':
         configuration.verify_frozen_configuration(run, operator_settings=settings)
     elif consumer == 'preflight':
-        from round_robin.api.preflight import run_configuration
         run_configuration(settings, 'live')
     else:
-        from round_robin.providers.images import load_image_configuration
-        os.environ['ROUND_ROBIN_IMAGE_CONFIG_FILE'] = str(path)
         load_image_configuration(settings)
 except BudgetDenied as error:
     assert consumer == 'frozen' and str(error) == 'frozen_configuration_unavailable'
-    print('rejected', flush=True)
+    state = 'rejected'
 except HTTPException as error:
     assert consumer == 'preflight' and error.status_code == 422 and error.detail['code'] == 'provider_configuration_invalid'
-    print('rejected', flush=True)
+    state = 'rejected'
 except ImageFundingLocked as error:
     assert consumer == 'visual' and str(error) == 'Visual operator configuration is missing, expired or invalid'
-    print('rejected', flush=True)
+    state = 'rejected'
 else:
-    print('accepted', flush=True)
+    state = 'accepted'
+print(state, time.monotonic() - started, flush=True)
 """
-    process = subprocess.Popen([sys.executable, "-c", script, str(config), consumer, "swap" if swap else "none"], env=env,
+    process = subprocess.Popen([sys.executable, "-c", script, str(config), consumer, "swap" if swap else "none", str(HANG_GUARD_SECONDS)], env=env,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        stdout, stderr = process.communicate(timeout=5)
+        stdout, stderr = process.communicate(timeout=HANG_GUARD_SECONDS)
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         stdout, stderr = process.communicate()
         pytest.fail("owned child exceeded deadline")
     assert process.returncode == 0, (process.returncode, stdout, stderr)
-    assert stdout.strip() == b"rejected"
+    state, seconds = stdout.split()
+    assert state == b"rejected"
+    # The child timed the consumer alone, after its imports.
+    assert float(seconds) < 3, stdout

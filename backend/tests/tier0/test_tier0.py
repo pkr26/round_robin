@@ -26,6 +26,8 @@ import time
 
 import pytest
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
+
 from . import gate
 from .briefs import START_DATE, make_brief, requirement_key
 from .chaos import CHAOS
@@ -187,12 +189,11 @@ def test_record_refuses_prompts_no_record_froze_before_any_meeting_runs(tmp_path
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(content, indent=1) + "\n", encoding="utf-8")
         before = path.read_bytes()
-        started = time.monotonic()
-        # A refusal takes seconds; a full --record takes minutes, so a missed refusal fails on the timeout.
-        result = tier0("--record", "--code-under-test", "test", "--baseline", str(path), "--workers", "2", timeout=90)
+        # A refusal takes seconds; a full --record takes minutes, so a missed refusal fails on the hang guard.
+        result = tier0("--record", "--code-under-test", "test", "--baseline", str(path), "--workers", "2", timeout=HANG_GUARD_SECONDS)
         assert result.returncode == 1, _gate_output(result)[-3000:]
         assert message in result.stderr and sent in result.stderr and "no meeting was run" in result.stderr, result.stderr[-3000:]
-        assert "== " not in result.stdout and time.monotonic() - started < 90
+        assert "== " not in result.stdout
         assert path.read_bytes() == before
     usage = tier0("--record")
     assert usage.returncode == 2 and "--code-under-test" in usage.stderr
@@ -578,14 +579,14 @@ def test_workers_exit_when_their_parent_is_killed(tmp_path):
                                env={**os.environ, "TMPDIR": str(scratch)})
     workers = []
     try:
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + HANG_GUARD_SECONDS
         while len(workers) < 2 and time.monotonic() < deadline and process.poll() is None:
             workers = [int(line) for line in pid_file.read_text().split()] if pid_file.exists() else []
             time.sleep(0.1)
         assert len(workers) == 2 and process.poll() is None
         assert [path.name for path in scratch.iterdir() if path.name.startswith(RUN_FOLDER_PREFIX)], "the run folder lives under TMPDIR"
         os.kill(process.pid, signal.SIGKILL)
-        process.wait(timeout=30)
+        process.wait(timeout=HANG_GUARD_SECONDS)
         deadline = time.monotonic() + 20
         alive = _group_alive(process.pid)
         while alive and time.monotonic() < deadline:
@@ -660,7 +661,7 @@ def test_the_gate_and_the_record_refuse_the_real_model_flag(tmp_path):
     path = tmp_path / "baseline.json"
     path.write_bytes(gate.BASELINE.read_bytes())
     for arguments in (("--check", "--samples", "20", "--scenarios", "chaos_0_no_fault"), ("--record", "--code-under-test", "test")):
-        refused = tier0(*arguments, "--baseline", str(path), env={"ROUND_ROBIN_REAL_MODEL_V0": "1"}, timeout=90)
+        refused = tier0(*arguments, "--baseline", str(path), env={"ROUND_ROBIN_REAL_MODEL_V0": "1"}, timeout=HANG_GUARD_SECONDS)
         assert refused.returncode == 3, _gate_output(refused)[-3000:]
         assert "ROUND_ROBIN_REAL_MODEL_V0" in refused.stderr and "== " not in refused.stdout
     assert path.read_bytes() == gate.BASELINE.read_bytes()

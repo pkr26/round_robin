@@ -9,6 +9,8 @@ import tempfile
 
 import pytest
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,7 +61,7 @@ def test_production_credentials_fail_before_collection_without_printing_values()
     env = {**os.environ, "OPENAI_API_KEY": sentinel}
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "backend/tests/test_offline_boundary.py"],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=15,
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=HANG_GUARD_SECONDS,
     )
     combined = result.stdout + result.stderr
     assert result.returncode != 0
@@ -73,7 +75,7 @@ def test_boundary_is_active_during_test_module_collection():
         path.write_text("import socket\nsocket.getaddrinfo('external.invalid',443)\n", encoding="utf-8")
         result = subprocess.run(
             [sys.executable, "-m", "pytest", "--collect-only", "-q", str(path)],
-            cwd=ROOT, capture_output=True, text=True, timeout=15,
+            cwd=ROOT, capture_output=True, text=True, timeout=HANG_GUARD_SECONDS,
         )
         assert result.returncode != 0
         assert "offline test network boundary denied destination" in result.stdout + result.stderr

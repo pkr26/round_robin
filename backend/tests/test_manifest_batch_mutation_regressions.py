@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 from round_robin.operations.recovery import _manifest_batch
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
+
 
 def record(meeting):
     return {"meeting_id": meeting, "owner_id": "owner_one", "execution_fence": 1}
@@ -94,22 +96,26 @@ def test_manifest_fifo_is_rejected_without_blocking(tmp_path):
     os.mkfifo(fifo)
     root = Path(__file__).resolve().parents[2]
     environment = {**os.environ, "PYTHONPATH": str(root / "backend/src") + os.pathsep + os.environ.get("PYTHONPATH", "")}
-    code = '''import sys
+    code = '''import sys, time
 from round_robin.operations.recovery import _manifest_batch, OperationError
+started = time.monotonic()
 try:
     _manifest_batch(sys.argv[1], None, 1)
 except OperationError:
+    print(time.monotonic() - started, flush=True)
     raise SystemExit(0)
 raise SystemExit(1)
 '''
     process = subprocess.Popen([sys.executable, "-c", code, str(fifo)], env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        stdout, stderr = process.communicate(timeout=5)
+        stdout, stderr = process.communicate(timeout=HANG_GUARD_SECONDS)
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate()
         pytest.fail("A FIFO manifest must be rejected without blocking")
     assert process.returncode == 0, (stdout, stderr)
+    # The child timed the read alone, after its imports.
+    assert float(stdout) < 3, stdout
 
 
 def test_manifest_record_reads_remain_bounded(tmp_path, monkeypatch):

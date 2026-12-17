@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
+
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
@@ -72,11 +74,11 @@ except ValueError:
          'PYTHONPATH':str(source_root) + os.pathsep + os.environ.get('PYTHONPATH', '')}
     process=subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
     try:
-        stdout,stderr=process.communicate(timeout=10)
+        stdout,stderr=process.communicate(timeout=HANG_GUARD_SECONDS)
     except subprocess.TimeoutExpired:
         os.killpg(process.pid,signal.SIGKILL)
         process.communicate()
-        pytest.fail('Worker import did not finish within ten seconds')
+        pytest.fail(f'Worker import did not finish within the {HANG_GUARD_SECONDS} s hang guard')
     assert process.returncode == (0 if allowed else 23), (stdout.decode(),stderr.decode())
 
 

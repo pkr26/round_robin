@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
+
 
 def test_default_dispatch_routes_to_the_default_worker_queue(tmp_path):
     code = '''import socket
@@ -37,7 +39,7 @@ assert seen == [("round_robin.execute", [{"step_id": "step_synthetic", "dispatch
     env["PYTHONPATH"] = os.pathsep.join(path for path in sys.path if path)
     process = subprocess.Popen([sys.executable, "-c", code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        stdout, stderr = process.communicate(timeout=10)
+        stdout, stderr = process.communicate(timeout=HANG_GUARD_SECONDS)
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate()

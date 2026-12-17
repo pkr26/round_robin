@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 from round_robin.reports.storage import ArtifactStore, StorageFailure
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
+
 LIMIT = 10 * 1024 * 1024
 
 
@@ -47,7 +49,7 @@ else:
 """
     completed = subprocess.run(
         [sys.executable, "-c", code, str(store.directory), key, digest],
-        cwd=root, env=environment, capture_output=True, text=True, timeout=8, check=False,
+        cwd=root, env=environment, capture_output=True, text=True, timeout=HANG_GUARD_SECONDS, check=False,
     )
     assert completed.returncode == 0, completed.stderr
 

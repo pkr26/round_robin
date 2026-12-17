@@ -12,6 +12,7 @@ from io import BytesIO
 from pypdf import PdfReader
 import pytest
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.test_api import application, client, command, create, start
 from backend.tests.test_evidence_regressions import complete_brief
 from backend.tests.test_orchestration import drain
@@ -189,7 +190,7 @@ print(json.dumps([item["question"] for item in requests]))
         output = subprocess.check_output(
             [sys.executable, "-c", code], text=True, input=json.dumps({"brief": brief, "date": report["valuation_date"]}),
             env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": str(root / "backend/src")},
-            cwd=root, timeout=30,
+            cwd=root, timeout=HANG_GUARD_SECONDS,
         )
         assert json.loads(output)[:len(expected)] == expected
 

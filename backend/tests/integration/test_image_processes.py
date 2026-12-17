@@ -18,6 +18,7 @@ import redis
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import sessionmaker
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.test_image_provider import synthetic_image_configuration, pixels
 from backend.tests.test_image_worker import seed_image
 from round_robin.database.models import Base, BudgetOperation, PolicyBucket, utcnow
@@ -102,7 +103,7 @@ def image_process_stack(tmp_path):
             client.close()
 
 
-def wait_for(stack, predicate, *, timeout=35):
+def wait_for(stack, predicate, *, timeout=HANG_GUARD_SECONDS):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with stack["factory"]() as session:
