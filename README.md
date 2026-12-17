@@ -65,6 +65,16 @@ sent to the advisers changes in any words, or when a chaos scenario lets a fault
 in one meeting stop an unrelated one. That baseline records today's poor outcomes:
 for example, naturally verbose advisers get a recommendation in about 4% of
 meetings (the 2026-11-29 audit measured 3%).
+Decisions themselves are scored by [DecisionBench](docs/adr/0023-decisions-are-scored-against-answer-keys.md)
+(`evals/`): the 2026-11-29 audit's 40 golden briefs, each with an answer key, run
+through the legacy pipeline with every adviser right, with a wrong synthesizer
+that the auditor either endorses or rejects, and in the default simulation, and
+are scored for decision accuracy against the keys, repeat-decision agreement
+across seeds, and the audit's readiness and narrative checks. `pnpm verify`,
+`pnpm audit:full` and CI's Tier 0 job run `evals/tests`, which fails when a fresh
+run differs from the newest file in `evals/golden/results/`, in its outcomes or in
+its text, which the code renders again from the run, or differs from the audit's
+run in a case that is not tied to the fix that changed it.
 Earlier audits remain historical records, including the [exhaustive audit](docs/evidence/exhaustive-audit/REPORT.md)
 with its independent domain reviews and cross-reviews, adversarial regressions,
 actual service/browser/native checks, dependency scans and strict coverage
@@ -100,8 +110,8 @@ ROUND_ROBIN_TEST_DOCKER_FAULTS=1 pnpm verify --services --native
 ```
 
 `pnpm audit:full` requires **strictly more than 95% line and branch coverage in
-each of 18 service/package groups**, including frontend, native renderer,
-migrations and operational tooling. It captures original TypeScript/TSX and
+each of 19 service/package groups**, including frontend, native renderer,
+migrations, operational tooling and DecisionBench (`evals/`). It captures original TypeScript/TSX and
 JavaScript source, checks all executable files are represented, and binds the
 results to hashes of source, tests, configuration and dependency locks. A fresh
 output directory is required; changed inputs or incomplete final records fail
@@ -115,6 +125,7 @@ Useful checks and tools:
 ```sh
 uv run pytest -q
 uv run python -m backend.tests.tier0 --check --samples 100   # Tier 0 meeting benchmark
+uv run python -m evals.golden --check                        # DecisionBench: golden briefs against their answer keys
 uv run python scripts/record_closure.py check                # every register closure in HEAD is bound to its run
 pnpm contracts:check
 uv run python scripts/scenario_summary.py --check

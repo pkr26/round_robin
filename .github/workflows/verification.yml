@@ -49,8 +49,9 @@ jobs:
   tier0:
     # IMPROVEMENT_PLAN section 5.8: the meeting-outcome yardstick and the chaos
     # suite on every push, n = 100 per outcome scenario, split so each shard fits
-    # GitHub's 8-minute limit even on a 2-vCPU runner. Offline and simulated; no
-    # provider is called.
+    # GitHub's 8-minute limit even on a 2-vCPU runner. The fifth leg runs
+    # DecisionBench's golden briefs (evals/tests, work item rd-1). Offline and
+    # simulated; no provider is called.
     runs-on: ubuntu-latest
     timeout-minutes: 8
     strategy:
@@ -61,6 +62,7 @@ jobs:
           - '2/4'
           - '3/4'
           - '4/4'
+          - 'golden'
     env:
       CI: 'true'
       ROUND_ROBIN_PROFILE: simulated
@@ -70,7 +72,10 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --frozen
-      - run: uv run --frozen python -m backend.tests.tier0 --check --samples 100 --shard ${{ matrix.shard }} --output test-results/tier0.json
+      - if: matrix.shard != 'golden'
+        run: uv run --frozen python -m backend.tests.tier0 --check --samples 100 --shard ${{ matrix.shard }} --output test-results/tier0.json
+      - if: matrix.shard == 'golden'
+        run: uv run --frozen pytest evals/tests -q
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -5753,8 +5753,8 @@
       "severity": "medium",
       "class": "b",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/register/test_register_evals.py::test_decisions_are_scored_for_accuracy_and_repeat_agreement_against_answer_keys",
       "legacy_check": null,
       "probes": [
         "probes/audit/verify/batch-experiments-evaluation-stats-5/probe_f9_endpoints.out",
@@ -5765,11 +5765,11 @@
       "location": "experiments/evaluation.py:369",
       "audit_status": "confirmed",
       "theme": "T11 Study runner and evaluation methodology (superseded by DecisionBench on the product engine)",
-      "evidence": null,
+      "evidence": "Reproduced at the item's base ae5a9aa with the audit kit's two probes, run unchanged through the item's run_kit_probe.py shim. probes/audit/verify/batch-experiments-evaluation-stats-5/probe_f9_endpoints.py prints its recorded output exactly, apart from a line wrap in the recorded file: no task has an expected-decision field ('any expected decision field: False'), ManualGrade has no decision field and the study runner's StudyCase has none; a bounded_debate arm that recommends a different option on each of a repeated task's three executions scores useful_primary_count 16 with numerical_gate_met True and ties a stable baseline on every task (0 wins, 0 losses, 16 ties); and no summary or comparison key mentions variability, stability, agreement or decisions ('[]'). probe_f9_repeat_grades.py prints 'summarize_workflow identical with repeats graded 1 vs 5: True' and no differing compare_workflows key. Superseded by DecisionBench v0, the evals/ package of rd-1-golden-bench (docs/adr/0023-decisions-are-scored-against-answer-keys.md): each of the 40 golden briefs carries its answer key (evals/golden/cases.py, the gap round's briefs and oracles), and evals/score.py computes decision accuracy (IMPROVEMENT_PLAN 5.4: a recommendation in the key, or none where the key allows that) and repeat-decision agreement over seeds from structured outputs alone. The linked check scores the probe's two arms on all 40 golden briefs with three executions each (accuracy 1 against less than 1; agreement 1 against 26/120, every case flipped) and the real legacy pipeline's published decisions over two seeds. evals/tests holds the item's acceptance suites, which scripts/verify.py and CI's Tier 0 job run. The study runner's evaluation code (experiments/evaluation.py, experiments/paired.py) is not patched, as no class (b) finding is; decision D5 retires it (d5-retire-study-runner).",
       "live_check": null,
       "item_key": "rd-1-golden-bench",
-      "closed_by": null,
-      "notes": null
+      "closed_by": "rd-1-golden-bench",
+      "notes": "BUD-04's boundary wording ('under 3600' against 'at most 3600') is in the study runner's draft fixture (experiments/fixtures/evaluation_tasks.json) and goes with it under D5; every golden brief states its budget as an at-most total_cost requirement, and golden case B5 has a total exactly at its budget. The verifier found the description's rubric and expected_costs parts overstated (the 13/16 values match the rubric; expected_costs is a draft-only field)."
     },
     {
       "id": "experiments-runner-visual-eval-1",

@@ -189,6 +189,28 @@ class Hidden(Protocol):
     assert gate.service_for("backend/src/round_robin/app.py") == "application"
     assert gate.service_for("scripts/verify.py") == "tooling"
     assert gate.service_for("experiments/runner.py") == "experiments"
+    assert gate.service_for("evals/score.py") == "evals"
+
+
+def test_decisionbench_is_its_own_service_and_its_tests_and_data_are_inputs(evidence):
+    """evals/ (DecisionBench, rd-1) is measured as production source; its tests, data and results files bind the run."""
+    root, manifest, python, *_ = evidence
+    for name, text in (("evals/score.py", "value = 1\n"), ("evals/tests/test_scorer.py", "def test_x():\n    pass\n"),
+                       ("evals/golden/gap_round.json", "{}"), ("evals/golden/results/legacy-2026-12-17.md", "# results\n")):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    sources, inputs = gate.source_files(root), gate.input_files(root)
+    assert "evals/score.py" in sources and "evals/tests/test_scorer.py" not in sources
+    assert {"evals/tests/test_scorer.py", "evals/golden/gap_round.json", "evals/golden/results/legacy-2026-12-17.md"} <= set(inputs)
+    assert "evals/score.py" not in inputs
+    manifest.update(sources=sources, verification_inputs=inputs)
+    result = gate.evaluate(*evidence)
+    assert not result["passed"] and "Python report must contain every current production file and no excluded or unrelated files" in result["failures"]
+    python["files"]["evals/score.py"] = {
+        "summary": {"covered_lines": 1, "num_statements": 1, "covered_branches": 0, "num_branches": 0, "excluded_lines": 0},
+        "executed_lines": [1], "missing_lines": [], "executed_branches": [], "missing_branches": [], "excluded_lines": []}
+    result = gate.evaluate(*evidence)
+    assert result["passed"] and result["services"]["evals"]["files"] == ["evals/score.py"]
 
 
 def test_cli_captures_and_validates_then_replaces_stale_success_on_failure(evidence, monkeypatch):

@@ -7,6 +7,9 @@ source =
     experiments
     scripts
     backend/migrations
+    evals
+omit =
+    */evals/tests/*
 data_file = .local/coverage/.coverage
 concurrency =
     thread

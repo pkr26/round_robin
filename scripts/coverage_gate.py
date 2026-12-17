@@ -16,9 +16,11 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PYTHON_ROOTS = ("backend/src/round_robin", "backend/migrations", "experiments", "scripts")
+PYTHON_ROOTS = ("backend/src/round_robin", "backend/migrations", "experiments", "scripts", "evals")
+#: Test code inside a Python root: a verification input, never production source (.coveragerc omits it).
+PYTHON_TESTS = ("evals/tests/",)
 FRONTEND_ROOT = "frontend/app"
-INPUT_DIRECTORIES = ("backend/tests", "tests", "frontend/tests", "contracts", "packages/api-client/src", "experiments/fixtures", ".github/workflows", "frontend/public")
+INPUT_DIRECTORIES = ("backend/tests", "tests", "frontend/tests", "contracts", "packages/api-client/src", "experiments/fixtures", ".github/workflows", "frontend/public", "evals/tests")
 INPUT_NAMES = (".coveragerc", "pyproject.toml", "uv.lock", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "playwright.config.ts", "compose.yaml", "alembic.ini", ".python-version", ".dockerignore", "backend/migrations/script.py.mako")
 
 
@@ -31,6 +33,8 @@ def input_files(root: Path) -> dict[str, str]:
     paths = {root / name for name in INPUT_NAMES}
     paths.update(path for directory in INPUT_DIRECTORIES for path in (root / directory).rglob("*"))
     paths.update(path for path in (root / "scripts").rglob("*") if path.suffix in {".js", ".mjs", ".cjs", ".Dockerfile"})
+    # DecisionBench's recorded data and results files (evals/golden/gap_round.json, evals/golden/results/legacy-*.md).
+    paths.update(path for path in (root / "evals").rglob("*") if path.suffix in {".json", ".md"})
     paths.update(path for path in (root / "frontend").glob("*") if path.suffix in {".json", ".ts", ".mts", ".mjs", ".cjs"} and path.name != "next-env.d.ts")
     paths.update((root / FRONTEND_ROOT).rglob("*.css"))
     return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -39,7 +43,8 @@ def input_files(root: Path) -> dict[str, str]:
 
 
 def source_files(root: Path) -> dict[str, str]:
-    paths = [path for directory in PYTHON_ROOTS for path in (root / directory).rglob("*.py")]
+    paths = [path for directory in PYTHON_ROOTS for path in (root / directory).rglob("*.py")
+             if not path.relative_to(root).as_posix().startswith(PYTHON_TESTS)]
     paths += [path for path in (root / FRONTEND_ROOT).rglob("*") if path.suffix in {".ts", ".tsx"}]
     paths += [root / "scripts/native-renderer.mjs"]
     return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -56,6 +61,8 @@ def service_for(path: str) -> str:
         return "frontend"
     if path == "scripts/native-renderer.mjs":
         return "native_renderer"
+    if path.startswith("evals/"):
+        return "evals"
     return "tooling" if path.startswith("scripts/") else "experiments"
 
 

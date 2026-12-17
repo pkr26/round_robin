@@ -102,6 +102,8 @@ def main():
         # pipeline, gated on meeting outcomes and decision quality (backend/tests/tier0).
         check(['uv', 'run', '--frozen', 'python', '-m', 'backend.tests.tier0', '--check', '--samples', '100',
                '--output', str(args.output.with_name(args.output.stem + '-tier0.json'))])
+        # DecisionBench v0 (rd-1, evals/): the 40 golden briefs through the legacy pipeline, scored against answer keys.
+        check(['uv', 'run', '--frozen', 'pytest', 'evals/tests', '-q'])
         smoke = ['uv', 'run', 'python', '-m', 'experiments.runner', '--journal-dir', str(Path(disposable.name) / 'journal'), '--batch-id', 'verification-001', '--simulate']
         check(smoke)
         check(smoke)
