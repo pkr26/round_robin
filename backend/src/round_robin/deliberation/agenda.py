@@ -8,9 +8,9 @@ with a static handle, its origin, its trust tier and the party it belongs to.
     then its tax rates, then its exchange rates first cite them: those lines, one readable line each (``quote_lines``;
     tier ``owner``; the option's party). The item keeps the position of its source in that order (``source_index``),
     not the source itself;
-  - each fact of the Frame, in Frame order: an owner's fact (``owner_fact``; tier ``owner``; the owner's party), a fact from
-    a document (``document_fact``; tier ``party``; the fact's party) or from a calculation (``calculation_fact``; tier
-    ``owner``; neutral);
+  - each fact of the Frame, in Frame order and titled "Fact": an owner's fact (``owner_fact``; tier ``owner``; the owner's
+    party), a fact from a document (``document_fact``; tier ``party``; the fact's party) or from a calculation
+    (``calculation_fact``; tier ``owner``; neutral);
   - each document, in the order given: an upload (``upload``; tier ``party``), a retrieved page (``retrieved``; tier
     ``retrieved``) or a model's assertion (``model``; tier ``model``), with its party: an option of the Frame, neutral or
     unbound, and always unbound for a model's assertion;
@@ -356,7 +356,7 @@ def _quote_items(option: FrameOption) -> Iterator[tuple]:
 
 def _fact_item(fact: Fact) -> tuple:
     origin, tier = FACT_ORIGINS[fact.origin]
-    return origin, tier, fact.party, f"Fact {fact.id}", _safe(fact.text), None
+    return origin, tier, fact.party, "Fact", _safe(fact.text), None
 
 
 def _document_item(document: Document) -> tuple:

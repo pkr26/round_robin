@@ -9,6 +9,9 @@ A standard-library AST walk stands in for import-linter, ruff's C901 and a line 
   readiness core it re-exports (reports/readiness.py); deliberation/ may import it, and does;
 - deliberation/ and ledger/ do not import each other, and gateway/ does not import deliberation.decide (ledger/ and
   gateway/ do not exist yet, so today these hold for every module there is);
+- deliberation/ does not reach round_robin.providers, and no module there names the legacy footprint and packet-size
+  limits (FOOTPRINT: contribution_footprint, MAX_CONTRIBUTION_FOOTPRINT, MAX_INITIAL_PACKET_BYTES and MAX_PACKET_BYTES) as
+  a name, an attribute, an imported name or a string (IMPROVEMENT_PLAN 4.2: tokens, not bytes);
 - every function in the three packages has cyclomatic complexity at most 15 and at most 60 lines, and every file there
   has at most 600 lines.
 
@@ -30,9 +33,11 @@ import round_robin
 
 ROOT = Path(round_robin.__file__).resolve().parents[1]
 PACKAGES = ("domain", "deliberation", "decision")
-#: The modules each package must hold (rd-2-decide-rule's scope, and rd-3-evidence-quotes' agenda and quotes).
+#: The modules each package must hold (rd-2-decide-rule's scope, rd-3-evidence-quotes' agenda and quotes, and
+#: rd-4-stage-contracts' schemas, salvage, diagnostics and packets).
 EXPECTED = {"domain": {"__init__", "calculator", "frame", "money"},
-            "deliberation": {"__init__", "agenda", "board", "decide", "eliminate", "quotes", "vote"}, "decision": {"__init__", "readiness"}}
+            "deliberation": {"__init__", "agenda", "board", "decide", "diagnostics", "eliminate", "packets", "quotes", "salvage", "schemas", "vote"},
+            "decision": {"__init__", "readiness"}}
 FORBIDDEN = ("sqlalchemy", "fastapi", "httpx", "celery", "round_robin.database")
 MAX_COMPLEXITY, MAX_FUNCTION_LINES, MAX_FILE_LINES = 15, 60, 600
 #: The product modules decision/readiness.py may import: the domain layer and the core it re-exports.
@@ -46,7 +51,10 @@ RULES = {
     "deliberation-does-not-import-ledger": (("deliberation",), ("round_robin.ledger",)),
     "ledger-does-not-import-deliberation": (("ledger",), ("round_robin.deliberation",)),
     "gateway-does-not-import-decide": (("gateway",), ("round_robin.deliberation.decide",)),
+    "deliberation-does-not-import-providers": (("deliberation",), ("round_robin.providers",)),
 }
+#: The legacy byte limits on contributions and packets (providers/base.py), which the Council replaces with token budgets.
+FOOTPRINT = ("contribution_footprint", "MAX_CONTRIBUTION_FOOTPRINT", "MAX_INITIAL_PACKET_BYTES", "MAX_PACKET_BYTES")
 
 
 # --- the checker ------------------------------------------------------------------------------------------------------
@@ -145,6 +153,18 @@ def complexity(function: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
     return score
 
 
+def footprint_uses(root: Path, package: str) -> list[str]:
+    """Each place a module of ``package`` names one of FOOTPRINT: a name, an attribute, an imported name (or its alias) or a
+    string constant."""
+    found = []
+    for name, path in modules(root, package).items():
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            words = {ast.Name: lambda item: [item.id], ast.Attribute: lambda item: [item.attr], ast.alias: lambda item: [item.name, item.asname],
+                     ast.Constant: lambda item: [item.value] if isinstance(item.value, str) else []}.get(type(node), lambda item: [])(node)
+            found.extend(f"{name}:{node.lineno if hasattr(node, 'lineno') else 0}: {word}" for word in words if word in FOOTPRINT)
+    return found
+
+
 def budgets(root: Path, packages: tuple[str, ...]) -> list[str]:
     """Every function over the complexity or length budget and every file over the length budget, in ``packages``."""
     found = []
@@ -191,6 +211,12 @@ def test_decision_readiness_imports_only_the_domain_layer_and_its_core():
 
 def test_every_function_and_file_of_the_council_packages_fits_the_budgets():
     assert budgets(ROOT, PACKAGES) == []
+
+
+def test_deliberation_never_names_the_legacy_footprint_or_packet_byte_limits():
+    assert footprint_uses(ROOT, "deliberation") == []
+    # The names are still the legacy limits' own, so a scan for them finds them where they live.
+    assert {use.rpartition(": ")[2] for use in footprint_uses(ROOT, "providers")} >= set(FOOTPRINT)
 
 
 # --- the checker finds what it is for ---------------------------------------------------------------------------------
@@ -242,6 +268,8 @@ BROKEN = [
      ["round_robin.ledger.holds: round_robin.deliberation, round_robin.deliberation.board"]),
     ("gateway-does-not-import-decide", {"round_robin/gateway/executor.py": "from round_robin.deliberation.decide import decide\n"},
      ["round_robin.gateway.executor: round_robin.deliberation.decide, round_robin.deliberation.decide.decide"]),
+    ("deliberation-does-not-import-providers", {"round_robin/deliberation/packets.py": "from round_robin.providers.base import ProviderRequest\n"},
+     ["round_robin.deliberation.packets: round_robin.providers, round_robin.providers.base, round_robin.providers.base.ProviderRequest"]),
 ]
 
 
@@ -321,3 +349,16 @@ def test_the_budget_checker_flags_long_complex_functions_and_long_files(tmp_path
                             "round_robin/deliberation/big.py": "\n" * 601})
     assert budgets(root, ("deliberation",)) == ["round_robin.deliberation.big: 601 lines", "round_robin.deliberation.rules.branchy: complexity 16, 31 lines",
                                                 "round_robin.deliberation.rules.long: complexity 1, 61 lines"]
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("size = contribution_footprint(output)\n", ["round_robin.deliberation.packets:1: contribution_footprint"]),
+    ("import base\nlimit = base.MAX_INITIAL_PACKET_BYTES\n", ["round_robin.deliberation.packets:2: MAX_INITIAL_PACKET_BYTES"]),
+    ("from x import MAX_PACKET_BYTES as limit\n", ["round_robin.deliberation.packets:1: MAX_PACKET_BYTES"]),
+    ("from x import size as MAX_CONTRIBUTION_FOOTPRINT\n", ["round_robin.deliberation.packets:1: MAX_CONTRIBUTION_FOOTPRINT"]),
+    ("limit = getattr(base, 'MAX_INITIAL_PACKET_BYTES')\n", ["round_robin.deliberation.packets:1: MAX_INITIAL_PACKET_BYTES"]),
+    ("footprint = 8000\n", []),
+])
+def test_the_footprint_scan_finds_each_form_of_use(tmp_path, source, expected):
+    root = write(tmp_path, {"round_robin/deliberation/packets.py": source})
+    assert footprint_uses(root, "deliberation") == expected
