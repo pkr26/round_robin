@@ -36,6 +36,7 @@ Open **http://127.0.0.1:3000/live**. The supervisor starts PostgreSQL and Redis,
 - JSON, Markdown and visually checked PDF exports from the same saved report version. Export retries do not call models.
 - Authlib OIDC/invitations, opaque sessions, CSRF/expiry/revocation, private artifact access, retention cleanup, operator commands, coherent backups and quarantined synthetic restore.
 - Gated raster versions, pixel-bound review contracts, bounded image jobs and native-source rendering. Actual provider/image quality and improvement need their own funded evaluation.
+- The first parts of the Council, the redesigned meeting engine, which no meeting runs yet: the Frame a meeting decides, the Board of its advisers' final positions and verdicts, and board-decision-v2, the computed, evidence-gated vote that will give the Council's answer ([ADR 0024](docs/adr/0024-the-councils-answer-is-a-computed-evidence-gated-vote.md)).
 
 ## Verify
 
@@ -110,8 +111,9 @@ ROUND_ROBIN_TEST_DOCKER_FAULTS=1 pnpm verify --services --native
 ```
 
 `pnpm audit:full` requires **strictly more than 95% line and branch coverage in
-each of 19 service/package groups**, including frontend, native renderer,
-migrations, operational tooling and DecisionBench (`evals/`). It captures original TypeScript/TSX and
+each of 22 service/package groups**, including frontend, native renderer,
+migrations, operational tooling, DecisionBench (`evals/`) and the Council's
+`domain/`, `deliberation/` and `decision/` packages. It captures original TypeScript/TSX and
 JavaScript source, checks all executable files are represented, and binds the
 results to hashes of source, tests, configuration and dependency locks. A fresh
 output directory is required; changed inputs or incomplete final records fail

@@ -8,7 +8,8 @@ Two parts, both pure functions over plain values (no database, no saved run, no 
   undated quote lines and on a deadline holds, when an expired quote withdraws the recommendation, which saved sources a
   verdict may still rest on, and how each lapse is worded and ordered among the reasons.
 
-The redesign's decision core (rd-2-decide-rule, decision/readiness.py) takes this module over as it is.
+decision/readiness.py, the readiness axis of the Council's decision rule (rd-2-decide-rule; docs/adr/0024), re-exports
+this core unchanged.
 """
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
