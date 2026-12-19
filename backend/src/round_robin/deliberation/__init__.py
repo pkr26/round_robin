@@ -1,4 +1,5 @@
-"""The Council's deliberation layer (IMPROVEMENT_PLAN 3.1): the Board and the computed decision rule board-decision-v2.
+"""The Council's deliberation layer (IMPROVEMENT_PLAN 3.1): the Board, the computed decision rule board-decision-v2, the
+evidence pack the seats quote (agenda.py) and the verifier of their quotes (quotes.py).
 
 backend/tests/council/test_layering.py keeps this package, and the first-party modules it imports, free of sqlalchemy,
 fastapi, httpx, celery and round_robin.database; it may import the domain layer and decision/readiness.py, and neither of

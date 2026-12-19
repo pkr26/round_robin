@@ -22,7 +22,8 @@ from round_robin.deliberation.decide import Change, Crux, Decision, Dissent, dec
 from round_robin.deliberation.eliminate import CostCheck, Elimination
 import round_robin.domain.frame as frame_module
 from round_robin.domain.frame import (DEFER, Budget, Criterion, Deadline, Fact, Frame, FrameOption, InvalidFrame, LeadTime, Unknown,
-                                      storable)
+                                      frame_from_brief, storable)
+from round_robin.schemas.briefs import DraftBrief
 
 from backend.tests.council.council_support import (HOSTILE, KEPT, LONE_SURROGATE, SIZED, STORABLE_TEXT, TYPED, UNSTORABLE_IDS, UNSTORABLE_VALUES,
                                                    VALUATION, Amount, Count, Named, Text, Unhashed, attest, board, criterion, lookalikes,
@@ -608,6 +609,11 @@ BOARD_PARTS = {Position: "position.", Seat: "seat.", Cell: "cell.", Verification
                KnownUnknown: "known-unknown.", Board: "board."}
 #: What decide() returns, and the parts of it.
 OUTPUTS = (Decision, Dissent, Crux, Change, Aggregate, CostCheck, Elimination)
+#: A legacy brief that frame_from_brief converts (rd-3).
+BRIEF = DraftBrief.model_validate({
+    "revision": 1, "title": "Replace the label system", "question": "Which label system?", "goal": "Repeatable labels", "currency": "USD", "budget": "2500",
+    "horizon_months": 12, "options": [{"id": "candidate_a", "label": "Amber", "provenance": "user_supplied", "cost_components": [
+        {"id": "a_up", "label": "Printer", "kind": "upfront", "amount": "1600", "currency": "USD", "frequency": "once", "source_ref": "quote_a"}]}]})
 #: Each function and method that an interface names, with valid arguments.
 CALLS = {
     "decide": (decide, lambda: {"frame": PRICED, "board": priced_board(), "valuation_date": VALUATION, "recorded_on": VALUATION}),
@@ -617,6 +623,7 @@ CALLS = {
     "storable": (storable, lambda: {"value": "O1"}),
     "Frame.option": (PRICED.option, lambda: {"option_id": "O1"}),
     "Frame.criterion": (PRICED.criterion, lambda: {"criterion_id": "K1"}),
+    "frame_from_brief": (frame_from_brief, lambda: {"brief": BRIEF}),
 }
 
 

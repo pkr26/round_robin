@@ -30,9 +30,9 @@ import round_robin
 
 ROOT = Path(round_robin.__file__).resolve().parents[1]
 PACKAGES = ("domain", "deliberation", "decision")
-#: The modules each package must hold (rd-2-decide-rule's scope).
-EXPECTED = {"domain": {"__init__", "calculator", "frame", "money"}, "deliberation": {"__init__", "board", "decide", "eliminate", "vote"},
-            "decision": {"__init__", "readiness"}}
+#: The modules each package must hold (rd-2-decide-rule's scope, and rd-3-evidence-quotes' agenda and quotes).
+EXPECTED = {"domain": {"__init__", "calculator", "frame", "money"},
+            "deliberation": {"__init__", "agenda", "board", "decide", "eliminate", "quotes", "vote"}, "decision": {"__init__", "readiness"}}
 FORBIDDEN = ("sqlalchemy", "fastapi", "httpx", "celery", "round_robin.database")
 MAX_COMPLEXITY, MAX_FUNCTION_LINES, MAX_FILE_LINES = 15, 60, 600
 #: The product modules decision/readiness.py may import: the domain layer and the core it re-exports.

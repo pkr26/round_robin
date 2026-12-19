@@ -20,8 +20,10 @@ amount at which the calculator fails the budget; thresholds are named only for t
 charge line in the total's currency, and such an entry with none does not fail the budget even at LINE_AMOUNT_LIMIT; the
 rank-order-centroid weights of one to twelve ranked criteria sum to 1 and fall with rank; DEFER with strictly the most
 first places gives needs_evidence; the status follows rule 4 as an independent oracle computes it from the seats'
-rankings; a seat's lean changes nothing but the Decision's lean and the Board's hash; and a caller's decimal context of
-one digit, with exponent limits of 0, that traps every signal changes no Decision.
+rankings; a seat's lean changes nothing but the Decision's lean and the Board's hash; cells' reasons and positions'
+statements that state no number or other numbers change nothing but the Board's hash and the dissenting seats' statements
+(ADR 0025); and a caller's decimal context of one digit, with exponent limits of 0, that traps every signal changes no
+Decision.
 """
 
 from __future__ import annotations
@@ -544,6 +546,34 @@ def test_a_seats_lean_changes_nothing_but_the_lean_and_the_board_hash(meeting, d
     seats = tuple(replace(item, position=Position(item.position.ranking, data.draw(leans(frame.alternatives)), item.position.statement,
                                                   item.position.decisive)) if item.position else item for item in current.seats)
     assert without(run(frame, replace(current, seats=seats)), "lean", "board_sha256") == without(run(frame, current), "lean", "board_sha256")
+
+
+#: Claim text that states numbers no meeting's quotes or calculations hold, and text that states none.
+CONTRADICTING = ("It costs USD 9,999,999.99 and ships next-day.", "Zero cost; delivery in 1 day; 0 users; fourty seats.",
+                 "costs 1 USD, takes 9999 days, Tier XII, 2 Millionen")
+NEUTRAL = ("", "The quoted passage supports this reading.")
+
+
+def with_text(current, text):
+    """The Board with every cell's reason and every position's statement replaced by ``text``."""
+    cells = tuple(replace(cell, reason=text) for cell in current.cells)
+    seats = tuple(replace(item, position=Position(item.position.ranking, item.position.p_best, text, item.position.decisive)) if item.position else item
+                  for item in current.seats)
+    return replace(current, cells=cells, seats=seats)
+
+
+@PROPERTY
+@given(st.one_of(ANY_MEETING, budget_meetings(), ready_meetings()), st.sampled_from(NEUTRAL), st.sampled_from(CONTRADICTING))
+def test_claim_text_with_a_contradicting_number_changes_no_decision(meeting, neutral, text):
+    """ADR 0025, "Claim text and the decision": a Board whose cells' reasons and positions' statements are its own, text
+    that states no number (also the empty text) or text that states other numbers gives the same Decision but for the
+    Board's hash and the dissenting seats' statements, which carry each Board's text."""
+    frame, current = meeting
+    original = run(frame, current)
+    for written, decision in ((neutral, run(frame, with_text(current, neutral))), (text, run(frame, with_text(current, text)))):
+        assert without(decision, "minority", "board_sha256") == without(original, "minority", "board_sha256")
+        assert [(item.seat, item.lens, item.top) for item in decision.minority] == [(item.seat, item.lens, item.top) for item in original.minority]
+        assert all(item.statement == written for item in decision.minority)
 
 
 def hostile_current_context() -> decimal.Context:

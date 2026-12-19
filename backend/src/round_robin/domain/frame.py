@@ -20,6 +20,9 @@ of str such as a str enumeration. The question, the options' and criteria's labe
 hold no NUL character and no surrogate code point (``storable``). An option keeps, in place of each quote and rate line it
 is given, a copy validated strictly from the values that line holds (``_checked``), so each value the copy holds is a str,
 an int, a date, a list of str or None.
+
+``frame_from_brief`` builds a choose_one Frame from a legacy brief (schemas/briefs.py DraftBrief); its docstring gives the
+mapping.
 """
 
 from __future__ import annotations
@@ -32,9 +35,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from round_robin.domain.calculator import CostComponent, ExchangeRate, Option, TaxRate
 from round_robin.domain.money import minor_units, money
+from round_robin.schemas.briefs import Constraint, DraftBrief, deadline_requirement_description
 
-__all__ = ["DEFER", "NEUTRAL", "OWNER", "UNBOUND", "Budget", "Criterion", "Deadline", "Fact", "Frame", "FrameOption", "InvalidFrame", "LeadTime",
-           "Unknown", "storable"]
+__all__ = ["BASELINE_LABEL", "DEADLINE_IDS", "DEFER", "NEUTRAL", "OWNER", "UNBOUND", "Budget", "Criterion", "Deadline", "Fact", "Frame", "FrameOption",
+           "InvalidFrame", "LeadTime", "Unknown", "frame_from_brief", "storable"]
 
 DEFER = "DEFER"
 KINDS = ("choose_one", "yes_no")
@@ -55,6 +59,17 @@ SOURCE = re.compile(r"[A-Za-z][A-Za-z0-9_:.-]{0,95}")
 UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 #: The longest timezone a Frame takes: the legacy brief's limit (schemas/briefs.py DraftBrief.timezone).
 MAX_TIMEZONE = 64
+#: The baseline frame_from_brief adds to a brief with no status quo option (IMPROVEMENT_PLAN 2.2).
+BASELINE_LABEL = "Keep current / not now"
+#: The IDs under which the workspace editor (frontend/app/live-workspace.tsx) and orchestration/controller.py resolved_brief
+#: restate a brief's deadline as a manual hard requirement.
+DEADLINE_IDS = ("requirement_deadline", "requirement_server_deadline")
+#: resolved_brief's ID, with or without the suffix it adds when that ID is in use: the first of "_1", "_2" and so on that
+#: gives an ID not in use.
+_SERVER_DEADLINE = re.compile(re.escape(DEADLINE_IDS[1]) + r"(?:_[1-9][0-9]*)?")
+#: The longest text of a Fact: the longest text frame_from_brief writes as one fact, a background of 12,000 characters
+#: (schemas/briefs.py DraftBrief) after "Background: ".
+MAX_FACT = 12_012
 
 
 class InvalidFrame(ValueError):
@@ -235,7 +250,7 @@ class Fact:
 
     def __post_init__(self) -> None:
         _identity(self.id, FACT_ID, "A fact ID")
-        _text(self.text, f"{self.id}'s text", 2000)
+        _text(self.text, f"{self.id}'s text", MAX_FACT)
         if not _one_of(self.origin, ORIGINS):
             raise InvalidFrame(f"{self.id}'s origin is owner, document or calculation")
         expected = {"owner": (OWNER,), "calculation": (NEUTRAL,)}.get(self.origin)
@@ -413,3 +428,102 @@ class Frame:
         if not isinstance(criterion_id, str) or criterion_id not in self._criteria:
             raise InvalidFrame("The Frame has no criterion with that ID")
         return self._criteria[criterion_id]
+
+
+# --- From a legacy brief ----------------------------------------------------------------------------------------------
+
+
+def _revalidated(brief: object) -> DraftBrief:
+    """The brief validated again from its own values, so that a DraftBrief built without validation (model_construct) or
+    changed after it was built is checked like any other."""
+    if not isinstance(brief, DraftBrief):
+        raise InvalidFrame("frame_from_brief() takes a DraftBrief")
+    try:
+        return DraftBrief.model_validate(brief.model_dump(warnings=False))
+    except (ArithmeticError, AttributeError, RecursionError, TypeError, ValueError):
+        raise InvalidFrame("The brief is not a valid DraftBrief") from None
+
+
+def _brief_options(brief: DraftBrief) -> tuple[FrameOption, ...]:
+    options = [FrameOption(f"O{index}", item.label, "baseline" if item.role == "status_quo" else "candidate", tuple(item.cost_components),
+                           tuple(item.tax_rates), tuple(item.exchange_rates)) for index, item in enumerate(brief.options, 1)]
+    if not any(item.role == "status_quo" for item in brief.options):
+        options.append(FrameOption(f"O{len(options) + 1}", BASELINE_LABEL, "baseline"))
+    return tuple(options)
+
+
+def _budget(brief: DraftBrief) -> Budget | None:
+    """The least of the brief's budget and its total-cost "at most" thresholds, or None when it has none."""
+    amounts = [*([brief.budget] if brief.budget is not None else []),
+               *(item.threshold for item in brief.hard_requirements if item.metric == "total_cost" and item.operator == "lte")]
+    return Budget(min(amounts, key=Decimal), brief.currency) if amounts else None
+
+
+def _restates(item: Constraint, deadline: date) -> bool:
+    """Whether a manual hard requirement restates the brief's deadline: its ID is requirement_deadline, or
+    requirement_server_deadline with or without a suffix "_1", "_2" and so on, or its text is the one resolved_brief gives
+    it."""
+    return item.metric == "manual" and (item.id == DEADLINE_IDS[0] or _SERVER_DEADLINE.fullmatch(item.id) is not None
+                                         or item.description == deadline_requirement_description(deadline))
+
+
+def _requirement(item: Constraint) -> LeadTime | None:
+    """The limit of a hard requirement that is neither a total-cost "at most" nor a restated deadline: none for a manual
+    one, and a lead time for a lead time "at most" a whole number of days up to 3,650; InvalidFrame for any other."""
+    if item.metric == "manual":
+        return None
+    days = Decimal(item.threshold)
+    if item.metric == "lead_time_days" and item.operator == "lte" and int(days) == days <= 3650:
+        return LeadTime(int(days))
+    raise InvalidFrame(f"Hard requirement {item.id} has no Frame limit: a Frame takes a total cost at most an amount and a lead time at "
+                       "most a whole number of days up to 3650")
+
+
+def _brief_criteria(brief: DraftBrief) -> tuple[Criterion, ...]:
+    budget = _budget(brief)
+    rows = [(f"Total cost at most {budget.amount} {brief.currency}", True, budget)] if budget is not None else []
+    if brief.deadline is not None:
+        rows.append((f"Complete by {brief.deadline.isoformat()}", True, Deadline(brief.deadline)))
+    for item in brief.hard_requirements:
+        if not (item.metric == "total_cost" and item.operator == "lte" or brief.deadline is not None and _restates(item, brief.deadline)):
+            rows.append((item.description, True, _requirement(item)))
+    rows.extend((item.description, False, None) for item in sorted(brief.preferences, key=lambda item: item.rank))
+    if len(rows) > MAX_CRITERIA:
+        raise InvalidFrame(f"The brief gives {len(rows)} criteria (its budget, deadline, hard requirements and preferences); a Frame has at "
+                           f"most {MAX_CRITERIA}")
+    return tuple(Criterion(f"K{rank}", label, rank, must, limit) for rank, (label, must, limit) in enumerate(rows, 1))
+
+
+def _brief_facts(brief: DraftBrief, options: tuple[FrameOption, ...]) -> tuple[Fact, ...]:
+    texts = [prefix + value for prefix, value in (("The owner's goal: ", brief.goal), ("Location or site context: ", brief.location),
+                                                  ("Background: ", brief.background)) if value.strip()]
+    texts.extend(fact for fact in brief.user_facts if fact.strip())
+    texts.extend(f"{option.id} {option.label}: {consequence}" for option, item in zip(options, brief.options) for consequence in item.consequences
+                 if consequence.strip())
+    return tuple(Fact(f"F{index}", text, "owner") for index, text in enumerate(texts, 1))
+
+
+def frame_from_brief(brief: DraftBrief) -> Frame:
+    """A choose_one Frame from a legacy brief, which is first validated again from its own values (``_revalidated``):
+
+    - options: the brief's options in its order, as O1, O2 and so on, each with its quote, tax and exchange rate lines; its
+      status quo option is the baseline, and a brief without one gets BASELINE_LABEL as the last option, the baseline;
+    - criteria, ranked in this order, each a must-have except the preferences: the budget, at most the least of the brief's
+      budget and its total-cost "at most" thresholds; the deadline, the brief's own (a manual requirement that restates it,
+      ``_restates``, is not a criterion of its own); each other hard requirement in the brief's order, a lead time "at most"
+      a whole number of days up to 3,650 with that limit and a manual one with none; then the preferences by the owner's
+      rank;
+    - facts, each the owner's: the goal, the location and the background that are not blank, each one fact after its
+      prefix ("The owner's goal: " and so on); each user fact that is not blank; and each option's consequences that are
+      not blank, after the option's ID and label;
+    - the question, or the title when the question is blank; the brief's timezone, currency and horizon; no unknowns.
+
+    Raises InvalidFrame when ``brief`` is not a valid DraftBrief; when a hard requirement has no Frame limit (a total cost
+    "at least" or "exactly" an amount, or a lead time other than "at most" a whole number of days up to 3,650); when the
+    brief gives more than 12 criteria; and when the Frame or a part refuses what this builds, such as a blank label, a
+    brief with fewer than two options in all, or quote lines or a budget with no horizon."""
+    checked = _revalidated(brief)
+    options = _brief_options(checked)
+    question = checked.question if checked.question.strip() else checked.title
+    return Frame("choose_one", question, options, checked.timezone, _brief_criteria(checked), _brief_facts(checked, options), (), checked.currency,
+                 checked.horizon_months)
