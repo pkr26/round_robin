@@ -5,7 +5,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from round_robin.database.models import Base
-from round_robin.database import visual_models, claim_models
+from round_robin.database import visual_models, claim_models, council_models
 
 config = context.config
 if config.config_file_name:

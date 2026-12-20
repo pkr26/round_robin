@@ -208,6 +208,8 @@ def delete_meeting(meeting_id: str, body: DeleteMeeting, request: Request, owner
         from round_robin.visual.service import purge_designs
         purge_designs(session, meeting_id, request.app.state.settings.artifact_directory)
         from round_robin.database.claim_models import ClaimVersion, ReuseRecord
+        from round_robin.database.council_models import purge_council_rows
+        purge_council_rows(session, run_ids)
         for model in (ClaimVersion, ReuseRecord, Event, EvidenceRecord, ReportVersion, BriefRevision):
             session.execute(delete(model).where(model.run_id.in_(run_ids)))
         for model in (Draft, Outcome):
@@ -219,8 +221,8 @@ def delete_meeting(meeting_id: str, body: DeleteMeeting, request: Request, owner
         for row in session.scalars(select(PreflightRecord).where(PreflightRecord.meeting_id == meeting_id)):
             row.payload = {}
         for step in session.scalars(select(Step).where(Step.run_id.in_(run_ids))):
-            # The digest and seal of erased content go with it (persistence-schema-5).
-            step.result_json, step.result_sha256, step.result_seal = None, None, None
+            # The digests and seal of erased content go with it, the digest of the packet sent among them (persistence-schema-5).
+            step.result_json, step.result_sha256, step.result_seal, step.packet_sha256 = None, None, None, None
         for attempt in session.scalars(select(Attempt).where(Attempt.run_id.in_(run_ids))):
             attempt.request_json, attempt.response_json, attempt.configuration = {}, None, {}
         session.execute(update(Command).where(Command.owner_id == owner, Command.meeting_id == meeting_id).values(gone=True, result={}))

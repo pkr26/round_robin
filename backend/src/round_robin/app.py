@@ -84,7 +84,7 @@ def create_app(database_url: str | None = None, *, settings: Settings | None = N
     install_access_filter()
     configuration = settings or Settings()
     configuration.validate()
-    from .database import claim_models, visual_models  # Register tables before metadata creation or backup inspection.
+    from .database import claim_models, council_models, visual_models  # Register tables before metadata creation or backup inspection.
     url = database_url or configuration.database_url
     if initialize and not url.startswith("sqlite"):
         raise ValueError("Production PostgreSQL schema creation requires Alembic migrations")

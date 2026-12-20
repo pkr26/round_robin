@@ -1,5 +1,5 @@
-"""The check of a table of documented behaviours (``BEHAVIOURS`` in backend/tests/council/test_simulator.py). Not a test
-module: the tests import it, and it imports no test module.
+"""The check of a table of documented behaviours (``BEHAVIOURS`` in backend/tests/council/test_simulator.py and in
+test_council_behaviours.py). Not a test module: the tests import it, and it imports no test module.
 
 A ``Behaviour`` is a behaviour that a docstring or a block of ``#:`` comment lines states: ``where`` it is stated, as a
 key of ``texts``, its exact ``words``, the ``code`` that does it, as a name in a module, and the ``personas`` and the

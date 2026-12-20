@@ -1,8 +1,10 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from .columns import BigWhole, Code, check_assignments
 
 
 def utcnow() -> datetime:
@@ -97,7 +99,9 @@ class Run(Base):
 
 class Step(Base):
     __tablename__ = "steps"
-    __table_args__ = (UniqueConstraint("run_id", "stage", "round", "stage_iteration", "role_slot_id", name="uq_logical_step"),)
+    # uq_step_contribution is what a council row's composite foreign key to its step names (database/council_models.py).
+    __table_args__ = (UniqueConstraint("run_id", "stage", "round", "stage_iteration", "role_slot_id", name="uq_logical_step"),
+                      Index("uq_step_contribution", "id", "run_id", "role_slot_id", "round", unique=True))
     id: Mapped[str] = mapped_column(String(96), primary_key=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), index=True)
     stage: Mapped[str] = mapped_column(String(40))
@@ -117,6 +121,15 @@ class Step(Base):
     result_seal: Mapped[str | None] = mapped_column(String(128), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # A council step's contract, the SHA-256 of the packet it was sent and the seed of the order it saw its peers in
+    # (IMPROVEMENT_PLAN 3.3).
+    contract_version: Mapped[str | None] = mapped_column(
+        Code(40), CheckConstraint("contract_version IN ('rr_opening_v1', 'rr_minutes_v1')", name="ck_steps_contract_version"), nullable=True)
+    packet_sha256: Mapped[str | None] = mapped_column(Code(64), CheckConstraint("length(packet_sha256) = 64", name="ck_steps_packet_sha256"), nullable=True)
+    peer_order_seed: Mapped[int | None] = mapped_column(BigWhole(), CheckConstraint("peer_order_seed >= 0", name="ck_steps_peer_order_seed"), nullable=True)
+
+
+check_assignments(Step)
 
 
 class BriefRevision(Base):

@@ -20,6 +20,7 @@ from sqlalchemy.orm import sessionmaker
 from round_robin.database.models import Attempt, Base, BriefRevision, BudgetOperation, Command, DeletionRecord, Draft, Event, EvidenceRecord, ExportRecord, Meeting, Outcome, Outbox, PolicyBucket, PreflightRecord, ReportVersion, Run, Step, Upload, utcnow
 from round_robin.database import visual_models  # Operator CLI must include optional persisted tables too.
 from round_robin.database.claim_models import ClaimVersion, ReuseRecord
+from round_robin.database.council_models import purge_council_rows
 from round_robin.database.services import lock_policies, new_id
 from round_robin.reports.storage import ArtifactStore
 from .artifact_lifecycle import artifact_lifecycle, hold_artifact_lifecycle
@@ -146,6 +147,7 @@ def purge_record(session, meeting_id: str, owner_id: str, fence: int, store: Art
         run.status, run.stop_reason = "cancelled", "meeting_deleted"
         run.input_snapshot, run.configuration = {}, {"deleted": True}
         run.active_started_at = None
+    purge_council_rows(session, run_ids)
     for model in (Event, EvidenceRecord, ReportVersion, BriefRevision, ClaimVersion, ReuseRecord):
         session.execute(delete(model).where(model.run_id.in_(run_ids)))
     for model in (Draft, Outcome):
@@ -155,8 +157,8 @@ def purge_record(session, meeting_id: str, owner_id: str, fence: int, store: Art
     for row in session.scalars(select(PreflightRecord).where(PreflightRecord.meeting_id == meeting_id)):
         row.payload = {}
     for step in session.scalars(select(Step).where(Step.run_id.in_(run_ids))):
-        # The digest and seal of erased content go with it (persistence-schema-5).
-        step.result_json, step.result_sha256, step.result_seal = None, None, None
+        # The digests and seal of erased content go with it, the digest of the packet sent among them (persistence-schema-5).
+        step.result_json, step.result_sha256, step.result_seal, step.packet_sha256 = None, None, None, None
     for attempt in session.scalars(select(Attempt).where(Attempt.run_id.in_(run_ids))):
         attempt.request_json, attempt.response_json, attempt.configuration = {}, None, {}
     for work in session.scalars(select(Outbox).where(Outbox.run_id.in_(run_ids))):

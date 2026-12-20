@@ -24,8 +24,10 @@ from fractions import Fraction
 from round_robin.deliberation.board import Aggregate
 from round_robin.domain.frame import DEFER, Frame
 
-__all__ = ["STATUSES"]
+__all__ = ["QUORUM", "STATUSES"]
 
+#: Rule 2: the fewest voting seats that make a quorum.
+QUORUM = 2
 STATUSES = ("consensus", "majority", "split", "needs_evidence", "no_feasible_option", "insufficient_openings")
 #: The value of an aggregated cell in the criteria cross-check (rule 5).
 CELL_VALUES = {"pass": Fraction(1), "not_applicable": Fraction(1), "unknown": Fraction(1, 2), "contested": Fraction(1, 2), "fail": Fraction(0)}
@@ -43,7 +45,7 @@ class Vote:
 
 
 def _status(frame: Frame, counts: Counter, voters: int, eliminated: frozenset[str]) -> tuple[str, str | None]:
-    if voters < 2:
+    if voters < QUORUM:
         return "insufficient_openings", None
     if set(frame.option_ids) <= eliminated:
         return "no_feasible_option", None
