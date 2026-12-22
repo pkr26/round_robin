@@ -44,8 +44,8 @@ def test_explicit_loopback_opt_in_allows_only_disposable_local_service(monkeypat
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
-        listener.settimeout(1)
-        with socket.create_connection(listener.getsockname(), timeout=1) as client:
+        listener.settimeout(HANG_GUARD_SECONDS)
+        with socket.create_connection(listener.getsockname(), timeout=HANG_GUARD_SECONDS) as client:
             accepted, _ = listener.accept()
             with accepted:
                 client.sendall(b"local-fixture")

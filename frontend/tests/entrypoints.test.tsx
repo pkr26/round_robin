@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getConfig } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import Page from '../app/page';
@@ -26,4 +30,14 @@ test('a corrupt generated sample fails visibly instead of presenting invented da
   vi.doMock('../../contracts/sample.json', () => ({ default: {} }));
   await expect(import('../app/contracts')).rejects.toThrow('does not match the Python contract');
   vi.doUnmock('../../contracts/sample.json');
+});
+
+// The frontend's shared limits, which docs/adr/0101 sets as hang guards: Vitest's test and hook limits (vitest.config.mts)
+// and Testing Library's shared limit for findBy and waitFor (tests/setup.ts).
+test("Vitest's shared test and hook limits are 120 s, and Testing Library's shared findBy and waitFor limit is 30 s", ({ task }) => {
+  const config = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'vitest.config.mts'), 'utf8');
+  expect(config.match(/\btestTimeout: 120_000,/g)).toHaveLength(1);
+  expect(config.match(/\bhookTimeout: 120_000,/g)).toHaveLength(1);
+  expect(task.timeout).toBe(120_000);
+  expect(getConfig().asyncUtilTimeout).toBe(30_000);
 });

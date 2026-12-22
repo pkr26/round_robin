@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import pytest
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from round_robin.fixtures import sample_brief
 from round_robin.operations.recovery import read_manifest
 from round_robin.orchestration.reporting import comparison_data
@@ -82,7 +83,7 @@ def test_manifest_reader_waits_for_a_fsynced_whole_append(tmp_path):
         finally:
             writer.write(encoded[20:] + "\n"); writer.flush()
             fcntl.flock(writer.fileno(), fcntl.LOCK_UN)
-            reader.join(timeout=2)
+            reader.join(timeout=HANG_GUARD_SECONDS)
     assert not reader.is_alive()
     assert result == [[record]]
 

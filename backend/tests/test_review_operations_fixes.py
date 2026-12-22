@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.test_api import application
 from backend.tests.test_artifacts_api import artifacts
 from round_robin.app import _record_manifest
@@ -108,7 +109,7 @@ def test_backup_and_legal_delete_cleanup_share_one_consistent_artifact_snapshot(
     def paused_read(store, requested, digest):
         if requested == key and not copying.is_set():
             copying.set()
-            assert allow_copy.wait(5)
+            assert allow_copy.wait(HANG_GUARD_SECONDS)
         return read(store, requested, digest)
     def waiting_hold(session, path):
         purge_waiting.set()
@@ -123,14 +124,14 @@ def test_backup_and_legal_delete_cleanup_share_one_consistent_artifact_snapshot(
     with ThreadPoolExecutor(max_workers=2) as pool:
         saved = pool.submit(backup, app.state.engine, directory, target, directory.parent / 'deletion-manifest.jsonl')
         try:
-            assert copying.wait(5)
+            assert copying.wait(HANG_GUARD_SECONDS)
             removed = pool.submit(delete_and_clean)
-            assert purge_waiting.wait(5)
+            assert purge_waiting.wait(HANG_GUARD_SECONDS)
             assert not removed.done() and (directory / key).exists()
         finally:
             allow_copy.set()
-        assert saved.result(timeout=10)['status'] == 'backup_saved'
-        assert removed.result(timeout=10)['deletion_records_reapplied'] == 1
+        assert saved.result(timeout=HANG_GUARD_SECONDS)['status'] == 'backup_saved'
+        assert removed.result(timeout=HANG_GUARD_SECONDS)['deletion_records_reapplied'] == 1
     assert not (directory / key).exists()
     assert (target / 'artifacts' / key).is_file()
     assert client.get('/ready').status_code == 200

@@ -27,22 +27,36 @@ from round_robin.schemas.briefs import DraftBrief
 
 
 def test_stalled_dns_does_not_outlive_the_callers_deadline(monkeypatch):
+    """_addresses waits for its stalled resolver for exactly what is left of the caller's deadline and then gives up, while
+    the resolver is still stalled. It runs on a clock the test controls (backend/tests/controlled_clock.py), which checks
+    the waits it makes through its time and threading names and for a DNS slot, instead of timing the call."""
+    from backend.tests.controlled_clock import ControlledClock
+    from backend.tests.hang_guard import HANG_GUARD_SECONDS
+    from round_robin.providers import transport
     release, finished = threading.Event(), threading.Event()
     def stalled_dns(*args, **kwargs):
         try:
-            release.wait(2)
+            assert release.wait(HANG_GUARD_SECONDS), "the test never released the stalled resolver"
             return []
         finally:
             finished.set()
+    clock = ControlledClock(monkeypatch, transport)
+    # A DNS slot takes a hundredth of a second on the clock, so what is left for the resolver is less than the whole deadline.
+    monkeypatch.setattr(transport, "_DNS_CAPACITY", clock.semaphore(3, slot_wait=.01))
     monkeypatch.setattr("round_robin.providers.transport.socket.getaddrinfo", stalled_dns)
-    began = time.monotonic()
+    deadline = clock.now + .05
     try:
-        with pytest.raises(httpcore.ConnectTimeout):
-            _addresses("synthetic", 443, began + .05)
-        assert time.monotonic() - began < .5
+        with clock.call(deadline), pytest.raises(httpcore.ConnectTimeout):
+            _addresses("synthetic", 443, deadline)
+        assert not finished.is_set(), "the caller gave up only after the stalled resolver returned"
+        clock.assert_each_wait_was_what_was_left("acquire", "Event.wait")
+        assert clock.now <= deadline, f"_addresses returned {clock.now - deadline!r} s after the caller's deadline"
+        assert len(clock.threads) == 1
     finally:
         release.set()
-        assert finished.wait(1)
+        for resolver in clock.threads:
+            resolver.join(HANG_GUARD_SECONDS)
+            assert not resolver.is_alive()
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "google"])

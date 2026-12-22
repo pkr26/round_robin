@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import math
+from types import SimpleNamespace
 
 from hypothesis import given, settings, strategies as st
 import httpcore
@@ -34,6 +35,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.register.register_support import (OWNER, PROVIDERS, ScriptedAdviser, allow_live_configuration, drain, factory,  # noqa: F401
                                                      fund, live_configuration, ref_for, seed)
 from backend.tests.test_deep_operator import execute, operator  # noqa: F401 - operator is a fixture
@@ -325,7 +327,11 @@ def test_the_deadline_transport_reports_every_connection_phase_failure_as_a_conn
         transport._connect_remaining(time.monotonic() - 1)
     with pytest.raises(httpcore.ReadTimeout):
         transport._remaining(time.monotonic() - 1)
-    assert 0 < transport._connect_remaining(time.monotonic() + 10, 2.0) <= 2.0
+    # transport.py's clock stands still for these two reads, so the cap and what is left of the deadline decide exactly.
+    with monkeypatch.context() as stopped:
+        stopped.setattr(transport, "time", SimpleNamespace(monotonic=lambda: 100.0))
+        assert transport._connect_remaining(110.0, 2.0) == 2.0
+        assert transport._connect_remaining(101.5, 2.0) == 1.5
     with pytest.raises(httpx.ConnectTimeout):
         with transport._httpx_errors():
             raise httpcore.ConnectTimeout("synthetic")
@@ -343,7 +349,7 @@ def test_the_deadline_transport_reports_every_connection_phase_failure_as_a_conn
         raise httpcore.ConnectError("synthetic refusal")
 
     monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", refuse)
-    for deadline in (time.monotonic() + 30, time.monotonic() - 1):
+    for deadline in (time.monotonic() + HANG_GUARD_SECONDS, time.monotonic() - 1):
         adapter = HTTPProvider("openai", single_provider_configuration("openai"), transport=transport.DeadlineHTTPTransport(deadline), api_key="synthetic-key")
         with pytest.raises(ProviderFailure) as raised:
             adapter.generate(packet())

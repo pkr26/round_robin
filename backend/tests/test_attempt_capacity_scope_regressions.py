@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.tests.test_orchestration import factory as factory, seed  # noqa: PLC0414
+from backend.tests.test_proposal_cutoff import assert_within_lease
 from round_robin.database.models import Attempt, Step, utcnow
 from round_robin.orchestration.admission import attempt_occupies_capacity, provider_capacity_available
 
@@ -58,7 +59,7 @@ def test_foreign_step_does_not_shorten_capacity_delay(factory):
         session.add(Attempt(id='attempt_bad', run_id=own, step_id='step_foreign', provider='openai', status='authorized',
                             authorized_at=now, reserved_usd='0.10', configuration={}))
         session.flush()
-        assert 145 <= capacity_delay_seconds(session) <= 150
+        assert_within_lease(capacity_delay_seconds(session), 150, now)
 
 
 def test_foreign_future_step_does_not_hold_past_attempt_window(factory):

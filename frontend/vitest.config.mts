@@ -10,6 +10,9 @@ export default defineConfig({
     // persistent transform cache also serves ordinary uninstrumented runs.
     fsModuleCache: process.env.ROUND_ROBIN_SOURCE_COVERAGE !== '1',
     environment: 'jsdom',
+    // Hang guards, not speed limits (docs/adr/0101): each stops a hung test or hook.
+    testTimeout: 120_000,
+    hookTimeout: 120_000,
     include: ['tests/**/*.test.{ts,tsx}'],
     setupFiles: ['tests/setup.ts'],
     restoreMocks: true,

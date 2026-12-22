@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 import json
 import math
@@ -31,6 +31,7 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy import event, func, inspect, select, text
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.register.register_support import PROVIDERS, drain, elapse_retry_wait, factory, make_factory, seed  # noqa: F401 - factory is a fixture
 from backend.tests.test_provider_configuration import synthetic_configuration
 from round_robin.api.preflight import run_configuration
@@ -57,8 +58,6 @@ QUORUM = current_policy().profiles["independent_review"].minimum_proposals
 UNDELAYED = TAIL + MARGIN
 #: The lease the worker sets at authorization and the heartbeat renews (worker/tasks.py LEASE_SECONDS).
 LEASE = tasks.LEASE_SECONDS
-#: Seconds of wall time a check may take between setting a lease and reading the estimate, on a loaded machine.
-SLACK = 5
 
 
 # --- arrangement -------------------------------------------------------------------------------------------------------
@@ -143,7 +142,7 @@ class Held(SimulatedProvider):
                 # The answer the audit's probe R1 rejects: a repairable schema error, at no cost in simulation.
                 self.failing.discard(self.provider)
                 raise ProviderFailure("schema_invalid", retryable=True, may_have_sent=True, cost_usd=Decimal("0"))
-            self.gates[self.provider].wait(60)
+            self.gates[self.provider].wait(HANG_GUARD_SECONDS)
         return super().generate(request)
 
 
@@ -171,7 +170,7 @@ class Flight:
             thread = threading.Thread(target=self._execute, args=(provider, step_id), daemon=True)
             self.threads[provider] = thread
             thread.start()
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + HANG_GUARD_SECONDS
             while not self.in_flight(step_id):
                 assert time.monotonic() < deadline and thread.is_alive(), f"arrangement: {provider}'s proposal was not sent ({self.outcomes.get(provider)})"
                 time.sleep(0.005)
@@ -186,14 +185,14 @@ class Flight:
     def release(self, *providers) -> None:
         for provider in providers:
             self.gates[provider].set()
-            self.threads[provider].join(60)
+            self.threads[provider].join(HANG_GUARD_SECONDS)
             assert not self.threads[provider].is_alive()
 
     def close(self) -> None:
         for gate in self.gates.values():
             gate.set()
         for thread in self.threads.values():
-            thread.join(60)
+            thread.join(HANG_GUARD_SECONDS)
 
 
 @contextmanager
@@ -205,14 +204,24 @@ def flight(factory, run_id, **options):
         held.close()
 
 
-def beat(factory, run_id) -> None:
+def beat(factory, run_id) -> datetime:
     """One heartbeat beat for each of the run's calls in flight, as the worker's heartbeat makes every 10 seconds: each
-    lease is renewed to 150 seconds from now (worker/tasks.py _extend_lease)."""
+    lease is renewed to 150 seconds from now (worker/tasks.py _extend_lease). Returns a moment at or before every renewal."""
+    renewed = utcnow()
     with factory() as session:
         held = list(session.execute(select(Step.id, Step.lease_owner).where(Step.run_id == run_id, Step.status == "authorized")))
     assert held
     for step_id, token in held:
         assert tasks._extend_lease(step_id, token, factory) is True
+    return renewed
+
+
+def assert_within_lease(delay, lease, since) -> None:
+    """Assert that ``delay``, read after ``since``, is what is left of a lease of ``lease`` seconds set at or after ``since``:
+    at most ``lease``, and short of it by no more than the time that has passed since ``since`` (and a microsecond for
+    rounding). That time is measured here, after the read, so a slow machine widens the bound instead of failing the check."""
+    passed = (utcnow() - since).total_seconds()
+    assert lease - passed - 1e-6 <= delay <= lease, f"a delay of {delay} s is not what is left of a {lease} s lease set at most {passed} s ago"
 
 
 # --- the capacity delay --------------------------------------------------------------------------------------------------
@@ -224,21 +233,23 @@ def test_a_runs_own_calls_in_flight_are_never_its_capacity_delay(factory):
     run_id = to_proposals(factory)
     with flight(factory, run_id) as held:
         held.send(*PROVIDERS)
-        beat(factory, run_id)
+        renewed = beat(factory, run_id)
         with factory() as session:
-            assert LEASE - SLACK <= capacity_delay_seconds(session) <= LEASE  # the deployment-wide view still sees them
+            assert_within_lease(capacity_delay_seconds(session), LEASE, renewed)  # the deployment-wide view still sees them
             assert capacity_delay_seconds(session, run_id) == 0
-        other = other_runs_call(factory, lease_seconds=100.0)
+        placed = utcnow()
+        other = other_runs_call(factory, lease_seconds=100.0, now=placed)
         with factory() as session:
-            assert 100 - SLACK <= capacity_delay_seconds(session, run_id) <= 100
+            assert_within_lease(capacity_delay_seconds(session, run_id), 100, placed)
             # For the other run, this run's three calls are another run's calls, so they count.
-            assert LEASE - SLACK <= capacity_delay_seconds(session, other) <= LEASE
+            assert_within_lease(capacity_delay_seconds(session, other), LEASE, renewed)
+        lost = utcnow()
         with factory.begin() as session:
             step = session.get(Step, held.step_id("openai"))
             session.add(Attempt(id=new_id("attempt"), run_id=run_id, step_id=step.id, provider="openai", status="authorized",
-                                authorized_at=utcnow() - timedelta(seconds=10), lease_owner="lease_of_a_lost_worker", reserved_usd="0", configuration={}))
+                                authorized_at=lost - timedelta(seconds=10), lease_owner="lease_of_a_lost_worker", reserved_usd="0", configuration={}))
         with factory() as session:
-            assert LEASE - 10 - SLACK <= capacity_delay_seconds(session, run_id) <= LEASE - 10
+            assert_within_lease(capacity_delay_seconds(session, run_id), LEASE - 10, lost)
 
 
 def test_an_own_call_whose_step_cannot_be_read_still_fails_capacity_closed(factory):
@@ -337,9 +348,10 @@ def test_another_runs_call_moves_the_cutoff_but_never_below_quorum(factory, sent
     with flight(factory, run_id) as held:
         held.send(*providers)
         freeze_remaining(factory, run_id, 300.0)
-        other_runs_call(factory)
+        placed = utcnow()
+        other_runs_call(factory, now=placed)
         with factory() as session:
-            assert LEASE - SLACK <= capacity_delay_seconds(session, run_id) <= LEASE
+            assert_within_lease(capacity_delay_seconds(session, run_id), LEASE, placed)
         dispatcher_pass(factory, run_id)
         expected = {provider: ("authorized", None) for provider in providers}
         expected.update({provider: ("skipped", "mandatory_finish_cutoff") if sent >= 2 else ("pending", None) for provider in PROVIDERS[sent:]})
@@ -484,7 +496,7 @@ class Clocked(SimulatedProvider):
 
     def generate(self, request):
         call = self.simulation.sent(request)
-        call.released.wait(60)
+        call.released.wait(HANG_GUARD_SECONDS)
         if call.timed_out:
             raise ProviderFailure("timeout", retryable=True, may_have_sent=True, cost_usd=Decimal("0"))
         return super().generate(request)
@@ -543,8 +555,8 @@ class Simulation:
         self.set_clock(call.ends)
         call.released.set()
         thread, finished = self.done[step_id]
-        assert finished.wait(60), "a released call's worker did not finish"
-        thread.join(60)
+        assert finished.wait(HANG_GUARD_SECONDS), "a released call's worker did not finish"
+        thread.join(HANG_GUARD_SECONDS)
         del self.calls[step_id]
 
     def beat(self):
@@ -636,8 +648,8 @@ def test_randomized_simulated_meetings_never_skip_an_authorized_step(limit, tail
             for call in list(simulation.calls.values()):
                 call.released.set()
             for thread, finished in simulation.done.values():
-                finished.wait(60)
-                thread.join(60)
+                finished.wait(HANG_GUARD_SECONDS)
+                thread.join(HANG_GUARD_SECONDS)
         assert not simulation.errors, simulation.errors
         assert skipped_while_sent == [], f"sent steps were skipped: {skipped_while_sent}"
         with factory() as session:

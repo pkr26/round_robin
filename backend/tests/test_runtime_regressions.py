@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.test_orchestration import drain, factory, seed
 from backend.tests.test_provider_configuration import synthetic_configuration
 from backend.tests.test_study_runner import mock_registry
@@ -264,7 +265,7 @@ def test_proposal_reserve_denial_does_not_fence_other_in_flight_proposals(tmp_pa
                 def generate(self, request):
                     if request.stage == "proposal":
                         started[provider].set()
-                        if not release.wait(10):
+                        if not release.wait(HANG_GUARD_SECONDS):
                             raise AssertionError("The proposal test was not released")
                     return original.generate(request)
             return DelayedProposal()
@@ -272,7 +273,7 @@ def test_proposal_reserve_denial_does_not_fence_other_in_flight_proposals(tmp_pa
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [executor.submit(execute_step, proposals[provider], session_factory=session_factory, adapter_registry=registry) for provider in started]
             try:
-                assert all(event.wait(5) for event in started.values())
+                assert all(event.wait(HANG_GUARD_SECONDS) for event in started.values())
                 outcome = execute_step(proposals["google"], session_factory=session_factory, adapter_registry=registry)
                 assert outcome == {"status": "policy_skipped", "code": "finish_call_reserve"}
                 with session_factory() as session:
@@ -280,7 +281,7 @@ def test_proposal_reserve_denial_does_not_fence_other_in_flight_proposals(tmp_pa
                     assert all(session.get(Step, proposals[provider]).status == "authorized" for provider in started)
             finally:
                 release.set()
-            assert all(future.result(timeout=10)["status"] == "persisted" for future in futures)
+            assert all(future.result(timeout=HANG_GUARD_SECONDS)["status"] == "persisted" for future in futures)
         drain(session_factory, registry)
         report = client.get(f"/api/runs/{run_id}/report").json()
         assert report["assessment"]["synthesis_valid"] and report["assessment"]["audit_succeeded"]

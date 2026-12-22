@@ -18,6 +18,18 @@ test_child_process_hang_guards.py enforces the rule for the forms its docstring 
 helper's timeout parameter, such as tier0()'s in tier0/test_tier0.py. It cannot read a deadline that a test
 polls: the deadlines that cover such a child's start in integration/test_worker_processes.py,
 integration/test_image_processes.py and tier0/test_tier0.py use HANG_GUARD_SECONDS without its help.
+
+Use HANG_GUARD_SECONDS, or more, also for a limit on a wait inside the test's own process (for an event, a lock, a
+barrier, a future, a thread, an asyncio task or a condition the test polls) when the limit is there only to stop a hang;
+where the product refuses a longer deadline, use the product's own maximum, such as FETCH_GUARD_SECONDS for
+public_addresses and collect_source in research/fetcher.py. When a test must show that one thing happens while another
+is still blocked, assert that order instead of timing it. When the subject of a test is a deadline, check that deadline
+on a clock the test controls, such as controlled_clock.py's, or by something a slow machine cannot change, such as an
+order of readings, not by timing the call on the wall clock. docs/adr/0101 states these rules, with the measurements of
+baselines B6 and B6b behind them. test_in_process_hang_guards.py checks the tests its tables list, as its docstring
+states.
 """
 
 HANG_GUARD_SECONDS = 120
+#: The longest deadline public_addresses and collect_source in research/fetcher.py accept.
+FETCH_GUARD_SECONDS = 30

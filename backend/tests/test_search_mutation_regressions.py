@@ -36,6 +36,8 @@ def test_search_sends_only_approved_query_and_bounded_private_request(monkeypatc
     transport = RecordingTransport(FetchResponse(200, {}, b'{"web":{"results":[]}}'))
     resolver = lambda host: ["93.184.216.34"]
     search = BraveSearch(transport=transport, resolver=resolver, api_key="SYNTHETIC_KEY")
+    # search.py's clock stands still, so all of the 2 s is left when the request is sent.
+    monkeypatch.setattr(search_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
 
     assert search.search("approved public terms", timeout=2) == []
     assert len(validation) == 1
@@ -46,7 +48,7 @@ def test_search_sends_only_approved_query_and_bounded_private_request(monkeypatc
     assert used_resolver is resolver and dns_timeout == 2
     target, kwargs = transport.calls[0]
     assert target.url == url and "SYNTHETIC_KEY" not in url
-    assert 0 < kwargs["timeout"] <= 2
+    assert kwargs["timeout"] == 2
     assert kwargs["byte_limit"] == 262144
     headers = {key.lower(): value for key, value in kwargs["private_headers"].items()}
     assert headers["accept"].lower() == "application/json"

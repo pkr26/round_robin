@@ -27,7 +27,7 @@ from types import SimpleNamespace
 from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import BaseModel, ValidationError
 import pytest
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError, SQLAlchemyError, StatementError
 
 import round_robin
@@ -48,8 +48,10 @@ from round_robin.schemas.briefs import DraftBrief
 from round_robin.worker import tasks
 from round_robin.worker.tasks import execute_step
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.test_orchestration import factory as factory  # noqa: PLC0414
 from backend.tests.test_orchestration import seed
+from backend.tests.test_proposal_cutoff import assert_within_lease
 
 PRIVATE = "PRIVATE_SAVED_TEXT_7f3a"
 
@@ -724,8 +726,9 @@ def test_a_database_error_while_publishing_one_item_still_rolls_the_whole_pass_b
 
 
 def _competing_writer(factory, hold):
-    """Another SQLite connection holds the write lock for ``hold`` seconds. Returns an event that is set just before it
-    releases the lock, so a pass that finished with the event still clear never waited for it, and the timer."""
+    """Another SQLite connection holds the write lock for ``hold`` seconds, or with ``hold=None`` until the caller calls the
+    release it returns. Returns an event that is set just before the lock is released, so a pass that finished with the
+    event still clear never waited for it, and the timer or the release."""
     writer = sqlite3.connect(factory.kw["bind"].url.database, isolation_level=None, check_same_thread=False)
     writer.execute("BEGIN IMMEDIATE")
     releasing = threading.Event()
@@ -735,6 +738,8 @@ def _competing_writer(factory, hold):
         writer.execute("COMMIT")
         writer.close()
 
+    if hold is None:
+        return releasing, release
     timer = threading.Timer(hold, release)
     timer.start()
     return releasing, timer
@@ -752,6 +757,11 @@ def test_a_pass_with_work_waits_for_another_sqlite_writer_and_an_idle_pass_takes
             session.execute(update(Run).values(status="failed"))
             session.execute(update(Outbox).values(status="published", published_at=utcnow() - timedelta(seconds=60)))
     sent = []
+    # When the writer's timer fires late, the pass still waits for it: new connections of this engine wait for another
+    # writer for up to the hang guard, not the driver's default 5 s.
+    engine = factory.kw["bind"]
+    event.listen(engine, "connect", lambda connection, record: connection.execute(f"PRAGMA busy_timeout = {HANG_GUARD_SECONDS * 1000}"))
+    engine.dispose()
     releasing, timer = _competing_writer(factory, hold=0.5)
     if work == "dispatch":
         assert service.dispatch_once(session_factory=factory, sender=lambda kind, argument: sent.append(argument)) == 3
@@ -762,13 +772,16 @@ def test_a_pass_with_work_waits_for_another_sqlite_writer_and_an_idle_pass_takes
     with factory() as session:
         statuses = list(session.scalars(select(Outbox.status)))
     assert (sorted(sent), statuses) == ((runs, ["published"] * 3) if work == "dispatch" else ([], ["done"] * 3))
-    # A pass without work takes no write lock, so it never waits for a writer.
-    releasing, timer = _competing_writer(factory, hold=2.0)
-    assert service.dispatch_once(session_factory=factory, sender=lambda kind, argument: sent.append(argument)) == 0
-    if work == "republication":
-        assert service.reconcile_once(session_factory=factory) == 0
-    assert not releasing.is_set(), "an idle pass waited for the other writer"
-    timer.join()
+    # A pass without work takes no write lock, so it never waits for a writer: it returns while the other writer still holds
+    # the lock, which the test releases only afterwards. A pass that needed the lock would instead wait out SQLite's busy
+    # timeout and raise "database is locked".
+    _, release = _competing_writer(factory, hold=None)
+    try:
+        assert service.dispatch_once(session_factory=factory, sender=lambda kind, argument: sent.append(argument)) == 0
+        if work == "republication":
+            assert service.reconcile_once(session_factory=factory) == 0
+    finally:
+        release()
 
 
 def test_another_runs_unreadable_saved_row_never_fails_this_runs_admission_or_calls(factory, caplog):
@@ -784,7 +797,8 @@ def test_another_runs_unreadable_saved_row_never_fails_this_runs_admission_or_ca
         run = lock_work_run(session, orphaned)
         step = session.scalar(select(Step).where(Step.run_id == orphaned))
         run.status, step.status = "failed", "skipped"
-        authorized = utcnow() - timedelta(seconds=5)
+        seeded = utcnow()
+        authorized = seeded - timedelta(seconds=5)
         session.add(BudgetOperation(id="attempt_orphan", run_id=orphaned, owner_id=run.owner_id, kind="model", status="reserved", reserved_usd="0",
                                     authorized_at=authorized, metadata_json={"model_call": True}))
         session.add(Attempt(id="attempt_orphan", run_id=orphaned, step_id=step.id, provider=step.provider, status="authorized", reserved_usd="0",
@@ -792,16 +806,19 @@ def test_another_runs_unreadable_saved_row_never_fails_this_runs_admission_or_ca
 
     def capacity():
         with factory() as session:
-            return (round(admission.capacity_delay_seconds(session)),
+            return (admission.capacity_delay_seconds(session),
                     {provider: admission.provider_capacity_available(session, provider) for provider in ("openai", "anthropic", "google")})
 
-    readable = capacity()
-    assert 140 <= readable[0] <= 150
+    delay, readable = capacity()
+    # The orphan's lease ends 150 s after its authorization, which was 5 s before `seeded`: 145 s after `seeded`.
+    assert_within_lease(delay, 145, seeded)
     with factory.begin() as session:
         for column in ("request_json", "response_json", "configuration"):
             _raw(session, "attempts", column, "attempt_orphan")
         _raw(session, "runs", "configuration", unreadable)
-    assert capacity() == readable
+    delay, available = capacity()
+    assert available == readable
+    assert_within_lease(delay, 145, seeded)
     with caplog.at_level(logging.WARNING):
         service.reconcile_once(session_factory=factory)
     with factory() as session:

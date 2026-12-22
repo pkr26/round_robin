@@ -320,9 +320,10 @@ def test_a_proposal_whose_commit_left_less_than_its_minimum_is_not_sent(factory,
 
 # --- a manual Retry is offered only when it fits, and then sent with a viable deadline -----------------------------------
 
-def test_a_manual_retry_offered_with_its_minimum_left_is_sent_with_it_and_completes(factory, tmp_path):
+def test_a_manual_retry_offered_with_its_minimum_left_is_sent_with_it_and_completes(factory, tmp_path, monkeypatch):
     """The audit runs out its 240 s with 326.5 s left, leaving 86.5 s: too little for the automatic retry after its 2.5 s
     wait, enough for the owner's Retry, which is sent at once with 61.5 s and completes the meeting."""
+    from round_robin.orchestration import admission, budget
     run_id = seed(factory, suffix="manual_positive")
     advisers = {provider: DeadlineAdviser(provider, factory=factory, run_id=run_id, runs_out="audit") for provider in PROVIDERS}
     step_id = drive_until(factory, advisers, run_id, "audit")
@@ -337,11 +338,20 @@ def test_a_manual_retry_offered_with_its_minimum_left_is_sent_with_it_and_comple
     with api_client(factory, tmp_path) as client:
         response = client.post(f"/api/runs/{run_id}/retries", json={"command_id": str(uuid4()), "expected_run_version": version, "stage": "audit"})
     assert response.status_code == 200, response.text
+    # One instant for the active clock from the retry's admission to its send, so the deadline the retry is sent with does
+    # not depend on how long the machine takes between the two.
+    instant, real = [], budget.utcnow
+    def held():
+        if not instant:
+            instant.append(real())
+        return instant[0]
+    monkeypatch.setattr(admission, "utcnow", held)
+    monkeypatch.setattr(budget, "utcnow", held)
     drain(factory, advisers)
     audits = [seconds for adviser in advisers.values() for stage, seconds in adviser.deadlines if stage == "audit"]
     with factory() as session:
         run = session.get(Run, run_id)
-    assert len(audits) == 2 and audits[0] == 240.0 and minimum_viable_seconds("audit") <= audits[1] <= 61.5
+    assert len(audits) == 2 and audits[0] == 240.0 and audits[1] == 61.5 >= minimum_viable_seconds("audit")
     assert (run.status, run.stop_reason) == ("completed", "protocol_complete")
 
 

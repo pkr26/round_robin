@@ -6,10 +6,14 @@ import time
 
 import httpcore
 import pytest
+from backend.tests.controlled_clock import ControlledClock
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from round_robin.providers import transport
 
 
 def test_dns_capacity_wait_uses_the_remaining_request_deadline(monkeypatch):
+    """The wait for a DNS slot is for exactly what is left of the request's deadline, on a clock the test controls
+    (backend/tests/controlled_clock.py)."""
     timeouts = []
 
     class BusyCapacity:
@@ -17,11 +21,13 @@ def test_dns_capacity_wait_uses_the_remaining_request_deadline(monkeypatch):
             timeouts.append(timeout)
             return False
 
+    clock = ControlledClock(monkeypatch, transport)
     monkeypatch.setattr(transport, "_DNS_CAPACITY", BusyCapacity())
-    with pytest.raises(httpcore.ConnectTimeout, match="capacity"):
-        transport._addresses("provider.invalid", 443, time.monotonic() + 10)
-    assert len(timeouts) == 1
-    assert timeouts[0] is not None and 0 < timeouts[0] <= 10
+    deadline = clock.now + 10
+    clock.now += 2.5  # a quarter of the deadline is spent before the lookup
+    with clock.call(deadline), pytest.raises(httpcore.ConnectTimeout, match="capacity"):
+        transport._addresses("provider.invalid", 443, deadline)
+    assert timeouts == [7.5] and clock.waits == []
 
 
 def test_successful_dns_preserves_host_port_protocol_and_unique_address_order(monkeypatch):
@@ -36,7 +42,7 @@ def test_successful_dns_preserves_host_port_protocol_and_unique_address_order(mo
         ]
 
     monkeypatch.setattr(transport.socket, "getaddrinfo", resolve)
-    addresses = transport._addresses("provider.invalid", 8443, time.monotonic() + 10)
+    addresses = transport._addresses("provider.invalid", 8443, time.monotonic() + HANG_GUARD_SECONDS)
 
     assert calls == [("provider.invalid", 8443, socket.SOCK_STREAM)]
     assert addresses == ["192.0.2.1", "2001:db8::1"]
@@ -55,7 +61,7 @@ def test_dns_worker_is_daemon_so_stalled_resolution_cannot_hold_process_open(mon
     monkeypatch.setattr(transport.socket, "getaddrinfo", lambda *args, **kwargs: [
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 443)),
     ])
-    assert transport._addresses("provider.invalid", 443, time.monotonic() + 10) == ["192.0.2.1"]
+    assert transport._addresses("provider.invalid", 443, time.monotonic() + HANG_GUARD_SECONDS) == ["192.0.2.1"]
     assert len(workers) == 1
     assert workers[0].daemon is True
 

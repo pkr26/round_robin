@@ -475,7 +475,7 @@ def test_a_runs_own_proposals_in_flight_never_cut_it_off_on_postgres(postgres_ap
     the first proposal to return, skipped the others and failed the meeting. Now they never count as the run's own
     capacity delay, nothing is skipped, and the meeting completes with all three proposals."""
     from backend.tests.register.register_support import drain
-    from backend.tests.test_proposal_cutoff import PROVIDERS, beat, flight, freeze_remaining, outcome, proposals, to_proposals
+    from backend.tests.test_proposal_cutoff import PROVIDERS, assert_within_lease, beat, flight, freeze_remaining, outcome, proposals, to_proposals
     from round_robin.orchestration.admission import capacity_delay_seconds
 
     factory = postgres_app.state.session_factory
@@ -483,9 +483,10 @@ def test_a_runs_own_proposals_in_flight_never_cut_it_off_on_postgres(postgres_ap
     with flight(factory, run_id) as held:
         held.send(*PROVIDERS)
         freeze_remaining(factory, run_id, 355.0)
-        beat(factory, run_id)
+        renewed = beat(factory, run_id)
         with factory() as session:
-            assert 145 <= capacity_delay_seconds(session) <= 150 and capacity_delay_seconds(session, run_id) == 0
+            assert_within_lease(capacity_delay_seconds(session), 150, renewed)
+            assert capacity_delay_seconds(session, run_id) == 0
         if path == "dispatcher_pass":
             reconcile_once(session_factory=factory)
             assert proposals(factory, run_id) == {provider: ("authorized", None) for provider in PROVIDERS}

@@ -10,6 +10,7 @@ import httpcore
 import httpx
 import pytest
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.test_providers import packet, output, response_for, configuration
 from round_robin.providers.base import ProviderFailure, ProviderOutput, validate_output
 from round_robin.providers.http import HTTPProvider, _decimal, configured_provider
@@ -186,7 +187,7 @@ def test_transport_deadline_is_shared_across_read_write_and_tls(monkeypatch):
 
 @pytest.mark.parametrize('error,expected', [(socket.timeout('secret'),httpcore.WriteTimeout),(OSError('secret'),httpcore.WriteError)])
 def test_transport_partial_write_failures_are_typed_and_safe(error,expected):
-    bounded=transport._DeadlineStream(Stream(Socket(error)),time.monotonic()+5)
+    bounded=transport._DeadlineStream(Stream(Socket(error)),time.monotonic()+HANG_GUARD_SECONDS)
     with pytest.raises(expected) as raised: bounded.write(b'private')
     assert 'secret' not in str(raised.value)
 
@@ -203,19 +204,19 @@ def test_dns_capacity_timeout_empty_resolution_and_tcp_fallback_are_bounded(monk
         def acquire(self, timeout): return False
     monkeypatch.setattr(transport, '_DNS_CAPACITY', Capacity())
     with pytest.raises(httpcore.ConnectTimeout, match='capacity'):
-        transport._addresses('provider.test',443,time.monotonic()+1)
+        transport._addresses('provider.test',443,time.monotonic()+HANG_GUARD_SECONDS)
     class Capacity:
         def acquire(self, timeout): return True
         def release(self): pass
     monkeypatch.setattr(transport, '_DNS_CAPACITY', Capacity())
     monkeypatch.setattr(transport.socket, 'getaddrinfo', lambda *a,**kw: [])
     with pytest.raises(httpcore.ConnectError, match='resolution'):
-        transport._addresses('provider.test',443,time.monotonic()+1)
+        transport._addresses('provider.test',443,time.monotonic()+HANG_GUARD_SECONDS)
     def broken(*a,**kw): raise OSError('secret DNS')
     monkeypatch.setattr(transport.socket, 'getaddrinfo', broken)
     with pytest.raises(httpcore.ConnectError, match='resolution'):
-        transport._addresses('provider.test',443,time.monotonic()+1)
-    backend=transport._DeadlineBackend(time.monotonic()+5)
+        transport._addresses('provider.test',443,time.monotonic()+HANG_GUARD_SECONDS)
+    backend=transport._DeadlineBackend(time.monotonic()+HANG_GUARD_SECONDS)
     monkeypatch.setattr(transport, '_addresses', lambda *args:['192.0.2.1','192.0.2.2'])
     attempts=[]
     def tcp(address,*args,**kwargs):

@@ -19,9 +19,17 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 import pytest
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from round_robin.research.fetcher import FetchUnavailable, SocketPublicTransport, Target
 
 pytestmark = pytest.mark.skipif(os.environ.get("ROUND_ROBIN_TEST_ALLOW_LOOPBACK") != "1", reason="Real TLS transport checks require the explicit loopback-only test profile")
+
+#: How often the fixture server looks for a stop between connections: an interval, not a limit.
+ACCEPT_POLL_SECONDS = .05
+#: The gap between two bytes of a drip response: an interval, not a limit.
+DRIP_SECONDS = .035
+#: How long the fixture server holds the body back after the headers in its default close_body mode: a delay, not a limit.
+BODY_DELAY_SECONDS = .08
 
 
 @pytest.fixture
@@ -54,7 +62,7 @@ def tls_server(files, *, mode="close_body", response=None):
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
     listener.listen(4)
-    listener.settimeout(.05)
+    listener.settimeout(ACCEPT_POLL_SECONDS)
     stop = threading.Event()
     body = b"An exact fictional response body over the pinned TLS connection.\n" * 300
 
@@ -69,7 +77,7 @@ def tls_server(files, *, mode="close_body", response=None):
             observations["connections"] += 1
             observations["peers"].append(peer[0])
             try:
-                raw.settimeout(1)
+                raw.settimeout(HANG_GUARD_SECONDS)
                 with context.wrap_socket(raw, server_side=True) as stream:
                     request = b""
                     while b"\r\n\r\n" not in request and len(request) < 8192:
@@ -93,13 +101,13 @@ def tls_server(files, *, mode="close_body", response=None):
                     elif mode == "slow_headers":
                         stream.sendall(b"HTTP/1.1 200 OK\r\n")
                         for byte in b"Content-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok":
-                            if stop.wait(.035):
+                            if stop.wait(DRIP_SECONDS):
                                 break
                             stream.sendall(bytes([byte]))
                     elif mode == "slow_body":
                         stream.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n")
                         for _ in range(1000):
-                            if stop.wait(.035):
+                            if stop.wait(DRIP_SECONDS):
                                 break
                             stream.sendall(b"x")
                     else:
@@ -107,7 +115,7 @@ def tls_server(files, *, mode="close_body", response=None):
                         # Delay the body until HTTPConnection has processed the
                         # Connection: close header; buffering cannot hide an
                         # incorrectly closed underlying TLS socket.
-                        stop.wait(.08)
+                        stop.wait(BODY_DELAY_SECONDS)
                         stream.sendall(body)
             except (OSError, ssl.SSLError) as exception:
                 observations["errors"].append(type(exception).__name__)
@@ -119,7 +127,7 @@ def tls_server(files, *, mode="close_body", response=None):
     finally:
         stop.set()
         listener.close()
-        thread.join(timeout=2)
+        thread.join(timeout=HANG_GUARD_SECONDS)
         assert not thread.is_alive(), "Disposable TLS server did not stop"
 
 
@@ -149,7 +157,7 @@ def internal_target(hostname="example.com"):
 def test_real_tls_preserves_pinned_ip_sni_host_and_connection_close_body(monkeypatch, tls_files):
     with tls_server(tls_files) as (port, observed, expected):
         destinations = pin_fixture_connection(monkeypatch, port, tls_files[0])
-        response = SocketPublicTransport().get(internal_target(), timeout=2, byte_limit=32768)
+        response = SocketPublicTransport().get(internal_target(), timeout=HANG_GUARD_SECONDS, byte_limit=32768)
     assert response.status == 200
     assert response.body == expected
     assert observed["sni"] == ["example.com"]
@@ -161,13 +169,32 @@ def test_real_tls_preserves_pinned_ip_sni_host_and_connection_close_body(monkeyp
 
 @pytest.mark.parametrize("mode", ["slow_headers", "slow_body"])
 def test_real_tls_total_deadline_is_not_renewed_by_drip_traffic(monkeypatch, tls_files, mode):
+    """The client keeps to its 0.25 s total deadline although bytes keep arriving: no read of the response that returns
+    data begins 0.25 s or more after its first read began, and the call takes at least 0.15 s. The deadline is set before
+    the first read and checked before each one, so a slow machine can delay the reads but cannot fail either check. How
+    long the caller takes after it gives up is not checked."""
+    from round_robin.research import fetcher
+    reads = []
+    original = fetcher.DeadlineReader.readinto
+
+    def timed(self, buffer):
+        began_read = time.monotonic()
+        count = original(self, buffer)
+        reads.append((began_read, count))
+        return count
+
+    monkeypatch.setattr(fetcher.DeadlineReader, "readinto", timed)
     with tls_server(tls_files, mode=mode) as (port, observed, _):
         destinations = pin_fixture_connection(monkeypatch, port, tls_files[0])
         began = time.monotonic()
         with pytest.raises(FetchUnavailable):
             SocketPublicTransport().get(internal_target(), timeout=.25, byte_limit=32768)
         elapsed = time.monotonic() - began
-    assert .15 <= elapsed < .9, f"A 250 ms total deadline took {elapsed:.3f} seconds"
+    # The deadline was set before the first read began, so a read that began 0.25 s after the first one began later than
+    # the deadline, which a read that returns data must not.
+    late = [moment - reads[0][0] for moment, count in reads if count and moment - reads[0][0] >= .25]
+    assert not late, f"reads returned data {late} s after the first read began, past a 0.25 s total deadline"
+    assert elapsed >= .15, f"A 250 ms total deadline ended after {elapsed:.3f} seconds"
     assert len(destinations) == 1
     assert observed["connections"] == 1
 
@@ -176,7 +203,7 @@ def test_real_tls_untrusted_certificate_has_no_insecure_fallback(monkeypatch, tl
     with tls_server(tls_files) as (port, observed, _):
         destinations = pin_fixture_connection(monkeypatch, port, tls_files[0], trust_fixture=False)
         with pytest.raises(FetchUnavailable):
-            SocketPublicTransport().get(internal_target(), timeout=1, byte_limit=32768)
+            SocketPublicTransport().get(internal_target(), timeout=HANG_GUARD_SECONDS, byte_limit=32768)
     assert destinations == [("127.0.0.1", 443)]
     assert observed["requests"] == []
 
@@ -185,7 +212,7 @@ def test_real_tls_hostname_mismatch_has_no_insecure_fallback(monkeypatch, tls_fi
     with tls_server(tls_files) as (port, observed, _):
         destinations = pin_fixture_connection(monkeypatch, port, tls_files[0])
         with pytest.raises(FetchUnavailable):
-            SocketPublicTransport().get(internal_target("wrong.example"), timeout=1, byte_limit=32768)
+            SocketPublicTransport().get(internal_target("wrong.example"), timeout=HANG_GUARD_SECONDS, byte_limit=32768)
     assert destinations == [("127.0.0.1", 443)]
     assert observed["sni"] == ["wrong.example"]
     assert observed["requests"] == []

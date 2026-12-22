@@ -7,6 +7,7 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from round_robin.database.models import PolicyBucket
 from round_robin.database.safety import require_disposable_postgres
 from round_robin.database.services import lock_policies
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 @pytest.fixture(params=["sqlite", "postgresql"])
 def policy_engine(request, tmp_path):
     if request.param == "sqlite":
-        engine = create_engine(f"sqlite:///{tmp_path / 'policy.sqlite'}", connect_args={"timeout": 5})
+        engine = create_engine(f"sqlite:///{tmp_path / 'policy.sqlite'}", connect_args={"timeout": HANG_GUARD_SECONDS})
         admin = None
     else:
         value = os.environ.get("ROUND_ROBIN_TEST_DATABASE_URL")
@@ -63,7 +64,7 @@ def test_interned_dialect_names_select_the_correct_insert(policy_engine):
 
 def test_concurrent_initial_policy_creation_succeeds(policy_engine, monkeypatch):
     factory = sessionmaker(policy_engine, expire_on_commit=False)
-    barrier = Barrier(2, timeout=5)
+    barrier = Barrier(2, timeout=HANG_GUARD_SECONDS)
     original = Session.scalar
 
     def aligned(session, statement, *args, **kwargs):
@@ -80,6 +81,6 @@ def test_concurrent_initial_policy_creation_succeeds(policy_engine, monkeypatch)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [executor.submit(call) for _ in range(2)]
-        assert [future.result(timeout=10) for future in futures] == [["deployment", "owner:example"]] * 2
+        assert [future.result(timeout=HANG_GUARD_SECONDS) for future in futures] == [["deployment", "owner:example"]] * 2
     with factory() as session:
         assert sorted(session.scalars(select(PolicyBucket.key))) == ["deployment", "owner:example"]

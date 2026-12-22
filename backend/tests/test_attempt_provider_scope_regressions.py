@@ -6,6 +6,7 @@ from sqlalchemy import select
 from backend.tests.test_image_provider import image_configuration as image_configuration  # noqa: PLC0414
 from backend.tests.test_image_worker import FakeImageAdapter, image_factory as image_factory, seed_image  # noqa: PLC0414
 from backend.tests.test_orchestration import seed
+from backend.tests.test_proposal_cutoff import assert_within_lease
 from round_robin.database.models import Attempt, BudgetOperation, Step, utcnow
 from round_robin.database.visual_models import DesignOperation, DesignSession
 from round_robin.orchestration.admission import capacity_delay_seconds, lock_work_run, provider_capacity_available
@@ -36,7 +37,10 @@ def test_unscoped_provider_blocks_text_and_image_only_until_bounded_expiry(image
         assert provider_capacity_available(session, 'google', mandatory=True) is expired
         assert _capacity(session, session.get(DesignSession, design_id), session.get(DesignOperation, image_id)) is expired
         delay = capacity_delay_seconds(session)
-        assert delay == 0 if expired else 145 <= delay <= 150
+        if expired:
+            assert delay == 0
+        else:
+            assert_within_lease(delay, 150, now)
     if not expired:
         text_provider = SimulatedProvider('openai')
         image_provider = FakeImageAdapter('openai', image_configuration, image_factory)

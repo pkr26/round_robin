@@ -350,7 +350,7 @@ test.each(['markdown', 'json'] as const)('export downloads exact saved %s throug
 test('command hash yield cannot transfer private inputs across sign-out', async () => {
   const wait = deferred<ArrayBuffer>(); const digest = vi.spyOn(webcrypto.subtle, 'digest').mockReturnValueOnce(wait.promise);
   const command = api.sendCommand('draft', '/api/meetings', { private: 'owner_alpha text' });
-  await vi.waitFor(() => expect(digest).toHaveBeenCalled());
+  await vi.waitFor(() => expect(digest).toHaveBeenCalled(), { timeout: 30_000 });
   fetcher.mockResolvedValueOnce(new Response(null, { status: 204 })); await api.signOut();
   wait.resolve(new ArrayBuffer(32)); await expect(command).rejects.toThrow('access changed');
   expect(fetcher.mock.calls.filter(([url]) => String(url).includes('/api/meetings'))).toHaveLength(0);
@@ -384,7 +384,7 @@ test.each([401,403])('export download HTTP%s invalidates access before reporting
 test('a revoked in-flight export never becomes a clickable private download',async()=>{
  const wait=deferred<Blob>();let downloading=false;
  fetcher.mockImplementation(async(url:string)=>url.endsWith('/auth/session')?json(identity):url.endsWith('/auth/logout')?new Response(null,{status:204}):url.endsWith('/download')?{ok:true,blob:()=>{downloading=true;return wait.promise;}}:json({id:'artifact_a',status:'ready',report_id:'report_a',report_version:1}));
- const download=api.downloadSavedExport('run_a','report_a',1,'json');await vi.waitFor(()=>expect(downloading).toBe(true));await api.signOut();wait.resolve(new Blob(['private']));await expect(download).rejects.toThrow('access changed');expect(URL.createObjectURL).not.toHaveBeenCalled();
+ const download=api.downloadSavedExport('run_a','report_a',1,'json');await vi.waitFor(()=>expect(downloading).toBe(true),{timeout:30_000});await api.signOut();wait.resolve(new Blob(['private']));await expect(download).rejects.toThrow('access changed');expect(URL.createObjectURL).not.toHaveBeenCalled();
 });
 
 test('reselected upload preserves original UUID and revision after reload while refusing changed bytes',async()=>{

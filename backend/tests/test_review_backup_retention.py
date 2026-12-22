@@ -6,6 +6,7 @@ import json
 import threading
 from uuid import uuid4
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.test_artifacts_api import artifacts
 from round_robin.database.models import ExportRecord, utcnow
 from round_robin.operations import recovery
@@ -38,7 +39,7 @@ def test_backup_waits_for_retention_file_deletion_and_database_commit(artifacts,
             # The bytes are gone, but the surrounding maintenance transaction
             # has not yet changed/committed the ready export row.
             deleted.set()
-            assert allow_commit.wait(5)
+            assert allow_commit.wait(HANG_GUARD_SECONDS)
 
     @contextmanager
     def observed_backup_guard(path):
@@ -53,17 +54,17 @@ def test_backup_waits_for_retention_file_deletion_and_database_commit(artifacts,
     with ThreadPoolExecutor(max_workers=2) as pool:
         cleaning = pool.submit(maintenance, app.state.session_factory, directory)
         try:
-            assert deleted.wait(5)
+            assert deleted.wait(HANG_GUARD_SECONDS)
             assert not (directory / key).exists()
             saving = pool.submit(recovery.backup, app.state.engine, directory, target,
                                  directory.parent / "deletion-manifest.jsonl")
-            assert backup_waiting.wait(5)
+            assert backup_waiting.wait(HANG_GUARD_SECONDS)
             assert not backup_acquired.wait(.1)
             assert not saving.done()
         finally:
             allow_commit.set()
-        assert cleaning.result(timeout=10)["expired_exports"] == 1
-        saved = saving.result(timeout=10)
+        assert cleaning.result(timeout=HANG_GUARD_SECONDS)["expired_exports"] == 1
+        saved = saving.result(timeout=HANG_GUARD_SECONDS)
 
     assert backup_acquired.is_set()
     assert saved["status"] == "backup_saved" and saved["artifacts"] == 0

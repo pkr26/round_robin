@@ -8,6 +8,7 @@ import threading
 import pytest
 from pydantic import ValidationError
 
+from backend.tests.hang_guard import FETCH_GUARD_SECONDS, HANG_GUARD_SECONDS
 from backend.tests.test_release_evaluation import manifest as release_manifest, result as release_result
 from backend.tests.test_visual_evaluation import manifest as visual_manifest, output as visual_output
 from experiments import release, visual_evaluation
@@ -25,8 +26,8 @@ def test_production_public_dns_wrapper_and_default_target_resolver_return_public
         calls.append((host, port, type))
         return dns_answers("93.184.216.34", "2606:4700:4700::1111", "93.184.216.34")
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
-    assert set(fetcher.public_addresses("evidence.invalid", timeout=.5)) == {"93.184.216.34", "2606:4700:4700::1111"}
-    target = fetcher.validate_target("https://evidence.invalid/facts", resolution_timeout=.5)
+    assert set(fetcher.public_addresses("evidence.invalid", timeout=FETCH_GUARD_SECONDS)) == {"93.184.216.34", "2606:4700:4700::1111"}
+    target = fetcher.validate_target("https://evidence.invalid/facts", resolution_timeout=FETCH_GUARD_SECONDS)
     assert target.hostname == "evidence.invalid" and target.address in {"93.184.216.34", "2606:4700:4700::1111"}
     assert calls == [("evidence.invalid", 443, socket.SOCK_STREAM)] * 2
 
@@ -35,7 +36,7 @@ def test_production_public_dns_wrapper_and_default_target_resolver_return_public
 def test_default_production_dns_wrapper_rejects_mixed_public_private_answers(monkeypatch, private):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: dns_answers("93.184.216.34", private))
     with pytest.raises(fetcher.FetchRejected, match="Every resolved address"):
-        fetcher.validate_target("https://evidence.invalid/facts", resolution_timeout=.5)
+        fetcher.validate_target("https://evidence.invalid/facts", resolution_timeout=FETCH_GUARD_SECONDS)
 
 
 def test_redirect_rebinding_through_production_dns_guard_never_dispatches_private_address(monkeypatch):
@@ -50,7 +51,7 @@ def test_redirect_rebinding_through_production_dns_guard_never_dispatches_privat
             return fetcher.FetchResponse(302, {"location": "/redirected"}, b"")
     allowance = fetcher.FetchAllowance(registered_urls={"candidate": "https://evidence.invalid/facts"})
     with pytest.raises(fetcher.FetchRejected):
-        fetcher.collect_source("candidate", allowance, transport=Redirect(), timeout=.5)
+        fetcher.collect_source("candidate", allowance, transport=Redirect(), timeout=FETCH_GUARD_SECONDS)
     assert lookups == ["evidence.invalid", "evidence.invalid"]
     assert dispatched == ["93.184.216.34"] and allowance.pages == 1
 
@@ -61,7 +62,7 @@ def test_production_dns_worker_exceptions_are_bounded_and_sanitized(monkeypatch,
         raise failure
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
     with pytest.raises(fetcher.FetchUnavailable) as caught:
-        fetcher.public_addresses("evidence.invalid", timeout=.5)
+        fetcher.public_addresses("evidence.invalid", timeout=FETCH_GUARD_SECONDS)
     assert "PRIVATE_DNS_FAILURE" not in str(caught.value)
 
 
@@ -71,27 +72,29 @@ def test_slow_dns_threads_hold_capacity_until_the_native_resolver_finishes(monke
     release = threading.Event()
     entered = threading.Semaphore(0)
     calls = []
+    # A deadline the test lets run out while the resolver is held.
+    expiring = .02
     before = set(threading.enumerate())
     def resolve(*args, **kwargs):
         calls.append(True)
         entered.release()
-        if not release.wait(timeout=2):
+        if not release.wait(timeout=HANG_GUARD_SECONDS):
             raise AssertionError("Test did not release its mocked resolver")
         return dns_answers("93.184.216.34")
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
     try:
         for _ in range(2):
             with pytest.raises(fetcher.FetchUnavailable, match="total deadline"):
-                fetcher.public_addresses("evidence.invalid", timeout=.02)
-            assert entered.acquire(timeout=1)
+                fetcher.public_addresses("evidence.invalid", timeout=expiring)
+            assert entered.acquire(timeout=HANG_GUARD_SECONDS)
         with pytest.raises(fetcher.FetchUnavailable, match="capacity"):
-            fetcher.public_addresses("evidence.invalid", timeout=.02)
+            fetcher.public_addresses("evidence.invalid", timeout=expiring)
         assert len(calls) == 2
     finally:
         release.set()
         workers = [worker for worker in threading.enumerate() if worker not in before and worker.name == "round-robin-public-dns"]
         for worker in workers:
-            worker.join(timeout=1)
+            worker.join(timeout=HANG_GUARD_SECONDS)
             assert not worker.is_alive()
     assert capacity.acquire(blocking=False) and capacity.acquire(blocking=False)
     assert not capacity.acquire(blocking=False)
@@ -103,7 +106,7 @@ def test_failed_dns_thread_start_releases_capacity_and_reports_unavailable(monke
     monkeypatch.setattr(fetcher, "_DNS_CAPACITY", capacity)
     monkeypatch.setattr(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("PRIVATE_THREAD_START_FAILURE")))
     with pytest.raises(fetcher.FetchUnavailable) as caught:
-        fetcher.public_addresses("evidence.invalid", timeout=.5)
+        fetcher.public_addresses("evidence.invalid", timeout=FETCH_GUARD_SECONDS)
     assert "PRIVATE_THREAD_START_FAILURE" not in str(caught.value)
     assert capacity.acquire(blocking=False) and capacity.acquire(blocking=False)
     capacity.release(); capacity.release()

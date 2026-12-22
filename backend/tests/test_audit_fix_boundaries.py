@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.test_artifacts_api import artifacts
 from backend.tests.test_operations import prepared
 from backend.tests.test_deep_evidence_supervisors import verifier
@@ -124,13 +125,13 @@ def test_fifteen_concurrent_export_downloads_release_initial_connections(artifac
     pool = app.state.engine.pool
     capacity = pool.size() + pool._max_overflow
     assert capacity == 15
-    pool._timeout = .5
+    pool._timeout = HANG_GUARD_SECONDS
     from round_robin.api import artifacts as routes
     original = routes.ArtifactStore.read
     barrier = threading.Barrier(capacity)
     def read_together(store, *args):
         content = original(store, *args)
-        barrier.wait(timeout=10)
+        barrier.wait(timeout=HANG_GUARD_SECONDS)
         return content
     monkeypatch.setattr(routes.ArtifactStore, 'read', read_together)
     with ThreadPoolExecutor(max_workers=capacity) as executor:

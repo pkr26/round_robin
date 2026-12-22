@@ -147,8 +147,9 @@ def test_dns_thread_start_failure_releases_bounded_capacity(monkeypatch):
         raise RuntimeError("private thread exhaustion")
     monkeypatch.setattr(threading.Thread, "start", unavailable)
     import time
+    from backend.tests.hang_guard import HANG_GUARD_SECONDS
     with pytest.raises(httpcore.ConnectError):
-        transport._addresses("synthetic", 443, time.monotonic() + 1)
+        transport._addresses("synthetic", 443, time.monotonic() + HANG_GUARD_SECONDS)
     assert capacity.acquire(blocking=False)
     capacity.release()
 

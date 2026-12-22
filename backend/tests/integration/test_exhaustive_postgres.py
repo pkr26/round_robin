@@ -7,6 +7,7 @@ from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.integration.test_postgres_api import postgres_app, command, create
 from backend.tests.test_orchestration import drain
 from round_robin.api.auth import require_owner
@@ -39,7 +40,7 @@ def test_export_deployment_capacity_is_atomic_across_six_owners(postgres_app, mo
             count += 1
             if count >= 5:
                 entered.set()
-        assert released.wait(15), "Test did not release its bounded renderers"
+        assert released.wait(HANG_GUARD_SECONDS), "Test did not release its bounded renderers"
         return original(*args, **kwargs)
     monkeypatch.setattr(routes, "render_saved_report", renderer)
     # Widen the count-to-insert race. The production deployment lock must
@@ -52,14 +53,14 @@ def test_export_deployment_capacity_is_atomic_across_six_owners(postgres_app, mo
     def export(item):
         identity, run_id, report_id = item
         with TestClient(app, headers={"x-test-owner": identity}) as client:
-            start.wait(timeout=10)
+            start.wait(timeout=HANG_GUARD_SECONDS)
             return client.post(f"/api/runs/{run_id}/exports", json=command(report_id=report_id, format="json"))
     try:
         with ThreadPoolExecutor(max_workers=6) as pool:
             futures = [pool.submit(export, item) for item in prepared]
             try:
-                assert entered.wait(10), "Five valid exports did not enter the renderer"
-                done, _ = wait(futures, timeout=5, return_when=FIRST_COMPLETED)
+                assert entered.wait(HANG_GUARD_SECONDS), "Five valid exports did not enter the renderer"
+                done, _ = wait(futures, timeout=HANG_GUARD_SECONDS, return_when=FIRST_COMPLETED)
                 assert len(done) == 1, "Capacity must reject the sixth owner before any renderer finishes"
                 response = next(iter(done)).result()
                 assert response.status_code == 429, response.text
@@ -102,7 +103,7 @@ def test_concurrent_active_parent_replacement_commits_one_child_and_preserves_or
     barrier=Barrier(2)
     def replace_parent(body):
         with TestClient(app) as connection:
-            barrier.wait(timeout=10)
+            barrier.wait(timeout=HANG_GUARD_SECONDS)
             return connection.post(f"/api/meetings/{meeting['id']}/runs",json=body)
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses=list(pool.map(replace_parent,bodies))

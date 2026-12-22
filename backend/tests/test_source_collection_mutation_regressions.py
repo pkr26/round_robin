@@ -1,6 +1,7 @@
 """Public-source retrieval preserves bounded transport and evidence semantics."""
 
 import hashlib
+from types import SimpleNamespace
 
 import pytest
 from round_robin.research import fetcher
@@ -140,6 +141,8 @@ def test_dns_validation_receives_the_short_remaining_source_deadline(monkeypatch
         return original(url, resolver, resolution_timeout=resolution_timeout)
 
     monkeypatch.setattr(fetcher, "validate_target", validate)
+    # A stopped clock for the fetcher only: the whole 0.5 s is left when DNS validation starts, however busy the machine is.
+    monkeypatch.setattr(fetcher, "time", SimpleNamespace(monotonic=lambda: 100.0))
     transport = RecordingTransport([FetchResponse(200, {"content-type": "text/plain"}, b"public")])
     assert fetcher.collect_source("candidate", allowance(), transport=transport, resolver=public, timeout=0.5).text == "public"
-    assert len(timeouts) == 1 and 0 < timeouts[0] <= 0.5
+    assert timeouts == [0.5]

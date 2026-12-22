@@ -127,35 +127,51 @@ def test_sqlite_application_enforces_foreign_keys_like_postgresql(application):
 
 
 def test_sse_database_reads_do_not_block_other_async_requests(client, application):
+    """Each database read of the event stream waits until another task of the event loop lets it through, so it can
+    finish only while the loop is free, and a read on the loop's own thread fails at once. The test asserts that order,
+    not a speed; its only time limits are hang guards (backend/tests/hang_guard.py)."""
     import asyncio
+    import threading
     from types import SimpleNamespace
-    import time
+    from backend.tests.hang_guard import HANG_GUARD_SECONDS
     from round_robin.api.events import stream_events
 
     _, run = prepare(client)
     with application.state.session_factory.begin() as session:
         session.get(Run, run["id"]).status = "completed"
     factory = application.state.session_factory
+    loop_threads, read_threads, waiting = [], [], []
     def slow_factory():
-        time.sleep(.04)
+        read_threads.append(threading.get_ident())
+        if read_threads[-1] in loop_threads:
+            # A read held on the event loop's own thread could never be let through: fail now, not at the hang guard.
+            raise AssertionError("Synchronous SSE database I/O ran on the application event loop")
+        let_through = threading.Event()
+        waiting.append(let_through)
+        assert let_through.wait(HANG_GUARD_SECONDS), "The event loop ran no other task while an SSE database read waited"
         return factory()
     application.state.session_factory = slow_factory
     async def connected():
         return False
     async def exercise():
-        ticks = []
-        async def heartbeat():
-            for _ in range(10):
+        loop_threads.append(threading.get_ident())
+        async def other_task():
+            # Another task of the same event loop: it lets each waiting read through, which it can do only while the
+            # loop is free.
+            while True:
+                while waiting:
+                    waiting.pop().set()
                 await asyncio.sleep(.005)
-                ticks.append(1)
-        task = asyncio.create_task(heartbeat())
-        request = SimpleNamespace(app=application, is_disconnected=connected)
-        response = await stream_events(run["id"], request, after=0, last_event_id=None, owner="owner_local")
-        await anext(response.body_iterator)
-        assert len(ticks) >= 2, "Synchronous SSE database I/O blocked the application event loop"
-        await response.body_iterator.aclose()
-        await task
+        task = asyncio.create_task(other_task())
+        try:
+            request = SimpleNamespace(app=application, is_disconnected=connected)
+            response = await asyncio.wait_for(stream_events(run["id"], request, after=0, last_event_id=None, owner="owner_local"), HANG_GUARD_SECONDS)
+            await asyncio.wait_for(anext(response.body_iterator), HANG_GUARD_SECONDS)
+            await response.body_iterator.aclose()
+        finally:
+            task.cancel()
     asyncio.run(exercise())
+    assert len(read_threads) >= 2 and loop_threads[0] not in read_threads
 
 
 @pytest.mark.parametrize("origin", ["https://app.example/", "https://APP.EXAMPLE", "https://app.example:443"])

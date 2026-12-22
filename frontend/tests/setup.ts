@@ -1,9 +1,13 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, vi } from 'vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { webcrypto } from 'node:crypto';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+// Testing Library's shared limit for findBy and waitFor is 30 s; a call may set its own timeout. It is a hang guard, not a
+// speed limit (docs/adr/0101), and shorter than Vitest's 120 s test limit, so that a wait that never succeeds can fail with
+// its own message first.
+configure({ asyncUtilTimeout: 30_000 });
 beforeEach(() => {
   sessionStorage.clear();
   localStorage.clear();

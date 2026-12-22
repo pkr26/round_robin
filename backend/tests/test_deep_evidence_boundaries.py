@@ -11,6 +11,7 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy import event, select, update
 
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from backend.tests.test_research_service import PageFixture, SearchFixture, research_run
 from backend.tests.test_runtime_report import runtime_body
 from backend.tests.test_orchestration import factory
@@ -137,15 +138,15 @@ def test_concurrent_first_logins_create_one_owner_and_two_usable_sessions(tmp_pa
     start, owner_reads = Barrier(2), Barrier(2)
     def force_unserialized_first_reads(connection, cursor, statement, parameters, context, executemany):
         if "FROM owners" in statement and not connection.connection.driver_connection.in_transaction:
-            owner_reads.wait(timeout=3)
+            owner_reads.wait(timeout=HANG_GUARD_SECONDS)
     event.listen(app.state.engine, "after_cursor_execute", force_unserialized_first_reads)
     def login():
-        start.wait(timeout=3)
+        start.wait(timeout=HANG_GUARD_SECONDS)
         return create_session(app.state.session_factory, app.state.settings, "https://identity.example", "alice")
     try:
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [executor.submit(login) for _ in range(2)]
-            results = [future.result(timeout=10) for future in futures]
+            results = [future.result(timeout=HANG_GUARD_SECONDS) for future in futures]
         assert results[0][2] == results[1][2]
         assert results[0][0] != results[1][0]
     finally:
