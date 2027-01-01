@@ -29,10 +29,13 @@ from round_robin.orchestration.admission import PAUSES, capacity_delay_seconds, 
 from round_robin.orchestration.budget import BudgetDenied, active_elapsed, amount, authorize_operation, aware, reconcile_operation, remaining_active
 from round_robin.orchestration.controller import advance_run, finalize_cancelled_safely, finalize_run, intake_evidence_view, isolate_transition, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
+from round_robin.orchestration.council_steps import kept_opening, opening_request, simulated_advisers
+from round_robin.orchestration.council_store import CouncilRunState, is_council
 from round_robin.orchestration.policies import plan_recovery, truncation_rung
 from round_robin.providers.base import (LEGACY_OUTPUT_TOKENS, LEGACY_TIMEOUT_SECONDS, MAX_OUTPUT_TOKENS_CEILING, REASONING_EFFORTS, STAGE_REQUESTS,
                                         ProviderFailure, ProviderRequest, contribution_footprint, default_effort)
 from round_robin.providers.http import configured_provider
+from round_robin.providers.scripted_council import CouncilRequest
 from round_robin.reports import integrity
 from .app import (CLEANUP_SECONDS, MINIMUM_CALL_SECONDS, MODEL_CALL_SOFT_TIME_LIMIT, MODEL_CALL_TIME_LIMIT, ORDINARY_SOFT_TIME_LIMIT,
                   ORDINARY_TIME_LIMIT, PERSISTENCE_SECONDS, WORKER_LOCK_TIMEOUT_SECONDS, celery_app)
@@ -60,6 +63,9 @@ PROPOSAL_SKIP_DENIALS = frozenset({
     "deployment_daily_budget_exhausted", "deployment_monthly_budget_exhausted", "owner_daily_budget_exhausted",
     "owner_monthly_budget_exhausted", "frozen_configuration_unavailable",
 })
+#: The stages whose calls a denial in PROPOSAL_SKIP_DENIALS skips: the legacy proposals and the Council's openings
+#: (orchestration/council.py), each a parallel wave of independent calls.
+SKIPPED_STAGES = frozenset({"proposal", "opening"})
 
 
 class TaskTimeExhausted(Exception):
@@ -179,6 +185,41 @@ def build_request(session, run, step, *, task_deadline=None):
         real_model_v0=run_uses_real_model_v0(run.configuration), reasoning_effort=effort)
 
 
+def council_claim(session, run, step, adapter_registry, *, task_deadline=None):
+    """The adapter and the request of a council run's opening step (orchestration/council_steps.py opening_request): the
+    given adapter registry's, else the simulated advisers for a simulated run and the configured adapter for a live one.
+    A state whose load raises a ValueError, or a step that state does not plan (its seat letter names no seat of the
+    state, or its provider is not that seat's vendor), is BudgetDenied invalid_frozen_inputs; a task with less than the
+    stage's sending floor left is TaskTimeExhausted, and the request's timeout is at most the task's own time left."""
+    try:
+        state = CouncilRunState.load(session, run)
+        seat = state.seat(step.role_slot_id)
+    except ValueError:
+        raise BudgetDenied("invalid_frozen_inputs") from None
+    if step.provider != seat.vendor:
+        raise BudgetDenied("invalid_frozen_inputs")
+    if adapter_registry is not None:
+        provider = adapter_registry[step.provider]
+    else:
+        provider = simulated_advisers(step.provider) if state.simulated else configured_provider(step.provider, run.configuration)
+    floor = sending_floor(step.stage)
+    request = opening_request(state, run, step, margin=PERSISTENCE_SECONDS + CLEANUP_SECONDS, floor=floor)
+    task_time = math.inf if task_deadline is None else task_deadline - time.monotonic()
+    if task_time < floor:
+        raise TaskTimeExhausted()
+    return provider, request if request.timeout_seconds <= task_time else replace(request, timeout_seconds=task_time)
+
+
+def council_receipt(request, result):
+    """The record a council answer commits and the salvage's record, the first None when salvage keeps no opening
+    (orchestration/council_steps.py kept_opening). An Exception raised there counts as an answer not kept, with an empty
+    salvage record, so an error in salvage fails the seat's step and not the receipt of the paid call."""
+    try:
+        return kept_opening(request, result)
+    except Exception:  # noqa: BLE001 - an error in salvage fails the seat's step, not the receipt of the paid call
+        return None, {"rules": {}, "repair": "", "unsupported": [], "not_assessed": [], "tokens": 0, "target": 0}
+
+
 def _queue_transition(session, run, kind, reason=None):
     """Record in the outbox that this run must move on, and return the transition for the caller to run once committed.
 
@@ -247,6 +288,17 @@ def _truncation_rung(run, step, failure, request):
 def _ladder_control(step, rung):
     """The truncation ladder's rung as saved in the step's dispatch control, which request_limits reads for every send."""
     return {"provider": step.provider, "max_output_tokens": rung.max_output_tokens, "reasoning_effort": rung.reasoning_effort, "rung": rung.rung}
+
+
+def _fail_council_opening(session, run, step, failure):
+    """Fail a council run's opening step whose call failed, and return the advance its run needs. The opening is not sent
+    again and moves to no other provider, even when its failure shows it was never sent (council-quick-v1 states one call
+    per seat, and orchestration/council.py refusal refuses a spec that states a repair or a failover); nothing is saved
+    in the run's configuration, and its seat is left out of the decision."""
+    step.error_code = failure.code
+    step.status, step.lease_owner, step.lease_expires_at = "failed", None, None
+    append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": step.error_code})
+    return _queue_transition(session, run, "advance")
 
 
 def _settle_failure(session, run, step, failure, *, request=None):
@@ -454,8 +506,11 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 step.infrastructure_claims += 1
                 step.status, step.lease_owner = "claimed", token
                 step.lease_expires_at = utcnow() + timedelta(seconds=LEASE_SECONDS)
-                provider = adapter_registry[step.provider] if adapter_registry is not None else configured_provider(step.provider, run.configuration)
-                request = build_request(session, run, step, task_deadline=task_deadline)
+                if is_council(run.configuration):
+                    provider, request = council_claim(session, run, step, adapter_registry, task_deadline=task_deadline)
+                else:
+                    provider = adapter_registry[step.provider] if adapter_registry is not None else configured_provider(step.provider, run.configuration)
+                    request = build_request(session, run, step, task_deadline=task_deadline)
                 bound = provider.conservative_bound(request)
                 # The request and configuration to be saved with the attempt are checked before the circuit and the ledger
                 # see it, so a request that cannot be saved denies the authorization before any probe or reservation exists
@@ -484,7 +539,7 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
             # Nothing has been sent yet, so the step's settlement and the transition it asks for still commit together;
             # the transition runs isolated, so its failure stops only this run instead of escaping the task.
             except ProviderFailure as failure:
-                follow_up = _settle_failure(session, run, step, failure)
+                follow_up = _fail_council_opening(session, run, step, failure) if is_council(run.configuration) else _settle_failure(session, run, step, failure)
                 if follow_up is not None:
                     isolate_transition(session, run, _transition(*follow_up), where="worker authorization", retried=WORKER_RETRIED)
                 return {"status": "provider_blocked", "code": failure.code}
@@ -507,7 +562,7 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 # advances: the siblings already sent keep their results and the stage's barrier decides, unless the
                 # advance meets an operator file that stays unreadable and ends the meeting (worker-dispatch-3,
                 # docs/adr/0014).
-                if step.stage == "proposal" and str(exc) in PROPOSAL_SKIP_DENIALS:
+                if step.stage in SKIPPED_STAGES and str(exc) in PROPOSAL_SKIP_DENIALS:
                     step.status, step.error_code = "skipped", str(exc)
                     step.lease_owner, step.lease_expires_at = None, None
                     append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": str(exc)})
@@ -556,10 +611,14 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
             heartbeat.join(timeout=1)
     started = time.monotonic()
     receipt = follow_up = None
+    arrived = (result, failure)
     for persistence_try in range(3):
         # The receipt transaction (T2). It never advances or finalizes the run: it queues that transition in the
         # outbox and leaves the loop with `break` once committed, so the transition below cannot roll it back.
         follow_up = None
+        # Each try saves the response that arrived (FAILURE_HANDLING.md JOB-02), not the failure that a rolled-back try may
+        # have put in place of an answer it did not keep.
+        result, failure = arrived
         try:
             with session_factory() as session, session.begin():
                 # A lock wait that runs out fails this attempt of the receipt, which the loop retries within its budget.
@@ -689,7 +748,16 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                                 follow_up = _queue_transition(session, run, "advance")
                             receipt = {"status": "late_result_fenced"}
                             break
-                        if result:
+                        council = isinstance(request, CouncilRequest)
+                        salvaged = None
+                        if result and council:
+                            # The worker, not the adapter, salvages a council answer it commits (IMPROVEMENT_PLAN 4.4).
+                            committed_output, salvaged = council_receipt(request, result)
+                            if committed_output is None:
+                                failure = ProviderFailure("answer_not_kept")
+                                result = None
+                                attempt.status = "unknown" if certainty == "unknown" else "failed"
+                        elif result:
                             from round_robin.research.reuse import persist_claims
                             from round_robin.research.claims import ClaimRejected
                             try:
@@ -706,7 +774,10 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         if result:
                             step.status, step.error_code = "succeeded", None
                             contribution = {"output": committed_output, "usage": result.usage, "simulated": result.simulated, "actual_provider": result.actual_provider, "actual_model": result.actual_model, "attempt_id": attempt_id}
-                            if request.real_model_v0:
+                            if council:
+                                # A council answer commits the record salvage kept (orchestration/council_steps.py kept_opening).
+                                contribution = {**committed_output, "attempt_id": attempt_id}
+                            elif request.real_model_v0:
                                 # ROUND_ROBIN_REAL_MODEL_V0: the legacy footprint of the accepted answer is measured, not enforced.
                                 contribution["measurements"] = {"contribution_footprint": contribution_footprint(result.output.model_dump(mode="json"))}
                             step.result_json = contribution
@@ -721,6 +792,9 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                             follow_up = _queue_transition(session, run, "advance")
                         else:
                             attempt.response_json = {"error_code": failure.code}
+                            if salvaged is not None:
+                                # What salvage found in a council answer it kept no opening of.
+                                attempt.response_json = {**attempt.response_json, "salvage": salvaged}
                             if isinstance(failure.truncation, dict):
                                 # The stop reason, the output and reasoning tokens, and the cap and effort the call was sent
                                 # with: the record of why the retry differs (prompt-context-engineering-1).
@@ -731,7 +805,8 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                             if getattr(failure, "vendor_message", None):
                                 # The vendor's own words for refusing the output schema (provider_schema_rejected; gap-vendor-schema-1).
                                 attempt.response_json = {**attempt.response_json, "vendor_message": failure.vendor_message}
-                            follow_up = _settle_failure(session, run, step, failure, request=request)
+                            follow_up = (_fail_council_opening(session, run, step, failure) if is_council(run.configuration)
+                                         else _settle_failure(session, run, step, failure, request=request))
                 except SavedStateUnreadable:
                     from round_robin.orchestration.controller import fence_unreadable_saved_state
                     fence_unreadable_saved_state(session, run)

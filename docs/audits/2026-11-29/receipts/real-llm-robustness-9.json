@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "entry": "real-llm-robustness-9",
+  "status": "superseded-by-redesign",
+  "test": "backend/tests/register/test_register_council.py::test_a_seat_citing_an_absent_handle_keeps_its_contribution_and_packets_hold_no_decoys",
+  "legacy_check": null,
+  "closed_by": "rd-7-quick-executor",
+  "inputs": {
+    "sha256": "650a56669c510e870ec39a0b3a964dc7391ef75d3929cd4f4dca79c9b260128d",
+    "files": 1393
+  },
+  "recorded_at": "2027-01-01T16:26:38+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_council.py::test_a_seat_citing_an_absent_handle_keeps_its_contribution_and_packets_hold_no_decoys"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-01T16:26:28+00:00",
+      "seconds": 2.616,
+      "nodes": {
+        "backend/tests/register/test_register_council.py::test_a_seat_citing_an_absent_handle_keeps_its_contribution_and_packets_hold_no_decoys": "passed"
+      },
+      "files": {},
+      "output_sha256": "7534e43c7602ba4408803593a0dce02fdc4201e42abc9dd8c8be41528fb27929",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (45 expected-failure, 1 requires-live-conformance, 231 needs-port, 55 needs-reproduction, 32 passing, 5 superseded-by-redesign); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 2.20s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--common",
+        "--require",
+        "origin_group=evidence_f9ccbadcd3ba8d4a6db61131655202a96045ce55 evidence-id-shaped=True in_allowed=False",
+        "--require",
+        "origin_group decoy: ProviderFailure code=invalid_reference",
+        "<kit>/probes/audit/verify/batch-real-llm-robustness-9/probe_f9.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-01T16:26:31+00:00",
+      "seconds": 1.925,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "3a1301a277257defd0813c2b95e4d3269a903bbd28f5c0d1aa41a97adb9b1f35",
+        "<kit>/probes/audit/verify/batch-real-llm-robustness-9/probe_f9.py": "2ac0bc88b6f679d35cdcf9d8c9eeb7cc73571ebce123a64aee4d69d889149d98"
+      },
+      "output_sha256": "83d8e7e1e3936007c0e13b04436a7f89fc366207938c2c0d0622fde2fd60674a",
+      "output_tail": "int citing an allowed id): accepted\n   origin_group decoy: ProviderFailure code=invalid_reference retryable=True diagnostics=[{'code': 'invalid_reference', 'path': 'reference_ids/constraints/claims', 'instruction': 'Use only allowed_reference_ids or declared new claim aliases.'}]\n   user alias passage_offer_a: ProviderFailure code=invalid_reference retryable=True diagnostics=[{'code': 'invalid_reference', 'path': 'reference_ids/constraints/claims', 'instruction': 'Use only allowed_reference_ids or declared new claim aliases.'}]\n   one hex char changed: ProviderFailure code=invalid_reference retryable=True diagnostics=[{'code': 'invalid_reference', 'path': 'reference_ids/constraints/claims', 'instruction': 'Use only allowed_reference_ids or declared new claim aliases.'}]\n   unknown objection_id: code=invalid_reference diagnostics=[] (worker then substitutes [{'code': code, 'path': '$'}])\n\n== E: end-to-end synthesizer citing origin_group\n   decoy on first 1 synthesis call(s): run=completed/protocol_complete; synthesis steps=[('openai', 'succeeded', 2, None)]\n      report.recommendation=None\n      synthesis attempts saved response_json=[{'error_code': 'invalid_reference'}, 'succeeded']\n      2nd synthesis request: repair=True repair_diagnostics=[{'code': 'invalid_reference', 'path': 'reference_ids/constraints/claims', 'instruction': 'Use only allowed_reference_ids or declared new claim aliases.'}] provider_of_retry=['openai']\n   decoy on first 2 synthesis call(s): run=completed_with_limitations/synthesis_unavailable; synthesis steps=[('openai', 'failed', 2, 'invalid_reference')]\n      report.recommendation=None\n      synthesis attempts saved response_json=[{'error_code': 'invalid_reference'}, {'error_code': 'invalid_reference'}]\n      2nd synthesis request: repair=True repair_diagnostics=[{'code': 'invalid_reference', 'path': 'reference_ids/constraints/claims', 'instruction': 'Use only allowed_reference_ids or declared new claim aliases.'}] provider_of_retry=['openai']"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/council/test_council_contract.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-01T16:26:33+00:00",
+      "seconds": 4.92,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "d3cf3c35b5641ca6b9be1b4bd431faa0b869f76b3b758aa9a4fea97e8a351df7",
+      "output_tail": "................                                                         [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (45 expected-failure, 1 requires-live-conformance, 231 needs-port, 55 needs-reproduction, 32 passing, 5 superseded-by-redesign); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 0\n16 passed, 2 warnings in 4.30s"
+    }
+  ]
+}

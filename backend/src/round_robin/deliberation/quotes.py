@@ -413,6 +413,9 @@ def _words(text: str, found: list[tuple[int, int, str]]) -> list[tuple[int, int,
     return [(match.start(), match.end(), match.group()) for low, high in zip(edges, edges[1:]) for match in TOKEN.finditer(text, low, high)]
 
 
+# A claim cites at most 40 calculations (LIMITS), and the C1 check of a council board (orchestration/council.py
+# _cell_evidence) verifies each quote of a cell with the texts of the calculations that cell cites.
+@lru_cache(maxsize=64)
 def _held(text: str) -> tuple[frozenset[tuple[str, str | Decimal]], frozenset[str]]:
     """What a calculation offers in support: the keys of its numerals, read as a claim's, and its words."""
     normal = _normalized(text)

@@ -1,5 +1,5 @@
-"""The check of a table of documented behaviours (``BEHAVIOURS`` in backend/tests/council/test_simulator.py and in
-test_council_behaviours.py). Not a test module: the tests import it, and it imports no test module.
+"""The check of a table of documented behaviours (``BEHAVIOURS``, in each test module that imports ``problems``). Not a test
+module: the tests import it, and it imports no test module.
 
 A ``Behaviour`` is a behaviour that a docstring or a block of ``#:`` comment lines states: ``where`` it is stated, as a
 key of ``texts``, its exact ``words``, the ``code`` that does it, as a name in a module, and the ``personas`` and the
@@ -10,7 +10,14 @@ behaviours of those names.
 block of ``#:`` comment lines, with their whitespace runs made single spaces, by key: the module's last name, then the
 names of the class and function, or of the first name the line after the comment block assigns.
 
-``problems(behaviours, titles, modules, paths)`` lists, in words, each of these that does not hold:
+``markdown_texts(path, prefix, sections)`` gives each list item and each paragraph of the ``sections`` (by their ``## ``
+headings) of the Markdown file at ``path``, with their whitespace runs made single spaces, by key: ``prefix``, the
+section's heading and the text's place in it from 1. ``quoted_texts(root, quotes)`` gives the words that ``quotes`` names
+for each key, a file under ``root`` and the words in it, and the keys whose words do not occur exactly once in their file.
+
+``problems(behaviours, titles, modules, paths, only, documents)`` lists, in words, each of these that does not hold, over
+the texts of ``modules`` and the texts that ``documents``, when given, holds by key; ``only``, when given, maps a key
+prefix of ``modules`` to the keys of that module's texts the rules read, and each such key must have a text:
 
 - each behaviour's words, and each title's (a heading or a reference, which states no behaviour), occur exactly once in
   the text at its key;
@@ -18,8 +25,8 @@ names of the class and function, or of the first name the line after the comment
 - each behaviour is named by a ``pins`` decorator of a function in one of the test modules at ``paths`` whose name starts
   with ``test_``, or with ``rule_`` in a module that has a ``test_each_rule_holds`` function to run its rules, and each name
   such a decorator gives is a behaviour;
-- each word (a run of characters that Python's ``\\w`` matches) of each text of ``modules`` lies wholly within the
-  words of a behaviour or a title at its key.
+- each word (a run of characters that Python's ``\\w`` matches) of each text of ``modules`` and ``documents`` lies wholly
+  within the words of a behaviour or a title at its key.
 """
 
 from __future__ import annotations
@@ -75,6 +82,44 @@ def texts(module) -> dict[str, str]:
     return found
 
 
+def markdown_texts(path, prefix: str, sections: tuple[str, ...]) -> dict[str, str]:
+    """Each list item and each paragraph of the ``sections`` (their ``## `` headings) of the Markdown file at ``path``, with
+    whitespace runs made single spaces, by key: ``prefix``, the section's heading and the item's place in it from 1, as
+    ``adr0029:Known limits:3``."""
+    found, section, index, current = {}, None, 0, []
+
+    def flush() -> None:
+        nonlocal current, index
+        if current and section in sections:
+            index += 1
+            found[f"{prefix}:{section}:{index}"] = normal(" ".join(current))
+        current = []
+
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if line.startswith("#"):
+            flush()
+            section, index = (line[3:].strip(), 0) if line.startswith("## ") else (None, 0)
+        elif line.startswith("- ") or not line.strip():
+            flush()
+            current = [line[2:]] if line.startswith("- ") else []
+        else:
+            current.append(line)
+    flush()
+    return found
+
+
+def quoted_texts(root, quotes: dict[str, tuple[str, str]]) -> tuple[dict[str, str], list[str]]:
+    """The text of each key of ``quotes`` (a path under ``root`` and the exact words, whitespace runs made single spaces), and
+    what does not hold: each text occurs exactly once in its file."""
+    found, wrong = {}, []
+    for key, (path, words) in quotes.items():
+        text = normal(Path(root, path).read_text(encoding="utf-8"))
+        if text.count(normal(words)) != 1:
+            wrong.append(f"{key}: its words occur {text.count(normal(words))} times in {path}")
+        found[key] = normal(words)
+    return found, wrong
+
+
 def pinned(paths) -> tuple[dict[str, tuple[str, ...]], set[str]]:
     """Each function of the modules at ``paths`` that a ``pins`` decorator marks, by its module's file name and its own name,
     with the names it gives; and the file names of the modules that have a ``test_each_rule_holds`` function."""
@@ -106,10 +151,18 @@ def _resolves(modules: dict, behaviour: Behaviour) -> bool:
     return value is not None
 
 
-def problems(behaviours: dict[str, Behaviour], titles: list[tuple[str, str]], modules: dict, paths) -> list[str]:
-    """What breaks the rules of the module's docstring; ``modules`` maps each key prefix to its module."""
+def problems(behaviours: dict[str, Behaviour], titles: list[tuple[str, str]], modules: dict, paths, only: dict[str, set[str]] | None = None,
+             documents: dict[str, str] | None = None) -> list[str]:
+    """What breaks the rules of the module's docstring; ``modules`` maps each key prefix to its module, and ``documents``,
+    when given, holds texts of documents by key (``markdown_texts``, ``quoted_texts``), which the rules read as they read a
+    module's."""
     found: list[str] = []
-    every = {key: text for module in modules.values() for key, text in texts(module).items()}
+    every = dict(documents or {})
+    for prefix, module in modules.items():
+        read = texts(module)
+        keys = set(read) if only is None or prefix not in only else set(only[prefix])
+        found += [f"{key}: only names it, but it has no text" for key in sorted(keys - set(read))]
+        every.update({key: text for key, text in read.items() if key in keys})
     spans: dict[str, list[tuple[int, int]]] = {key: [] for key in every}
     for label, where, words in [*((name, item.where, item.words) for name, item in behaviours.items()),
                                 *((f"title {index}", where, words) for index, (where, words) in enumerate(titles))]:

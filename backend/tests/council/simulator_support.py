@@ -16,6 +16,7 @@ import sys
 
 from hypothesis import strategies as st
 
+from round_robin.database.models import Run, Step
 from round_robin.deliberation.agenda import Document, EvidencePack, build_pack
 from round_robin.deliberation.board import VERDICTS, Board, Cell, Seat
 from round_robin.deliberation.decide import Change, Crux, Decision, decide
@@ -460,5 +461,5 @@ def hostile_values() -> dict[str, object]:
     subclassed = {"a Frame subclass": _SubFrame(**{item.name: getattr(frame, item.name) for item in dataclasses.fields(frame) if item.init}),
                   "an EvidencePack subclass": _SubPack(pack.items), "a SeatCard subclass": _SubCard(NEUTRAL.lens, NEUTRAL.version, NEUTRAL.text, NEUTRAL.findings)}
     unbuilt = {f"an unbuilt {kind.__name__}": object.__new__(kind) for kind in (Frame, EvidencePack, SeatCard, Decision, Reading, Truth, Script, ScriptedSeat,
-                                                                               CouncilRequest)}
+                                                                               CouncilRequest, Run, Step)}
     return {**_numbers(), **_texts(), **collections, **protocols, **subclassed, **unbuilt}

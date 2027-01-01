@@ -4810,8 +4810,8 @@
       "severity": "medium",
       "class": "b",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/register/test_register_council.py::test_a_council_meeting_runs_exactly_the_limits_its_pinned_spec_states",
       "legacy_check": null,
       "probes": [
         "probes/audit/verify/batch-complexity-metrics-6/probes/finder_probe_policy_drift.out",
@@ -4824,10 +4824,10 @@
       "location": "backend/src/round_robin/orchestration/protocol.py:10",
       "audit_status": "confirmed",
       "theme": "T1 Meeting design and decision semantics (superseded by the Council engine)",
-      "evidence": null,
+      "evidence": "Reproduced at the item's base c1936e3. The kit probe probes/audit/verify/batch-complexity-metrics-6/probes/finder_probe_policy_drift.py, run unchanged, raises AttributeError (module 'round_robin.orchestration.protocol' has no attribute 'POLICY'), because x-orchestration-control-8 replaced the POLICY dict with the registry POLICY_VERSIONS. A port of its three parts to that registry (the item's records, r1/scripts/probe_cm6_port.py) prints: of the released policy document's 12 keys, PolicyVersion reads 4 into its fields ('maximum_corrections', 'persistence_margin_seconds', 'profiles', 'version') and the other 8 are stated only to equal executor constants or retired; a changed document now has another descriptor (the probe's part 2 no longer reproduces); and, with the probe's own regular expressions, 'literal 190: 23 lines in 11 files', 'literal 90 (request bound): 6 lines in 6 files', 'literal + 25 margin: 6 lines in 5 files'. Superseded by the Council-Quick executor of rd-7-quick-executor (docs/adr/0029-council-quick-is-the-first-runnable-council.md): a council run pins a ProtocolSpec (deliberation/spec.py), and backend/tests/council/test_council_spec_use.py holds a probe for each field of ProtocolSpec and its parts, which shows council code acting on it, verifying its pin, refusing a value the executor does not apply, or checking a value the spec type binds to a code constant. The linked check runs a meeting under a released variant spec and finds its effort, output cap and time ceiling on each opening sent, finds no council module restating a spec limit (backend/tests/council/code_support.py lint), and keeps a run on its pinned spec after a new version is released. The legacy protocol module is not patched.",
       "live_check": null,
       "item_key": "rd-7-quick-executor",
-      "closed_by": null,
+      "closed_by": "rd-7-quick-executor",
       "notes": null
     },
     {
@@ -4837,8 +4837,8 @@
       "severity": "medium",
       "class": "b",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/register/test_register_council.py::test_a_council_meeting_keeps_its_state_in_typed_tables_and_adds_only_its_pin_to_the_configuration",
       "legacy_check": null,
       "probes": [
         "probes/audit/verify/batch-complexity-metrics-6/probes/read_only_keys.out",
@@ -4851,10 +4851,10 @@
       "location": "backend/src/round_robin/database/models.py:84",
       "audit_status": "confirmed",
       "theme": "T1 Meeting design and decision semantics (superseded by the Council engine)",
-      "evidence": null,
+      "evidence": "Reproduced at the item's base c1936e3 with the kit probe probes/audit/verify/batch-complexity-metrics-6/probes/run_configuration_keys.py, run unchanged on the base tree: 'Run.configuration distinct literal keys: 54', 'keys written via whole-dict assignment: 32', 'files touching Run.configuration: 22', 'whole-blob reassignments of Run.configuration: 36', with the defaults of evidence_assessments, research_summary and resolved_brief differing between call sites. Superseded by the Council-Quick executor of rd-7-quick-executor (docs/adr/0029-council-quick-is-the-first-runnable-council.md): orchestration/council_store.py CouncilRunState is the one reader of a council run's configuration in domain/, deliberation/, decision/ and orchestration/council*.py (its pin, its mode and its seats' models), and the meeting's state is rows of the council tables (frames, seats, steps with their contract and packet hash, cells, positions, quotes, decisions and protocol_specs). The linked check starts a meeting through preflight and Start, finds that preflight added only the spec's pin to the legacy configuration and changed only its protocol's name, to council-v1, and that the meeting wrote nothing to it from Start to its end, finds its decision, positions and cells as rows, and finds no council module naming a run's configuration outside CouncilRunState. The legacy pipeline's configuration is not patched.",
       "live_check": null,
       "item_key": "rd-7-quick-executor",
-      "closed_by": null,
+      "closed_by": "rd-7-quick-executor",
       "notes": null
     },
     {
@@ -7465,8 +7465,8 @@
       "severity": "medium",
       "class": "b",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/register/test_register_council.py::test_each_seat_is_sent_one_described_analysis_first_contract_that_the_worker_enforces",
       "legacy_check": null,
       "probes": [
         "probes/audit/lenses/prompt-context-engineering/probe_dump_packets.py",
@@ -7483,10 +7483,10 @@
       "location": "backend/src/round_robin/providers/base.py:51",
       "audit_status": "confirmed",
       "theme": "T2 Model contract, prompts and evidence handling (superseded by per-stage schemas, handles, quotes)",
-      "evidence": null,
+      "evidence": "Reproduced at the item's base c1936e3 with the kit probe probes/audit/verify/prompt-context-engineering-7/probe_schema.py, run unchanged: 'openai: total_properties=43 descriptions=1 validation_only=0 semantic=1', 'anthropic: ... descriptions=49 validation_only=48 semantic=1', 'google: ... descriptions=1', and the top-level order puts recommendation_option_id and audit_passed before claims and objections. Superseded by the Council-Quick executor of rd-7-quick-executor (docs/adr/0029-council-quick-is-the-first-runnable-council.md): each council seat is sent rr_opening_v1 (deliberation/schemas.py), whose schema hash the spec pins, each of whose fields carries a one-line description of its effect, and whose verdict fields come last; the scripted, simulated and HTTP adapters return the answer's text and the worker salvages it (orchestration/council_steps.py kept_opening). The linked check reads the contract and the spec, starts a meeting through preflight and Start, finds rr_opening_v1 in each packet sent, and finds that the worker dropped and recorded, for each seat, a field the contract does not have. The legacy wire schemas are not patched.",
       "live_check": null,
       "item_key": "rd-7-quick-executor",
-      "closed_by": null,
+      "closed_by": "rd-7-quick-executor",
       "notes": null
     },
     {
@@ -7619,8 +7619,8 @@
       "severity": "medium",
       "class": "b",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/register/test_register_council.py::test_a_seat_citing_an_absent_handle_keeps_its_contribution_and_packets_hold_no_decoys",
       "legacy_check": null,
       "probes": [
         "probes/audit/lenses/prompt-context-engineering/probe_packet_noise.py",
@@ -7631,10 +7631,10 @@
       "location": "backend/src/round_robin/orchestration/controller.py:137",
       "audit_status": "confirmed",
       "theme": "T2 Model contract, prompts and evidence handling (superseded by per-stage schemas, handles, quotes)",
-      "evidence": null,
+      "evidence": "Reproduced at the item's base c1936e3 with the kit probe probes/audit/verify/batch-real-llm-robustness-9/probe_f9.py, run unchanged with a 'common' module that gives it backend/tests/register/register_support.py's make_factory, seed and drain, which the kit does not hold (the item's records, r1/scripts/run_kit_probe.py --common): each of the six packets it dumps (the intake, three proposals, the synthesis and the audit) carries origin_group 'evidence_f9ccbadcd3ba8d4a6db61131655202a96045ce55' (evidence-id-shaped=True in_allowed=False), and the aliases passage_goal, passage_offer_a and passage_offer_b in its evidence text; no wire schema has an enum on an ID field; and one decoy, one alias or one changed hex character is 'ProviderFailure code=invalid_reference'. Superseded by the Council-Quick executor of rd-7-quick-executor (docs/adr/0029-council-quick-is-the-first-runnable-council.md): each seat is sent the opening packet (deliberation/packets.py) of static handles, whose contract holds an enum for each handle family, and the worker salvages each answer (deliberation/salvage.py), keeping the contribution and marking unsupported a cell whose cited handle the packet does not hold. The linked check makes a seat cite E99 and finds its opening kept, that cell unsupported and unverified, the salvage recorded, and no long hex string or handle-shaped decoy in the packets sent. The legacy validate_output is not patched.",
       "live_check": null,
       "item_key": "rd-7-quick-executor",
-      "closed_by": null,
+      "closed_by": "rd-7-quick-executor",
       "notes": null
     },
     {

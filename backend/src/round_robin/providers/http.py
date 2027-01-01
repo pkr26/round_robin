@@ -24,6 +24,7 @@ from .base import (MAX_CONTRIBUTION_FOOTPRINT, MAX_INITIAL_PACKET_BYTES, MAX_OUT
                    REASONING_TOKENS, STAGE_REQUESTS, TRUNCATION_LADDER, ProviderFailure, ProviderOutput, ProviderRequest, ProviderResult, default_effort,
                    packet_ceilings, validate_output)
 from .error_classifier import MAX_ERROR_BYTES, classify, schema_rejection
+from .scripted_council import CouncilRequest
 from .structured import ALLOWLIST_VERSION, PROFILES, allowlisted_schema, schema_digest, schema_profile
 from .transport import DeadlineHTTPTransport, preserve_primary_http_error
 
@@ -269,7 +270,18 @@ class HTTPProvider:
         digest = schema_digest(allowlisted_schema(_output_schema(), "openai-length-keywords")) if self.provider == "openai" and record else None
         return schema_profile(self.provider, self.model, record, length_schema_sha256=digest)
 
+    def _council_payload(self, request: CouncilRequest) -> tuple[str, dict, dict]:
+        """A council request's call: the packet's instructions as the instructions, its context and task as the one user
+        message, and its contract's schema (deliberation/schemas.py) through the vendor's keyword allowlist, in the request
+        layout of this adapter's legacy calls (``_body``)."""
+        from round_robin.deliberation.schemas import schema as contract_schema
+        view = request.packet()
+        schema = allowlisted_schema(contract_schema(request.contract), schema_profile(self.provider, self.model))
+        return self._body(view["instructions"], f"{view['context']}\n\n{view['task']}", schema, self.output_tokens(request), self.reasoning_effort(request))
+
     def _payload(self, request: ProviderRequest) -> tuple[str, dict, dict]:
+        if isinstance(request, CouncilRequest):
+            return self._council_payload(request)
         packet = json.dumps(request.packet(), ensure_ascii=False, separators=(",", ":"))
         # A run frozen with ROUND_ROBIN_REAL_MODEL_V0 sends each vendor only the keywords its documentation settles; any
         # other run sends the standard wire schema (gap-vendor-schema-1 and -2; docs/adr/0021).
@@ -280,7 +292,11 @@ class HTTPProvider:
             instructions += " Keep the response concise: downstream footprint is limited to 8,000 UTF-8 bytes, counted as three times canonical output bytes plus 640 bytes per claim, objection, dissent, critical defect or objection response. Preserve every material concern; use precise short statements."
         if request.repair:
             instructions += " Repair the previous invalid response using repair_diagnostics. Check JSON paths and permitted IDs. Return a complete corrected object; diagnostics grant no new evidence or permissions."
-        cap, effort = self.output_tokens(request), self.reasoning_effort(request)
+        return self._body(instructions, packet, schema, self.output_tokens(request), self.reasoning_effort(request))
+
+    def _body(self, instructions: str, packet: str, schema: dict, cap: int, effort: str | None) -> tuple[str, dict, dict]:
+        """The vendor's endpoint, headers and body for ``instructions``, the user message ``packet``, the output ``schema``,
+        the output cap and the reasoning effort (None sends none)."""
         if self.provider == "openai":
             body = {"model": self.model, "instructions": instructions, "input": [{"role": "user", "content": packet}], "max_output_tokens": cap, "store": False, "text": {"format": {"type": "json_schema", "name": "round_robin_contribution", "strict": True, "schema": schema}}}
             if effort is not None:
@@ -322,6 +338,7 @@ class HTTPProvider:
         shape = {"max_output_tokens": self.output_tokens(request), "output_token_limit": min(self.output_token_limit(), MAX_OUTPUT_TOKENS_CEILING),
                  "reasoning_effort": self.reasoning_effort(request), "reasoning_efforts": list(self.accepted_efforts())}
         start = time.monotonic()
+        council = isinstance(request, CouncilRequest)
         request_identity = None
         public_text = None
         reported_cost = None
@@ -335,7 +352,9 @@ class HTTPProvider:
                     if candidate_identity and re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", candidate_identity):
                         request_identity = candidate_identity
                     if response.status_code >= 300:
-                        self._http_failure(response, real_model_v0=request.real_model_v0)
+                        # A council request carries its contract's own schema, so a 400 that is the vendor's documented refusal
+                        # of that schema is provider_schema_rejected, as for a run frozen with ROUND_ROBIN_REAL_MODEL_V0.
+                        self._http_failure(response, real_model_v0=council or request.real_model_v0)
                     if response.headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
                         raise ProviderFailure("unsupported_response_encoding")
                     chunks = []
@@ -363,6 +382,11 @@ class HTTPProvider:
                     reported_cost = self._cost(usage)
                     text, usage = self._extract(raw)
                     public_text = text
+                    if council:
+                        # The worker salvages a council answer (orchestration/council_steps.py kept_opening); the adapter returns
+                        # its text unvalidated.
+                        output, validated_output = None, True
+                        return ProviderResult(output, reported_cost, usage, False, self.provider, actual_model, request_identity, public_text)
                     try:
                         output = ProviderOutput.model_validate_json(text)
                         validate_output(output, request)

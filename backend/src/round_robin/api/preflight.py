@@ -53,6 +53,76 @@ def run_configuration(settings, mode: str) -> dict:
     return configuration
 
 
+#: The modes a run is preflighted in (schemas/application.py PreflightRequest).
+MODES = ("simulated", "live")
+
+
+def council_configuration(settings, mode: str, depth: str) -> dict:
+    """A council run's configuration: run_configuration's, with its protocol named by the current spec of ``depth``
+    (deliberation/spec.py current_spec) and that spec's pin added. SpecError for a mode other than those of ``MODES``, or
+    a depth with no current spec."""
+    from round_robin.deliberation.spec import SpecError, current_spec
+    if type(mode) is not str or mode not in MODES:
+        raise SpecError("A run is preflighted in one of MODES")
+    spec = current_spec(depth)
+    return {**run_configuration(settings, mode), "protocol": spec.protocol_version, **spec.pin}
+
+
+def configuration_for(settings, mode: str, protocol: str | None, depth: str | None) -> dict:
+    """The configuration a run of ``protocol`` freezes: council_configuration's for council-v1 and run_configuration's for
+    None. SpecError for another protocol, or a mode other than those of ``MODES``."""
+    from round_robin.deliberation.spec import SpecError
+    if type(mode) is not str or mode not in MODES or protocol is not None and (type(protocol) is not str or protocol != "council-v1"):
+        raise SpecError("A run is preflighted in one of MODES, with the protocol council-v1 or none")
+    return run_configuration(settings, mode) if protocol is None else council_configuration(settings, mode, depth)
+
+
+def pinned_depth(configuration) -> str:
+    """The depth of the spec a council preflight's configuration pins; preflight_stale when it pins no released spec."""
+    from round_robin.deliberation.spec import SpecError, pinned_spec
+    try:
+        return pinned_spec(configuration).depth
+    except SpecError:
+        fail("preflight_stale", "Configuration changed after preflight")
+
+
+def council_input_error(draft, reuse, configuration) -> tuple[str, str] | None:
+    """The first reason a draft does not start a council meeting under ``configuration``, as a (code, message) pair, or
+    None: the configuration pins no released spec, or one the Council's executor refuses (orchestration/council.py
+    refusal), both protocol_spec_unsupported; orchestration/council_store.py CouncilRunState.seat_plans refuses that spec
+    under the configuration, as it does a model name longer than a seat holds (council_seat_unsupported); the draft
+    selects attachments or reuses a parent's items, or follows up an earlier meeting (council_input_unsupported); or its
+    brief has no Frame (domain/frame.py frame_from_brief), or its Frame's evidence pack fails to build
+    (council_brief_unsupported)."""
+    from zoneinfo import ZoneInfo
+    from round_robin.deliberation.agenda import build_pack
+    from round_robin.deliberation.spec import SpecError, pinned_spec
+    from round_robin.domain.frame import frame_from_brief
+    from round_robin.orchestration.council import refusal
+    from round_robin.orchestration.council_store import CouncilRunState, CouncilStateError
+    from round_robin.schemas.briefs import DraftBrief
+    try:
+        spec = pinned_spec(configuration)
+    except SpecError:
+        return "protocol_spec_unsupported", "This release cannot run the council protocol this meeting would pin."
+    if refusal(spec) is not None:
+        return "protocol_spec_unsupported", "This release cannot run the council protocol this meeting would pin."
+    try:
+        CouncilRunState.seat_plans(spec, configuration)
+    except CouncilStateError:
+        return "council_seat_unsupported", "A council seat takes a model name of 1 to 120 characters; configure one for each provider or start a standard meeting."
+    if draft.payload.get("selected_attachment_ids") or reuse:
+        return "council_input_unsupported", "A council meeting takes no attachments or reused items yet; deselect them or start a standard meeting."
+    if draft.parent_run_id:
+        return "council_input_unsupported", "A council meeting cannot follow up an earlier meeting yet; start it from a new meeting."
+    try:
+        frame = frame_from_brief(DraftBrief.model_validate(draft.payload))
+        build_pack(frame, (), valuation_date=utcnow().astimezone(ZoneInfo(frame.timezone)).date())
+    except ValueError as error:
+        return "council_brief_unsupported", f"The brief cannot be framed for a council meeting: {str(error)[:300]}"
+    return None
+
+
 def selected_manifest(session: Session, meeting_id: str, owner: str, brief: dict) -> list[dict]:
     manifest = []
     for input_id in brief.get("selected_attachment_ids", []):
@@ -134,7 +204,9 @@ def input_packet_error(session, meeting_id, owner, brief, manifest, reuse, *, re
 def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=Depends(require_owner), session: Session = Depends(get_db)):
     with session.begin():
         kind = "preflight"
-        command_body = body.model_dump(mode="json", exclude={"selected_parent_items"} if not body.selected_parent_items else set())
+        # selected_parent_items, protocol and depth stay out of the command body when left empty, so a legacy preflight's
+        # body holds the fields it held before protocol and depth were added.
+        command_body = body.model_dump(mode="json", exclude={name for name in ("selected_parent_items", "protocol", "depth") if not getattr(body, name)})
         prior = command_begin(session, request, owner, body.command_id, kind, {"meeting_id": meeting_id, **command_body})
         if prior:
             return prior.result
@@ -149,9 +221,14 @@ def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=D
         except ValueError:
             fail("reuse_scope_invalid", "Select exact immutable items from this draft's parent in the same meeting")
         parent_replacement = capture_parent_replacement(session, draft, owner)
-        configuration = run_configuration(request.app.state.settings, body.mode)
+        if body.protocol is not None and not request.app.state.settings.council:
+            fail("council_disabled", "Council meetings are off in this deployment (ROUND_ROBIN_COUNCIL)", 409)
+        configuration = configuration_for(request.app.state.settings, body.mode, body.protocol, body.depth)
         blockers, warnings = [], []
-        packet_error = input_packet_error(session, meeting_id, owner, draft.payload, manifest, reuse, real_model_v0=run_uses_real_model_v0(configuration))
+        if body.protocol is not None:
+            packet_error = council_input_error(draft, reuse, configuration)
+        else:
+            packet_error = input_packet_error(session, meeting_id, owner, draft.payload, manifest, reuse, real_model_v0=run_uses_real_model_v0(configuration))
         if packet_error:
             blockers.append(packet_error[1])
         if body.mode == "live" and not configuration.get("funded"):
@@ -159,9 +236,9 @@ def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=D
         if policies and any(policy.spending_locked for policy in policies):
             blockers.append("Operator or owner spending policy is locked; configure funding and explicitly unlock before Start.")
         candidates = [option for option in draft.payload["options"] if option["role"] == "candidate"]
-        if len(candidates) < 2 or draft.payload.get("horizon_months") is None:
+        if body.protocol is None and (len(candidates) < 2 or draft.payload.get("horizon_months") is None):
             warnings.append("An intake confirmation will be required before proposals; missing facts remain unknown.")
-        if not any(option["role"] == "status_quo" for option in draft.payload["options"]):
+        if body.protocol is None and not any(option["role"] == "status_quo" for option in draft.payload["options"]):
             warnings.append("No status-quo option was supplied; intake must consider keeping or deferring the current approach.")
         now = utcnow()
         payload = {"id": new_id("preflight"), "meeting_id": meeting_id, "draft_revision": draft.revision, "draft_hash": canonical_hash(draft.payload), "configuration_hash": canonical_hash(configuration), "fingerprint": canonical_hash({"brief": draft.payload, "inputs": manifest, "configuration": configuration}), "input_manifest": manifest, "recipients": PROVIDERS, "approved_public_terms": draft.payload["public_research_terms"], "public_research": {"recipient": "Brave Search" if configuration.get("research", {}).get("enabled") else None, "approved_public_region": configuration.get("research", {}).get("approved_public_region", ""), "enabled": bool(configuration.get("research", {}).get("enabled")), "query_templates": ["comparison_v1", "costs_v1", "counterevidence_v1"]}, "protocol": configuration["protocol"], "mode": body.mode, "limits": configuration["limits"], "finish_policy": configuration["finish_policy"], "configuration": configuration, "created_at": now.isoformat(), "expires_at": (now + timedelta(minutes=10)).isoformat(), "initial_admission_window_minutes": 30, "consumed_by_run_id": None, "blockers": blockers, "warnings": warnings, "paid_access_enabled": configuration.get("funded", False)}
@@ -194,7 +271,11 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
             fail("preflight_expired", "The ten-minute preflight expired; review a fresh preflight")
         if draft.revision != body.expected_draft_revision or row.draft_revision != draft.revision or row.draft_hash != canonical_hash(draft.payload):
             fail("preflight_stale", "Draft changed after preflight; review it again")
-        if row.configuration_hash != canonical_hash(run_configuration(request.app.state.settings, row.payload["mode"])):
+        council = row.payload.get("protocol") == "council-v1"
+        if council and not request.app.state.settings.council:
+            fail("council_disabled", "Council meetings are off in this deployment (ROUND_ROBIN_COUNCIL)", 409)
+        if row.configuration_hash != canonical_hash(configuration_for(request.app.state.settings, row.payload["mode"], row.payload.get("protocol") if council else None,
+                                                                      pinned_depth(row.payload["configuration"]) if council else None)):
             fail("preflight_stale", "Configuration changed after preflight")
         if row.payload["input_manifest"] != selected_manifest(session, meeting_id, owner, draft.payload):
             fail("input_scope_invalid", "Selected inputs changed after preflight")
@@ -205,8 +286,11 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
                 raise ClaimRejected("Parent selection changed after preflight")
         except ValueError:
             fail("reuse_scope_invalid", "Selected parent content changed after preflight; review it again")
-        packet_error = input_packet_error(session, meeting_id, owner, draft.payload, row.payload["input_manifest"], accepted_reuse,
-                                          real_model_v0=run_uses_real_model_v0(row.payload["configuration"]))
+        if council:
+            packet_error = council_input_error(draft, accepted_reuse, row.payload["configuration"])
+        else:
+            packet_error = input_packet_error(session, meeting_id, owner, draft.payload, row.payload["input_manifest"], accepted_reuse,
+                                              real_model_v0=run_uses_real_model_v0(row.payload["configuration"]))
         if packet_error:
             fail(*packet_error)
         if row.payload["blockers"]:

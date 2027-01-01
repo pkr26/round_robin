@@ -97,7 +97,7 @@ class PreflightView(Contract):
     recipients: list[Literal["openai", "anthropic", "google"]] = Field(min_length=3, max_length=3)
     approved_public_terms: list[PublicTerm] = Field(max_length=8)
     public_research: PublicResearchView
-    protocol: Literal["independent_review_provisional"]
+    protocol: Literal["independent_review_provisional", "council-v1"]
     mode: Literal["simulated", "live"]
     limits: Limits
     finish_policy: FinishPolicy

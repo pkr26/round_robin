@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "entry": "complexity-metrics-6",
+  "status": "superseded-by-redesign",
+  "test": "backend/tests/register/test_register_council.py::test_a_council_meeting_runs_exactly_the_limits_its_pinned_spec_states",
+  "legacy_check": null,
+  "closed_by": "rd-7-quick-executor",
+  "inputs": {
+    "sha256": "650a56669c510e870ec39a0b3a964dc7391ef75d3929cd4f4dca79c9b260128d",
+    "files": 1393
+  },
+  "recorded_at": "2027-01-01T16:26:07+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_council.py::test_a_council_meeting_runs_exactly_the_limits_its_pinned_spec_states"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-01T16:25:50+00:00",
+      "seconds": 4.434,
+      "nodes": {
+        "backend/tests/register/test_register_council.py::test_a_council_meeting_runs_exactly_the_limits_its_pinned_spec_states": "passed"
+      },
+      "files": {},
+      "output_sha256": "af4ec59456c4aee76e9e0dc21980ed2c372e3f35cfaa15ff6066870d34133fbd",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (45 expected-failure, 1 requires-live-conformance, 231 needs-port, 55 needs-reproduction, 32 passing, 5 superseded-by-redesign); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 3.88s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "literal 190: 23 lines in 11 files",
+        "--require",
+        "literal 90 (request bound): 6 lines in 6 files",
+        "--require",
+        "literal + 25 margin: 6 lines in 5 files",
+        ".rr-probes/probe_cm6_port.py",
+        "<repo>"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-01T16:25:55+00:00",
+      "seconds": 0.254,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "3a1301a277257defd0813c2b95e4d3269a903bbd28f5c0d1aa41a97adb9b1f35",
+        "<repo>/.rr-probes/probe_cm6_port.py": "66a7e021f59e59872cc2a413a1ab1514e8c91b703430295a0b4d079c1bfa3397"
+      },
+      "output_sha256": "750a70be9ccfca2d267b938f51b30e2203c937cd504d4089d8ab8948a97457f9",
+      "output_tail": "    backend/src/round_robin/orchestration/protocol.py:334\n    backend/src/round_robin/orchestration/protocol.py:343\n    backend/src/round_robin/orchestration/protocol.py:352\n    backend/src/round_robin/orchestration/protocol.py:367\n    backend/src/round_robin/orchestration/protocol.py:390\n    backend/src/round_robin/orchestration/policies.py:74\n    backend/src/round_robin/orchestration/policies.py:166\n    backend/src/round_robin/api/preflight.py:24\n    backend/src/round_robin/worker/tasks.py:167\n    backend/src/round_robin/worker/image_tasks.py:66\n    experiments/runner.py:323\nliteral 90 (request bound): 6 lines in 6 files\n    backend/src/round_robin/research/service.py:43\n    backend/src/round_robin/providers/images.py:312\n    backend/src/round_robin/api/preflight.py:181\n    backend/src/round_robin/worker/research_tasks.py:6\n    backend/src/round_robin/worker/image_tasks.py:304\n    experiments/study_runner.py:481\nliteral + 25 margin: 6 lines in 5 files\n    backend/src/round_robin/visual/iterations.py:88\n    backend/src/round_robin/visual/iterations.py:90\n    backend/src/round_robin/worker/image_tasks.py:67\n    experiments/study_runner.py:481\n    experiments/runner.py:323\n    experiments/adapters.py:63"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "<kit>/probes/audit/verify/batch-complexity-metrics-6/probes/finder_probe_policy_drift.py"
+      ],
+      "expect": "non-zero exit",
+      "exit_status": 1,
+      "started_at": "2027-01-01T16:25:55+00:00",
+      "seconds": 0.205,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "3a1301a277257defd0813c2b95e4d3269a903bbd28f5c0d1aa41a97adb9b1f35",
+        "<kit>/probes/audit/verify/batch-complexity-metrics-6/probes/finder_probe_policy_drift.py": "8293f8f29619f51f1348537a0ad89d99ffd7ea2d006c9148e95a8a5b5ad8d2e2"
+      },
+      "output_sha256": "1f52be62ff442c48df4f8b7a7e79feb6c583f69dc48448712b9ff1ed0240c284",
+      "output_tail": "Traceback (most recent call last):\n  File \"<repo>/.rr-probes/run_kit_probe.py\", line 81, in <module>\n    runpy.run_path(str(probe), run_name=\"__main__\")\n  File \"<frozen runpy>\", line 287, in run_path\n  File \"<frozen runpy>\", line 98, in _run_module_code\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"<repo>/.rr-fast/recording/kit-probe-rd7-7l_4vjay/finder_probe_policy_drift.py\", line 31, in <module>\n    print(\"POLICY keys declared:\", sorted(protocol.POLICY))\n                                          ^^^^^^^^^^^^^^^\nAttributeError: module 'round_robin.orchestration.protocol' has no attribute 'POLICY'\nrun_kit_probe: the probe raised AttributeError: module 'round_robin.orchestration.protocol' has no attribute 'POLICY'"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/council/test_council_spec_use.py",
+        "backend/tests/council/test_quick_e2e.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-01T16:25:55+00:00",
+      "seconds": 11.201,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "60251d83a23ab4c340af3cc59438b7a4a5ec9df8f716c9f4c277f74fdfe167e6",
+      "output_tail": "...................................................                      [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (45 expected-failure, 1 requires-live-conformance, 231 needs-port, 55 needs-reproduction, 32 passing, 5 superseded-by-redesign); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 0\n51 passed, 2 warnings in 9.88s"
+    }
+  ]
+}

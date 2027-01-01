@@ -15,6 +15,10 @@ TERMINAL = {"completed", "completed_with_limitations", "failed", "cancelled"}
 #: (``check_eligible(receipt=True)``); and the run resumes when the operator clears the gate, or ends at its own active
 #: deadline (docs-eng-failure-ops-2; docs/adr/0004, 0006).
 PAUSES = frozenset({"dispatch_paused", "durability_compromised"})
+#: The delay of the advance that orchestration/controller.py advance_run and orchestration/council.py advance queue for a
+#: run that admission could not take yet; when the outbox already holds a pending or published advance of the run,
+#: database/services.py enqueue keeps that one instead.
+ADMISSION_RETRY = timedelta(seconds=5)
 # Text admission and provider capacity read text calls only. An optional subsystem's work (the visual workspace's
 # image and critique calls, quarantined under D2) never holds or delays text capacity, whatever its saved state, and
 # waits for text calls instead (worker/image_tasks.py _capacity). So a deleted design's tombstone, or an image call in
@@ -57,12 +61,19 @@ def check_eligible(session, run, *, receipt=False):
     # (orchestration-control-8; docs/adr/0013).
     if not verify_policy(run.configuration):
         raise BudgetDenied("discussion_policy_incompatible")
+    from round_robin.deliberation.spec import verify_spec
+    from .council_store import is_council
+    # A council run must pin a released protocol spec exactly (deliberation/spec.py; docs/adr/0028).
+    if is_council(run.configuration) and not verify_spec(run.configuration):
+        raise BudgetDenied("protocol_spec_incompatible")
     from round_robin.operations.durability import gate_spending_pause, marker_pending
     if not receipt and marker_pending(session=session):
         raise BudgetDenied("durability_compromised")
     from .configuration import verify_frozen_briefs, verify_frozen_configuration, verify_saved_discussion
     verify_frozen_briefs(run)
-    verify_saved_discussion(session, run)
+    if not is_council(run.configuration):
+        # The legacy discussion ledger; a council run keeps none, and its executor checks its own contributions' seals.
+        verify_saved_discussion(session, run)
     verify_frozen_configuration(run)
     meeting = session.get(Meeting, run.meeting_id)
     if not meeting or meeting.deleted_at:

@@ -1421,6 +1421,19 @@ def test_calculations_are_a_tuple_or_list_of_at_most_40_texts_of_at_most_200000_
         verify(**valid("calculations", ("a" * 200_001,)))
 
 
+def test_a_calculation_text_cited_again_is_read_from_a_cache_of_64_texts():
+    """rd-7 (rd-3's follow-up): a calculation's numerals and words are read once, and a later quote that cites the same
+    text takes them from a cache of 64 texts, so 40 calculations cited by three quotes are read 40 times, not 120."""
+    from round_robin.deliberation import quotes
+    calculations = tuple(f"{index},000 units at {index}.5 each" for index in range(1, 41))
+    quotes._held.cache_clear()
+    for _ in range(3):
+        assert verify("The installation of the system is included", "The installation of the system is included in the offer.",
+                      "It costs 7,777.", calculations) == NUMBERS_MISSING
+    info = quotes._held.cache_info()
+    assert (info.misses, info.hits, info.maxsize) == (40, 80, 64)
+
+
 @pytest.mark.parametrize("text", UNSTORABLE_VALUES, ids=UNSTORABLE_IDS)
 @pytest.mark.parametrize("argument", ["quote", "passage", "claim", "calculations"])
 def test_text_with_a_nul_character_or_a_surrogate_code_point_is_refused(argument, text):

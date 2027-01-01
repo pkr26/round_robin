@@ -258,3 +258,33 @@ def read_runtime_report(session, row) -> dict:
         return report.model_dump(mode="json")
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         raise UnreadableReport("Saved report could not be safely read at its original version and cutoff") from None
+
+
+def read_council_report(session, row) -> dict:
+    """Read a council run's saved report version (orchestration/council.py KIND) as it was published, or raise
+    UnreadableReport: its seal and the contributions committed by its cutoff are checked first (verify_saved_report),
+    then its kind and its identity, version and cutoff against its row, and then each contribution that its
+    computed_from_step_ids names, a list of distinct step IDs of the run, against the run's journal (reports/integrity.py
+    verify_contributions)."""
+    from round_robin.orchestration.council import KIND
+    verify_saved_report(session, row)
+    content = row.content
+    if not isinstance(content, dict) or content.get("kind") != KIND or any(content.get(key) != getattr(row, key) for key in ("id", "run_id", "version", "event_cutoff")):
+        raise UnreadableReport("Saved council report identity, version and cutoff must match its immutable record")
+    named = content.get("computed_from_step_ids")
+    if type(named) is not list or not all(type(item) is str for item in named):
+        raise UnreadableReport(integrity.INTEGRITY_FAILED)
+    try:
+        # One step for each name: a name repeated, missing or of another run finds fewer steps than names.
+        steps = list(session.scalars(select(Step).where(Step.run_id == row.run_id, Step.id.in_(sorted(named)))))
+        if len(steps) != len(named):
+            raise integrity.IntegrityFailure("committed_step_missing")
+        integrity.verify_contributions(session, row.run_id, steps)
+    except (ValueError, TypeError, RecursionError):
+        # A contribution that does not verify (IntegrityFailure, a ValueError), or a stored value of its step that does
+        # not decode as it is read.
+        raise UnreadableReport(integrity.INTEGRITY_FAILED) from None
+    try:
+        return deepcopy(content)
+    except RecursionError:
+        raise UnreadableReport("Saved council report nesting exceeds supported limits") from None

@@ -1,7 +1,7 @@
 # ADR 0024: The Council's answer is a computed, evidence-gated vote (board-decision-v2)
 
 - Status: accepted, 2026-12-17 (work item rd-2-decide-rule; IMPROVEMENT_PLAN 2.6, 2.8, 2.11, 3.1, 6 A1.1 and A1.7; owner decision D1). It closes no finding by itself: a finding closes only on a runnable Council path (rd-7 onwards).
-- Scope: the new packages `domain/` (`frame.py`, `money.py`, `calculator.py`), `deliberation/` (`board.py`, `eliminate.py`, `vote.py`, `decide.py`) and `decision/` (`readiness.py`), and their tests in `backend/tests/council/`. Nothing calls them yet, so no meeting, report or export changes.
+- Scope: the new packages `domain/` (`frame.py`, `money.py`, `calculator.py`), `deliberation/` (`board.py`, `eliminate.py`, `vote.py`, `decide.py`) and `decision/` (`readiness.py`), and their tests in `backend/tests/council/`. Nothing calls them yet, so no meeting, report or export changes. (Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md): a Council-Quick meeting now calls them.)
 
 ## Context
 
@@ -61,4 +61,4 @@ In the legacy pipeline one synthesizer's pick is the answer. At this item's base
   The three packages have full line and branch coverage there and form three new coverage groups.
 - `domain/frame.py`, `deliberation/board.py`, `deliberation/decide.py`, `deliberation/eliminate.py`, `deliberation/vote.py` and `decision/readiness.py` each name their interface in `__all__`. `backend/tests/council/test_board.py` checks that each function and public method that one of these modules names and defines itself returns, or raises InvalidFrame or InvalidBoard, for each SIZED and TYPED value of each of its arguments. The legacy readiness core that `decision/readiness.py` also names, and the code that `domain/money.py` and `domain/calculator.py` re-export, are the legacy objects themselves (`test_harvested_core.py`), outside that check. The sized tables of `test_frame.py` and `test_board.py` sweep every constructor argument of each part of a Frame and a Board with the same values.
 - The lead's scenario after calculation-readiness-8 is a table test: a must-have that does not apply to one option counts as met in the computed decision and in the legacy cost ranking, and both say so in a scope note.
-- Legacy meetings, reports, exports and Tier 0 are unchanged: no product path calls the new packages yet. rd-3 adds the evidence pack and `frame_from_brief`, rd-6 the tables, rd-7 the first runnable Council meeting, and rd-8 and rd-9 re-run these properties end to end.
+- Legacy meetings, reports, exports and Tier 0 are unchanged: no product path calls the new packages yet. rd-3 adds the evidence pack and `frame_from_brief`, rd-6 the tables, rd-7 the first runnable Council meeting, and rd-8 and rd-9 re-run these properties end to end. (Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md): a Council-Quick meeting now calls these packages.)

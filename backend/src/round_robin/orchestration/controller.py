@@ -17,7 +17,7 @@ from round_robin.providers.base import PROVIDERS
 from round_robin.reports import integrity
 from round_robin.reports.read_adapters import read_stored_evidence
 from round_robin.schemas.briefs import DraftBrief, deadline_requirement_description, quote_facts
-from .admission import PAUSES, TERMINAL, admit_run, capacity_delay_seconds, check_eligible
+from .admission import ADMISSION_RETRY, PAUSES, TERMINAL, admit_run, capacity_delay_seconds, check_eligible
 from .budget import BudgetDenied, _exact_money, _policy_checks, amount, aware, checked_finish_hold, freeze_active, validate_run_ledger, operations_exposure, release_unused_finish, remaining_active
 from .reporting import build_invalid_brief_report, build_report
 from .protocol import UNSENT_STATUSES, correction_required, mandatory_tail_seconds, next_stage, pinned_policy, unsent_proposals_cut
@@ -363,6 +363,12 @@ def _reserve_correction(session, run):
 
 @_exact_money
 def finalize_run(session, run, *, reason=None, status=None):
+    from .council_store import is_council
+    if is_council(run.configuration):
+        # A council run ends through the Council's executor; the legacy report below is not built for one.
+        from .council import finalize
+        finalize(session, run, reason=reason, status=status)
+        return
     meeting = session.get(Meeting, run.meeting_id)
     if not meeting or meeting.deleted_at:
         # A deletion reconciler owns purging. No late report materialization.
@@ -645,6 +651,12 @@ def _cut_unsent_proposals(session, run, steps):
 
 
 def advance_run(session, run):
+    from .council_store import is_council
+    if is_council(run.configuration):
+        # A council run's transition is the Council's executor; the legacy stage chain below does not run for one.
+        from .council import advance
+        advance(session, run)
+        return
     if run.status == "cancel_requested":
         finalize_cancelled_safely(session, run)
         return
@@ -652,7 +664,7 @@ def advance_run(session, run):
         return
     try:
         if not admit_run(session, run):
-            enqueue(session, run, due_at=utcnow() + timedelta(seconds=5))
+            enqueue(session, run, due_at=utcnow() + ADMISSION_RETRY)
             return
         check_eligible(session, run)
         # Every transition reads the limits of the protocol version the run pinned at preflight, which check_eligible has

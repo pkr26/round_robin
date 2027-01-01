@@ -139,6 +139,10 @@ def attest_inputs(run_id: str, body: ScopedAssessmentCommand, request: Request, 
         if prior:
             return prior.result
         run = owned_run(session, run_id, owner, lock=True)
+        from .events import council_run
+        if council_run(run):
+            # A council meeting's owner attestations recompute its decision, which is a later step's (rd-9).
+            fail("council_attestations_unsupported", "Owner attestations are not taken for a council meeting yet", 409)
         if run.version != body.expected_run_version:
             fail("run_version_conflict", "Reopen the current run before recording an attestation")
         if run.status not in {"completed", "completed_with_limitations", "failed", "cancelled"}:

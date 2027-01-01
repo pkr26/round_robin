@@ -1,7 +1,7 @@
 # ADR 0026: Each stage answers a static, hash-pinned contract, and salvage keeps what it can
 
 - Status: accepted, 2026-12-19 (work item rd-4-stage-contracts; IMPROVEMENT_PLAN 2.4 R1, 4.2 and 4.4). It closes no finding by itself: a finding closes only on a runnable Council path (rd-7 onwards).
-- Scope: the new modules `deliberation/schemas.py`, `salvage.py`, `diagnostics.py` and `packets.py`, the title of a fact's item in `deliberation/agenda.py`, and their tests in `backend/tests/council/`. No product path calls them yet.
+- Scope: the new modules `deliberation/schemas.py`, `salvage.py`, `diagnostics.py` and `packets.py`, the title of a fact's item in `deliberation/agenda.py`, and their tests in `backend/tests/council/`. No product path calls them yet. (Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md): a Council-Quick meeting now calls them.)
 
 ## Context
 

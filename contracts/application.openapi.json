@@ -2477,6 +2477,88 @@
         }
       }
     },
+    "/api/runs/{run_id}/decision": {
+      "get": {
+        "summary": "Decision",
+        "operationId": "decision_api_runs__run_id__decision_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Decision Api Runs  Run Id  Decision Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/board": {
+      "get": {
+        "summary": "Board",
+        "operationId": "board_api_runs__run_id__board_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Board Api Runs  Run Id  Board Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sample": {
       "get": {
         "summary": "Read Sample",
@@ -8177,6 +8259,30 @@
             "type": "array",
             "maxItems": 24,
             "title": "Selected Parent Items"
+          },
+          "protocol": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "council-v1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protocol"
+          },
+          "depth": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "quick"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depth"
           }
         },
         "additionalProperties": false,
@@ -8293,7 +8399,10 @@
           },
           "protocol": {
             "type": "string",
-            "const": "independent_review_provisional",
+            "enum": [
+              "independent_review_provisional",
+              "council-v1"
+            ],
             "title": "Protocol"
           },
           "mode": {

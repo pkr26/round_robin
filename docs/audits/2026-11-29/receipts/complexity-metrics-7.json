@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "entry": "complexity-metrics-7",
+  "status": "superseded-by-redesign",
+  "test": "backend/tests/register/test_register_council.py::test_a_council_meeting_keeps_its_state_in_typed_tables_and_adds_only_its_pin_to_the_configuration",
+  "legacy_check": null,
+  "closed_by": "rd-7-quick-executor",
+  "inputs": {
+    "sha256": "650a56669c510e870ec39a0b3a964dc7391ef75d3929cd4f4dca79c9b260128d",
+    "files": 1393
+  },
+  "recorded_at": "2027-01-01T16:26:20+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/register/test_register_council.py::test_a_council_meeting_keeps_its_state_in_typed_tables_and_adds_only_its_pin_to_the_configuration"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-01T16:26:07+00:00",
+      "seconds": 2.912,
+      "nodes": {
+        "backend/tests/register/test_register_council.py::test_a_council_meeting_keeps_its_state_in_typed_tables_and_adds_only_its_pin_to_the_configuration": "passed"
+      },
+      "files": {},
+      "output_sha256": "2abea596576a99e6d831e16b2480033cd344efdc9223c574cf9c316268bf4f8c",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (45 expected-failure, 1 requires-live-conformance, 231 needs-port, 55 needs-reproduction, 32 passing, 5 superseded-by-redesign); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 0\n1 passed, 2 warnings in 2.39s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "Run.configuration distinct literal keys: 54",
+        "--require",
+        "keys written via whole-dict assignment: 32",
+        "--require",
+        "whole-blob reassignments of Run.configuration: 36",
+        "<kit>/probes/audit/verify/batch-complexity-metrics-6/probes/run_configuration_keys.py",
+        "<repo>"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-01T16:26:10+00:00",
+      "seconds": 0.294,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "3a1301a277257defd0813c2b95e4d3269a903bbd28f5c0d1aa41a97adb9b1f35",
+        "<kit>/probes/audit/verify/batch-complexity-metrics-6/probes/run_configuration_keys.py": "0a942098f28bef95819b30de5a5069e6143ecd422f3117c6f31ac46aaf4de019"
+      },
+      "output_sha256": "375e32514df2cf6b69f0003360632945ae391998f6f9e88f6c18136a0f08835d",
+      "output_tail": "run_kit_probe: the probe itself exited 0\nRun.configuration distinct literal keys: 54\n  keys written via whole-dict assignment: 32\n  files touching Run.configuration: 23\n  whole-blob reassignments of Run.configuration: 36\n  files with reassignments: 8\n\nkeys whose .get() default differs between call sites:\n  evidence_assessments: ['None', '[]']\n  research_summary: [\"{'status': 'not_requested', 'queries': 0, 'pages': 0}\", '{}']\n  resolved_brief: ['run.input_snapshot', '{}']"
+    },
+    {
+      "role": "check",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "backend/tests/council/test_council_state.py",
+        "backend/tests/council/test_council_executor_behaviours.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-01T16:26:10+00:00",
+      "seconds": 10.1,
+      "nodes": {},
+      "files": {},
+      "output_sha256": "5f98d94628ad535e45349d05786da1494b8d23746f9d6d6b98522bdbe3413aaa",
+      "output_tail": "....................................................                     [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (45 expected-failure, 1 requires-live-conformance, 231 needs-port, 55 needs-reproduction, 32 passing, 5 superseded-by-redesign); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 0\n52 passed, 2 warnings in 9.23s"
+    }
+  ]
+}

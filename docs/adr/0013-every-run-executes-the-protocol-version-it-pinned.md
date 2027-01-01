@@ -1,6 +1,6 @@
 # ADR 0013: Every run executes the protocol version it pinned
 
-- Status: accepted, 2026-12-15 (work item x-orchestration-control-8, the audit's fix #18: orchestration-control-8)
+- Status: accepted, 2026-12-15 (work item x-orchestration-control-8, the audit's fix #18: orchestration-control-8). (Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md): a council run pins this version too and admission checks it, but it executes the protocol spec it pins ([ADR 0028](0028-each-council-run-pins-an-immutable-protocol-spec-and-council-state-lives-in-constrained-tables.md)) through `orchestration/council.py` and keeps no discussion ledger.)
 - Scope: `orchestration/protocol.py` (`PolicyVersion`, `POLICY_VERSIONS`, `CURRENT_POLICY_VERSION`, `LEGACY_POLICY_VERSION`, `EXECUTOR_LIMITS`, `policy_descriptor`, `verify_policy`, `pinned_policy` and every decision that reads a limit); `research/discussion.py` (`OPENING_RULES`, `_openings`); the callers in `orchestration/controller.py`, `orchestration/budget.py`, `orchestration/policies.py`, `orchestration/configuration.py`, `schemas/provider_configuration.py`, `worker/tasks.py`, `research/service.py`, `api/preflight.py` and `api/events.py` (IMPROVEMENT_PLAN 3.5, 7.4 fix #18, risk 9; Milestone M2)
 
 ## Context

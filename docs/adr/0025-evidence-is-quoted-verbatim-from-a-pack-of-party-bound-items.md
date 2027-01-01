@@ -1,7 +1,7 @@
 # ADR 0025: Evidence is quoted verbatim from a pack of handled, party-bound items
 
 - Status: accepted, 2026-12-18 (work item rd-3-evidence-quotes; IMPROVEMENT_PLAN 2.7, 3.1 and 4.4). It closes no finding by itself: a finding closes only on a runnable Council path (rd-7 onwards).
-- Scope: the new modules `deliberation/quotes.py` and `deliberation/agenda.py`, `frame_from_brief` in `domain/frame.py`, and their tests in `backend/tests/council/`. No product path calls them yet.
+- Scope: the new modules `deliberation/quotes.py` and `deliberation/agenda.py`, `frame_from_brief` in `domain/frame.py`, and their tests in `backend/tests/council/`. No product path calls them yet. (Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md): a Council-Quick meeting now calls them.)
 
 ## Context
 

@@ -1,7 +1,7 @@
 # ADR 0027: Scripted seats write the Council's answers offline, behind the worker's adapter interface
 
 - Status: accepted, 2026-12-19 (work item rd-5-scripted-seats; IMPROVEMENT_PLAN 3.2, 4.4 and 6 Phase 1, "scripted and adversarial personas"). It closes no finding by itself: a finding closes only on a runnable Council path (rd-7 onwards).
-- Scope: the new modules `deliberation/scripts.py`, `deliberation/simulator.py` and `providers/scripted_council.py`, and their tests (`backend/tests/council/test_simulator.py` with `simulator_support.py`, and `backend/tests/providers/test_adapter_registry_conformance.py` with `adapter_conformance.py`). No product path calls them yet.
+- Scope: the new modules `deliberation/scripts.py`, `deliberation/simulator.py` and `providers/scripted_council.py`, and their tests (`backend/tests/council/test_simulator.py` with `simulator_support.py`, and `backend/tests/providers/test_adapter_registry_conformance.py` with `adapter_conformance.py`). No product path calls them yet. (Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md): a Council-Quick meeting now calls them.)
 
 ## Context
 

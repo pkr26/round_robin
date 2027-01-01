@@ -163,8 +163,9 @@ def create_app(database_url: str | None = None, *, settings: Settings | None = N
         record_storage_failure(session_factory, exception, artifact_directory=configuration.artifact_directory, control_directory=configuration.durability_control_directory)
         return JSONResponse({"error": {"code": "storage_unavailable", "message": "Storage could not be confirmed; reconcile the original action before retrying", "retry_scope": "original_command", "command_outcome": "unknown"}}, status_code=503)
 
-    from .api import artifacts, assessments, commands, drafts, events, hosted, preflight, reuse, visual
-    for router in (commands.router, drafts.router, events.router, preflight.router, artifacts.router, hosted.router, reuse.router, visual.router, assessments.router):
+    from .api import artifacts, assessments, commands, council_views, drafts, events, hosted, preflight, reuse, visual
+    for router in (commands.router, drafts.router, events.router, preflight.router, artifacts.router, hosted.router, reuse.router, visual.router, assessments.router,
+                   council_views.router):
         application.include_router(router)
 
     @application.get("/api/sample", response_model=SampleBundle)

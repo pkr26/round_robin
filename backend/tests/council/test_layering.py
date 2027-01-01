@@ -13,7 +13,9 @@ A standard-library AST walk stands in for import-linter, ruff's C901 and a line 
   limits (FOOTPRINT: contribution_footprint, MAX_CONTRIBUTION_FOOTPRINT, MAX_INITIAL_PACKET_BYTES and MAX_PACKET_BYTES) as
   a name, an attribute, an imported name or a string (IMPROVEMENT_PLAN 4.2: tokens, not bytes);
 - every function in the three packages has cyclomatic complexity at most 15 and at most 60 lines, and every file there
-  has at most 600 lines.
+  has at most 600 lines; so does each module of the Council-Quick executor (COUNCIL_MODULES), and each function that
+  this item adds to a legacy module, with the run view it changes (COUNCIL_FUNCTIONS), each named one by one
+  (rd-7-quick-executor).
 
 The import rules are one table (RULES): the product test reads it, and hand-written trees at the real package paths
 break each rule in each package it constrains and for each name it forbids (BROKEN), so a misspelt package or name in a
@@ -57,6 +59,13 @@ RULES = {
 }
 #: The legacy byte limits on contributions and packets (providers/base.py), which the Council replaces with token budgets.
 FOOTPRINT = ("contribution_footprint", "MAX_CONTRIBUTION_FOOTPRINT", "MAX_INITIAL_PACKET_BYTES", "MAX_PACKET_BYTES")
+#: The modules of the Council-Quick executor outside the three packages, and the functions this item adds to legacy
+#: modules, with run_view, by their path under round_robin/ and qualified name (rd-7-quick-executor; IMPROVEMENT_PLAN 6 A1.7).
+COUNCIL_MODULES = ("orchestration/council.py", "orchestration/council_store.py", "orchestration/council_steps.py", "api/council_views.py")
+COUNCIL_FUNCTIONS = {"worker/tasks.py": ("council_claim", "council_receipt", "_fail_council_opening"), "reports/read_adapters.py": ("read_council_report",),
+                     "api/events.py": ("council_run", "council_validity", "_certified", "_report_readiness", "current_report_row", "run_view"),
+                     "api/preflight.py": ("council_configuration", "configuration_for", "pinned_depth", "council_input_error"),
+                     "providers/http.py": ("HTTPProvider._council_payload", "HTTPProvider._body"), "schemas/application.py": ("PreflightRequest.council_pair",)}
 
 
 # --- the checker ------------------------------------------------------------------------------------------------------
@@ -184,6 +193,39 @@ def budgets(root: Path, packages: tuple[str, ...]) -> list[str]:
     return found
 
 
+def _over(name: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    lines, score = node.end_lineno - node.lineno + 1, complexity(node)
+    return [f"{name}: complexity {score}, {lines} lines"] if lines > MAX_FUNCTION_LINES or score > MAX_COMPLEXITY else []
+
+
+def defined(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    """The module's functions and its classes' methods, by qualified name."""
+    found = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found[node.name] = node
+        elif isinstance(node, ast.ClassDef):
+            found.update({f"{node.name}.{item.name}": item for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))})
+    return found
+
+
+def council_budgets(root: Path) -> list[str]:
+    """Every function over the complexity or length budget, and every file over the length budget, of COUNCIL_MODULES, and
+    every function of COUNCIL_FUNCTIONS over the budget or missing, under ``root``."""
+    found = []
+    for relative in COUNCIL_MODULES:
+        source = (root / "round_robin" / relative).read_text(encoding="utf-8")
+        if len(source.splitlines()) > MAX_FILE_LINES:
+            found.append(f"{relative}: {len(source.splitlines())} lines")
+        found += [problem for node in ast.walk(ast.parse(source)) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  for problem in _over(f"{relative}:{node.name}", node)]
+    for relative, names in COUNCIL_FUNCTIONS.items():
+        functions = defined(ast.parse((root / "round_robin" / relative).read_text(encoding="utf-8")))
+        found += [f"{relative}:{name}: missing" for name in names if name not in functions]
+        found += [problem for name in names if name in functions for problem in _over(f"{relative}:{name}", functions[name])]
+    return found
+
+
 # --- the rules on the product -----------------------------------------------------------------------------------------
 
 
@@ -213,6 +255,10 @@ def test_decision_readiness_imports_only_the_domain_layer_and_its_core():
 
 def test_every_function_and_file_of_the_council_packages_fits_the_budgets():
     assert budgets(ROOT, PACKAGES) == []
+
+
+def test_the_council_executors_modules_and_the_council_functions_of_legacy_modules_fit_the_budgets():
+    assert council_budgets(ROOT) == []
 
 
 def test_deliberation_never_names_the_legacy_footprint_or_packet_byte_limits():
@@ -351,6 +397,21 @@ def test_the_budget_checker_flags_long_complex_functions_and_long_files(tmp_path
                             "round_robin/deliberation/big.py": "\n" * 601})
     assert budgets(root, ("deliberation",)) == ["round_robin.deliberation.big: 601 lines", "round_robin.deliberation.rules.branchy: complexity 16, 31 lines",
                                                 "round_robin.deliberation.rules.long: complexity 1, 61 lines"]
+
+
+def test_the_council_budget_checker_flags_each_module_and_named_function_over_its_budget_or_missing(tmp_path):
+    branches = "\n".join(f"    if a == {index}:\n        return {index}" for index in range(15))
+    files = {f"round_robin/{relative}": "def fine():\n    return 1\n" for relative in (*COUNCIL_MODULES, *COUNCIL_FUNCTIONS)}
+    files["round_robin/orchestration/council.py"] = council = f"def branchy(a):\n{branches}\n" + "\n" * 600
+    files["round_robin/worker/tasks.py"] = f"def council_claim(a):\n{branches}\n\n\ndef council_receipt():\n    return 1\n\n\ndef unnamed(a):\n{branches}\n"
+    files["round_robin/providers/http.py"] = f"class HTTPProvider:\n    def _body(self, a):\n{textwrap.indent(branches, '    ')}\n"
+    root = write(tmp_path, files)
+    found = council_budgets(root)
+    assert len(council.splitlines()) > 600
+    assert found[:2] == [f"orchestration/council.py: {len(council.splitlines())} lines", "orchestration/council.py:branchy: complexity 16, 31 lines"]
+    assert "worker/tasks.py:council_claim: complexity 16, 31 lines" in found and "worker/tasks.py:_fail_council_opening: missing" in found
+    assert "providers/http.py:HTTPProvider._body: complexity 16, 31 lines" in found and "providers/http.py:HTTPProvider._council_payload: missing" in found
+    assert not [item for item in found if "unnamed" in item or "fine" in item or "council_receipt" in item]
 
 
 @pytest.mark.parametrize("source, expected", [

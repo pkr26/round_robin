@@ -76,6 +76,8 @@ class Settings:
     # The Phase-0 real-model survival flag (IMPROVEMENT_PLAN 4.1 and 7.2), the switch for every interim (a2) patch.
     # On only when exactly "1"; preflight freezes it into each run (run_uses_real_model_v0).
     real_model_v0: bool = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_REAL_MODEL_V0", "0") == "1")
+    # The Council's protocol council-v1 (orchestration/council.py): preflight takes it only when this is on, exactly "1".
+    council: bool = field(default_factory=lambda: os.environ.get("ROUND_ROBIN_COUNCIL", "0") == "1")
     provider_config_file: Path | None = field(default_factory=lambda: Path(os.environ["ROUND_ROBIN_PROVIDER_CONFIG_FILE"]) if os.environ.get("ROUND_ROBIN_PROVIDER_CONFIG_FILE") else None)
     deployment_epoch: int = field(default_factory=lambda: int(os.environ.get("ROUND_ROBIN_DEPLOYMENT_EPOCH", "1")))
     artifact_directory: Path = field(default_factory=lambda: Path(os.environ.get("ROUND_ROBIN_ARTIFACT_DIRECTORY", ".local/artifacts")))

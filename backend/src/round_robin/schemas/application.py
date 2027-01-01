@@ -2,7 +2,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .briefs import DraftBrief
 from .common import Contract, Hash, Id
@@ -31,6 +31,16 @@ class PreflightRequest(Contract):
     expected_draft_revision: int = Field(ge=1, strict=True)
     mode: Literal["simulated", "live"] = "simulated"
     selected_parent_items: list[SelectedParentItem] = Field(default_factory=list, max_length=24)
+    #: The Council's protocol and depth (api/preflight.py council_configuration); both or neither, and neither for the
+    #: legacy meeting.
+    protocol: Literal["council-v1"] | None = None
+    depth: Literal["quick"] | None = None
+
+    @model_validator(mode="after")
+    def council_pair(self) -> "PreflightRequest":
+        if (self.protocol is None) != (self.depth is None):
+            raise ValueError("A council preflight names both its protocol and its depth")
+        return self
 
 
 class StartRun(Contract):

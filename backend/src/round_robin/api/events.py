@@ -1,7 +1,8 @@
 import asyncio
-from datetime import timedelta
+from datetime import date, timedelta
 import json
-from zoneinfo import ZoneInfo
+from typing import get_args
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
@@ -11,12 +12,14 @@ from sqlalchemy.orm import Session
 
 from round_robin.database.models import Attempt, BriefRevision, BudgetOperation, Event, EvidenceRecord, Meeting, PolicyBucket, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import append_event, enqueue, lock_policies, locked_run, new_id
+from round_robin.domain.frame import MAX_TIMEZONE
 from round_robin.orchestration.policies import retryable_steps
 from round_robin.schemas.application import Clarification, RetryStage, RunCommand
+from round_robin.schemas.reports import Readiness
 from round_robin.schemas.views import EventPage, MessagePage, RunView, Snapshot
 from round_robin.schemas.runtime import RuntimeDecisionReport
 from round_robin.reports import integrity
-from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report, read_stored_evidence
+from round_robin.reports.read_adapters import UnreadableReport, read_council_report, read_runtime_report, read_stored_evidence
 from .auth import get_db, require_owner
 from .commands import aware, command_begin, command_commit, fail, owned_meeting
 
@@ -58,25 +61,69 @@ def latest_report(session: Session, run: Run, *, accounting=None):
         raise UnreadableReport("Stored report could not be decoded") from None
 
 
+#: The readiness values the run view reports only while the report's validity date has not passed in its timezone
+#: (docs/adr/0018).
+CERTIFIED = frozenset({"ready_to_choose", "no_feasible_option"})
+
+
+def council_validity(content: object) -> tuple:
+    """The readiness, valuation timezone and decision_valid_through of a council report's content (orchestration/council.py
+    ``publish``): a readiness that schemas/reports.py Readiness names, a timezone of at most domain/frame.py MAX_TIMEZONE
+    characters that zoneinfo loads, and a decision_valid_through that is None or an ISO date in its canonical form, each
+    text of exactly the type str; (None, None, None) when the content or its decision is not of exactly the type dict, or
+    one of them is not so."""
+    decision = content.get("decision") if type(content) is dict else None
+    if type(decision) is not dict:
+        return None, None, None
+    readiness, zone, expiry = decision.get("readiness"), content.get("valuation_timezone"), decision.get("decision_valid_through")
+    if type(readiness) is not str or readiness not in get_args(Readiness) or type(zone) is not str or len(zone) > MAX_TIMEZONE:
+        return None, None, None
+    try:
+        ZoneInfo(zone)
+        if expiry is not None and (type(expiry) is not str or date.fromisoformat(expiry).isoformat() != expiry):
+            return None, None, None
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return None, None, None
+    return readiness, zone, expiry
+
+
+def _certified(readiness: str | None, zone: str | None, expiry: str | None) -> str | None:
+    """The readiness the run view reports for a report of ``readiness``: None when that is one of CERTIFIED and the report
+    names no timezone (``zone``) or its validity date (``expiry``, ISO text) is before today in that timezone, and
+    ``readiness`` otherwise."""
+    if readiness in CERTIFIED and (not zone or expiry and expiry < utcnow().astimezone(ZoneInfo(zone)).date().isoformat()):
+        return None
+    return readiness
+
+
+def _report_readiness(session: Session, run: Run, report) -> str | None:
+    """The readiness the run view reports for ``report``, the run's newest report version or None (``latest_report``):
+    None for None; the readiness that reports/read_adapters.py read_council_report and ``council_validity`` read for a
+    council run, and read_runtime_report for any other, None when that read raises UnreadableReport; then
+    ``_certified``'s, with the report's timezone and validity date (decision_valid_through for a council report,
+    evidence_valid_through otherwise)."""
+    if report is None:
+        return None
+    try:
+        if council_run(run):
+            readiness, zone, expiry = council_validity(read_council_report(session, report))
+        else:
+            saved = read_runtime_report(session, report)
+            readiness, zone, expiry = saved["readiness"], saved.get("valuation_timezone"), saved.get("evidence_valid_through")
+    except UnreadableReport:
+        # Keep run state and Stop inspectable, but never certify damaged
+        # saved support using the report's unchecked readiness field.
+        return None
+    return _certified(readiness, zone, expiry)
+
+
 def run_view(session: Session, run: Run, *, accounting=None):
     accounting = accounting if accounting is not None else ledger_state(session, run)
     try:
         report = latest_report(session, run, accounting=accounting)
     except UnreadableReport:
         report = None
-    readiness = None
-    if report is not None:
-        try:
-            saved = read_runtime_report(session, report)
-            readiness = saved["readiness"]
-            if readiness in {"ready_to_choose", "no_feasible_option"}:
-                zone, expiry = saved.get("valuation_timezone"), saved.get("evidence_valid_through")
-                if not zone or expiry and expiry < utcnow().astimezone(ZoneInfo(zone)).date().isoformat():
-                    readiness = None
-        except UnreadableReport:
-            # Keep run state and Stop inspectable, but never certify damaged
-            # saved support using the report's unchecked readiness field.
-            pass
+    readiness = _report_readiness(session, run, report)
     step_calls = sum(session.scalars(select(Step.calls).where(Step.run_id == run.id)))
     if accounting[0]:
         requests, requests_unavailable_reason = None, "ledger_integrity_failed"
@@ -85,6 +132,14 @@ def run_view(session: Session, run: Run, *, accounting=None):
         requests_unavailable_reason = None
     active = run.active_seconds + (max(0, (utcnow() - aware(run.active_started_at)).total_seconds()) if run.active_started_at else 0)
     return {"report_unavailable_reason": "saved_state_integrity_failed" if run.configuration.get("saved_state_unavailable") is True else None, "id": run.id, "meeting_id": run.meeting_id, "parent_run_id": run.parent_run_id, "status": run.status, "stage": run.stage, "version": run.version, "stop_reason": run.stop_reason, "created_at": aware(run.created_at).isoformat(), "initial_admission_expires_at": aware(run.initial_admission_expires_at).isoformat(), "first_admitted_at": aware(run.first_admitted_at).isoformat() if run.first_admitted_at else None, "active_seconds": active, "report_version": run.report_version, "execution_mode": run.configuration.get("mode", "simulated"), "remaining_limits": {"requests": requests, "requests_unavailable_reason": requests_unavailable_reason, "active_seconds": 0 if run.configuration.get("active_clock_invalid") else max(0, run.configuration.get("limits", {}).get("active_seconds", 600) - active)}, "readiness": readiness}
+
+
+def council_run(run: Run) -> bool:
+    """Whether ``run`` is a council run (orchestration/council_store.py is_council). For one, the run view reads its newest
+    report version with reports/read_adapters.py read_council_report, the snapshot holds no report, and GET
+    /api/runs/{run_id}/report and GET /api/runs/{run_id}/reports/{version} answer 409 council_report."""
+    from round_robin.orchestration.council_store import is_council
+    return is_council(run.configuration)
 
 
 def event_view(event: Event):
@@ -110,7 +165,7 @@ def snapshot(run_id: str, owner=Depends(require_owner), session: Session = Depen
     except BudgetDenied:
         brief = None
     retry_stages = sorted({step.stage for step in retryable_steps(session, run)}) if brief is not None else []
-    saved_report = read_runtime_report(session, report) if report else None
+    saved_report = read_runtime_report(session, report) if report and not council_run(run) else None
     evidence_unavailable = bool(
         saved_report
         and run.configuration.get("comparison_unavailable_reason") == "evidence_integrity_failed"
@@ -239,7 +294,8 @@ def messages(run_id: str, cursor: str | None = None, limit: int = 20, owner=Depe
 
 @router.get("/api/runs/{run_id}/reports/{version}", response_model=RuntimeDecisionReport)
 def report(run_id: str, version: int, owner=Depends(require_owner), session: Session = Depends(get_db)):
-    owned_run(session, run_id, owner)
+    if council_run(owned_run(session, run_id, owner)):
+        fail("council_report", "A council meeting's decision is read at /api/runs/{run_id}/decision", 409, "read")
     try:
         row = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id, ReportVersion.version == version))
     except (ValueError, RecursionError):
@@ -252,6 +308,15 @@ def report(run_id: str, version: int, owner=Depends(require_owner), session: Ses
 @router.get("/api/runs/{run_id}/report", response_model=RuntimeDecisionReport)
 def current_report(run_id: str, owner=Depends(require_owner), session: Session = Depends(get_db)):
     run = owned_run(session, run_id, owner)
+    if council_run(run):
+        fail("council_report", "A council meeting's decision is read at /api/runs/{run_id}/decision", 409, "read")
+    return read_runtime_report(session, current_report_row(session, run))
+
+
+def current_report_row(session: Session, run: Run) -> ReportVersion:
+    """The run's newest report version, for a read of its current report (``latest_report``): 503 ledger_integrity_failed
+    when its ledger does not verify, else 503 saved_state_integrity_failed when its saved state is flagged unreadable, and
+    else 404 report_pending when it has none."""
     row = latest_report(session, run)
     if row is None:
         if ledger_unavailable(session, run):
@@ -259,7 +324,7 @@ def current_report(run_id: str, owner=Depends(require_owner), session: Session =
         if run.configuration.get("saved_state_unavailable") is True:
             fail("saved_state_integrity_failed", "The current report is unavailable because saved state could not be verified.", 503, "read")
         fail("report_pending", "A saved report is not available yet", 404, "read")
-    return read_runtime_report(session, row)
+    return row
 
 
 def retry_eligibility(session: Session, run: Run) -> bool:
