@@ -3,9 +3,12 @@ tests import it, and it imports no test module (IMPROVEMENT_PLAN 3.7, rule 4).
 
 A meeting is started through the real preflight and Start routes of an in-process application (``start``), or seeded as
 Start leaves a run when a test needs a configuration preflight would not give (``seed``), and is drained through the real
-controller, worker, T3 advance and publication (``drain``), or advanced once (``advanced``). Its advisers are deliberation/simulator.py's scripted seats
-behind the worker's adapter registry (``registry``), the legacy simulator answering legacy requests in the same database;
-``Answers`` gives a seat the text a test writes, and ``Vendors`` puts each vendor's HTTP endpoint behind an
+controller, worker, T3 advance and publication (``drain``), or advanced once (``advanced``) or until its clerk's step waits
+(``to_clerk``). It pins the current spec, or council-quick-v1, which asks no clerk, in a test that uses the fixture
+``on_v1``. Its advisers are deliberation/simulator.py's scripted seats behind the worker's adapter registry (``registry``),
+the legacy simulator answering legacy requests in the same database, and its clerk copies the first sentences of each list
+(``CLERK_SCRIPT``) unless a test gives another;
+``Answers`` gives a seat or the clerk the text a test writes, and ``Vendors`` puts each vendor's HTTP endpoint behind an
 httpx.MockTransport for live meetings. ``over_budget_brief`` is a brief whose options each fail its must-have budget,
 ``sealed`` seals another report version of a run, and ``broken_ledger`` adds an operation that no ledger rule reads.
 """
@@ -14,7 +17,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -22,6 +25,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi.testclient import TestClient
+import pytest
 from sqlalchemy import select
 
 from round_robin.api.preflight import council_configuration, run_configuration
@@ -29,15 +33,16 @@ from round_robin.app import create_app
 from round_robin.configuration import Settings
 from round_robin.database.models import Attempt, BudgetOperation, Meeting, Owner, PreflightRecord, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import enqueue, lock_policies, new_id
+from round_robin.deliberation import spec as spec_module
 from round_robin.deliberation.agenda import build_pack
 from round_robin.deliberation.simulator import Reading, Script, ScriptedSeat, Truth
-from round_robin.domain.frame import frame_from_brief
+from round_robin.domain.frame import DEFER, frame_from_brief
 from round_robin.fixtures import sample_brief
 from round_robin.orchestration.admission import lock_work_run
 from round_robin.orchestration.controller import advance_run
 from round_robin.providers.base import PROVIDERS, ProviderResult
 from round_robin.providers.http import HTTPProvider
-from round_robin.providers.scripted_council import CouncilRequest, ScriptedCouncilProvider
+from round_robin.providers.scripted_council import CLERK, CouncilRequest, ScriptedCouncilProvider
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.reports import integrity
 from round_robin.schemas.briefs import DraftBrief
@@ -45,6 +50,17 @@ from round_robin.worker.tasks import execute_step
 
 FAR_DEADLINE = "2099-12-15"
 OWNER = "owner_council"
+#: A clerk that copies the headline and the first sentences of each list of its packet.
+CLERK_SCRIPT = Script("oracle", Truth((DEFER,)))
+
+
+@pytest.fixture
+def on_v1():
+    """council-quick-v1 as the spec a new meeting pins, for one test, at preflight, at Start and in
+    ``council_run_configuration``. It has a monkeypatch of its own, which a test's ``monkeypatch.undo()`` leaves alone."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(spec_module, "CURRENT_SPECS", {"quick": "council-quick-v1"})
+        yield
 
 
 def brief(**changes) -> dict:
@@ -100,8 +116,9 @@ def start(client: TestClient, payload: dict | None = None, *, council: bool = Tr
     return response.json()
 
 
-def seed(factory, configuration: dict, *, payload: dict | None = None, suffix: str = "one") -> str:
-    """A queued run of ``payload`` under ``configuration``, saved as an accepted Start leaves it; its ID."""
+def seed(factory, configuration: dict, *, payload: dict | None = None, suffix: str = "one", day: date | None = None) -> str:
+    """A queued run of ``payload`` under ``configuration``, saved as an accepted Start leaves it or, with ``day``, as one first
+    admitted at noon UTC of that day; its ID."""
     payload = payload or brief()
     with factory() as session, session.begin():
         if session.get(Owner, OWNER) is None:
@@ -115,6 +132,8 @@ def seed(factory, configuration: dict, *, payload: dict | None = None, suffix: s
         session.flush()
         run = Run(id=run_id, meeting_id=meeting_id, owner_id=OWNER, preflight_id=preflight_id, input_snapshot=payload,
                   configuration={**configuration, "input_manifest": [], "reuse_manifest": []}, initial_admission_expires_at=utcnow() + timedelta(minutes=30))
+        if day is not None:
+            run.first_admitted_at = datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc)
         session.add(run)
         session.flush()
         enqueue(session, run)
@@ -132,8 +151,8 @@ def legacy_run_configuration(mode: str = "simulated") -> dict:
 class Advisers:
     """A registry entry: council requests go to the scripted seats, any other request to the legacy simulator."""
 
-    def __init__(self, provider: str, seats: dict, faults: dict | None = None):
-        self.council, self.legacy = ScriptedCouncilProvider(provider, seats=seats, faults=faults), SimulatedProvider(provider)
+    def __init__(self, provider: str, seats: dict, faults: dict | None = None, clerk: ScriptedSeat | None = None):
+        self.council, self.legacy = ScriptedCouncilProvider(provider, seats=seats, clerk=clerk, faults=faults), SimulatedProvider(provider)
         self.provider, self.model, self.requests = provider, self.council.model, []
 
     def _adapter(self, request):
@@ -147,14 +166,22 @@ class Advisers:
         return self._adapter(request).generate(request)
 
 
-def registry(scripts: dict, *, faults: dict | None = None, seed: int = 0) -> dict:
-    """An adapter registry in which each provider answers each seat's opening with its script (a letter to a Script)."""
+def registry(scripts: dict, *, faults: dict | None = None, seed: int = 0, clerk: Script = CLERK_SCRIPT) -> dict:
+    """An adapter registry in which each provider answers each seat's opening with its script (a letter to a Script), and the
+    clerk's minutes with ``clerk``."""
     seats = {letter: ScriptedSeat(letter, script, seed + index) for index, (letter, script) in enumerate(sorted(scripts.items()))}
-    return {provider: Advisers(provider, seats, faults) for provider in PROVIDERS}
+    return {provider: Advisers(provider, seats, faults, ScriptedSeat("A", clerk, seed)) for provider in PROVIDERS}
+
+
+def copied(request: CouncilRequest) -> str:
+    """The minutes CLERK_SCRIPT's clerk writes for ``request``."""
+    return ScriptedSeat("A", CLERK_SCRIPT).minutes(request.frame, request.pack, request.decision, request.clerk_packet)
 
 
 class Answers:
-    """A registry entry whose council answers are the texts ``texts`` gives for each seat's letter (simulated, free)."""
+    """A registry entry whose council answers are the texts ``texts`` gives for each slot, a seat's letter or ``clerk``
+    (simulated, free). A text may be a function of its request, as a clerk copies sentences that its meeting computes; a clerk
+    that ``texts`` leaves out answers with ``copied``."""
 
     def __init__(self, provider: str, texts: dict):
         self.provider, self.model, self.texts, self.requests = provider, f"answers-{provider}", texts, []
@@ -164,7 +191,9 @@ class Answers:
 
     def generate(self, request):
         self.requests.append(request)
-        return ProviderResult(None, Decimal("0"), {"input_tokens": 0, "output_tokens": 0}, True, self.provider, self.model, None, self.texts[request.role_slot])
+        text = self.texts.get(CLERK, copied) if request.role_slot == CLERK else self.texts[request.role_slot]
+        return ProviderResult(None, Decimal("0"), {"input_tokens": 0, "output_tokens": 0}, True, self.provider, self.model, None,
+                              text(request) if callable(text) else text)
 
 
 def answers(texts: dict) -> dict:
@@ -175,6 +204,18 @@ def advanced(factory, run_id: str) -> None:
     """One advance of the run through orchestration/controller.py advance_run, in a transaction of its own."""
     with factory() as session, session.begin():
         advance_run(session, lock_work_run(session, run_id))
+
+
+def to_clerk(factory, run_id: str, registry: dict) -> str | None:
+    """Frame the queued run and execute its openings, whose last receipt decides the meeting; the ID of its clerk's step, which
+    then waits to be executed, or None when no clerk is asked."""
+    advanced(factory, run_id)
+    with factory() as session:
+        openings = list(session.scalars(select(Step.id).where(Step.run_id == run_id, Step.stage == "opening")))
+    for step_id in openings:
+        execute_step(step_id, session_factory=factory, adapter_registry=registry)
+    with factory() as session:
+        return session.scalar(select(Step.id).where(Step.run_id == run_id, Step.stage == "minutes", Step.status == "pending"))
 
 
 def drain(factory, registry: dict | None = None, ceiling: int = 40) -> None:
@@ -214,12 +255,13 @@ def broken_ledger(session, run) -> None:
                                 metadata_json={"model_call": True, "step_id": None}))
 
 
-def sealed(session, run_id: str, version: int, changes: dict | None = None, content: object = None) -> ReportVersion:
+def sealed(session, run_id: str, version: int, changes: dict | None = None, content: object = None, *, without: tuple = ()) -> ReportVersion:
     """A sealed report version ``version`` of the run, whose content is ``content`` or version 1's with its own ID and
-    version and ``changes``."""
+    version and ``changes``, and none of the keys ``without`` names."""
     first = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id, ReportVersion.version == 1))
     report_id = new_id("report")
-    content = {**first.content, "id": report_id, "version": version, **(changes or {})} if content is None else content
+    if content is None:
+        content = {**{key: value for key, value in first.content.items() if key not in without}, "id": report_id, "version": version, **(changes or {})}
     row = ReportVersion(id=report_id, run_id=run_id, version=version, event_cutoff=first.event_cutoff, content=content, content_sha256=integrity.digest(content),
                         created_at=utcnow())
     session.add(row)
@@ -304,18 +346,47 @@ def envelope(provider: str, text: str) -> dict:
             "usageMetadata": {"promptTokenCount": 3000, "candidatesTokenCount": 400, "totalTokenCount": 3400}}
 
 
-class Vendors:
-    """Each vendor's endpoint behind an httpx.MockTransport: it answers a council request with the text ``answer`` gives for
-    the seat whose packet it was sent, and keeps each body it was sent."""
+def sent_text(provider: str, body: dict) -> tuple[str, str]:
+    """The instructions and the user message of a request body, where providers/http.py puts them for each vendor."""
+    if provider == "openai":
+        return body["instructions"], body["input"][0]["content"]
+    if provider == "anthropic":
+        return body["system"], body["messages"][0]["content"]
+    return body["systemInstruction"]["parts"][0]["text"], body["contents"][0]["parts"][0]["text"]
 
-    def __init__(self, answer):
-        self.answer, self.bodies = answer, []
+
+def copied_from(message: str) -> str:
+    """The minutes of a clerk that reads nothing but ``message``, its request as a vendor is sent it: the headline, and the
+    first sentences of each list with the handles above them."""
+    lines = message.splitlines()
+    headline = lines[lines.index("The headline:") + 1:]
+    named = headline[2].removeprefix("Its options: ")
+    found = {"headline": {"text": headline[0], "status": headline[1].removeprefix("Its status: "), "options": [] if named == "none" else named.split(", ")}}
+    for field, limit in (("reasons", 3), ("what_would_change", 3), ("next_steps", 3), ("questions_for_owner", 2)):
+        entries = []
+        for handles, sentence in zip(*[iter(lines[lines.index(f"THE LIST FOR THE FIELD {field}") + 1:])] * 2):
+            if not handles.startswith("Handles: ") or len(entries) == limit:
+                break
+            entries.append({"cites": handles.removeprefix("Handles: ").split(", ") if handles != "Handles: none" else [], "text": sentence})
+        found[field] = entries if field != "questions_for_owner" else [{"question": item["text"], "blocking": False, "would_change": True} for item in entries]
+    return json.dumps(found, ensure_ascii=False)
+
+
+class Vendors:
+    """Each vendor's endpoint behind an httpx.MockTransport: it answers an opening with the text ``answer`` gives for the
+    vendor and the body it was sent, and the clerk's request with what ``clerk`` makes of its user message, and keeps each
+    body it was sent."""
+
+    def __init__(self, answer, clerk=copied_from):
+        self.answer, self.clerk, self.bodies = answer, clerk, []
 
     def adapter(self, provider: str, configuration: dict) -> HTTPProvider:
         def handle(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
             self.bodies.append((provider, body))
-            return httpx.Response(200, json=envelope(provider, self.answer(provider, body)))
+            instructions, message = sent_text(provider, body)
+            text = self.clerk(message) if "contract rr_minutes_v1" in instructions else self.answer(provider, body)
+            return httpx.Response(200, json=envelope(provider, text))
         return HTTPProvider(provider, configuration, transport=httpx.MockTransport(handle), api_key="synthetic-key")
 
     def registry(self, configuration: dict) -> dict:

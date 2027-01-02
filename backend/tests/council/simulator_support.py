@@ -1,4 +1,4 @@
-"""Builders for the simulator's tests: the golden briefs' Truths and their wrong seats' scripts (rd-1's 40 cases), the
+"""Builders for the simulator's tests: the scripts of the golden briefs' seats (evals/golden/council_scripts.py), the
 Decision of scripted openings, random meetings, scripts that do not fit a Frame or a pack, Decisions with a str subclass
 in one field, and the one shared table of hostile values (``hostile_values``) that the tests sweep over each public type
 and call of deliberation/scripts.py, deliberation/simulator.py and providers/scripted_council.py. Not a test module: the
@@ -20,111 +20,24 @@ from round_robin.database.models import Run, Step
 from round_robin.deliberation.agenda import Document, EvidencePack, build_pack
 from round_robin.deliberation.board import VERDICTS, Board, Cell, Seat
 from round_robin.deliberation.decide import Change, Crux, Decision, decide
-from round_robin.deliberation.eliminate import Elimination, cost_checks
+from round_robin.deliberation.eliminate import Elimination
+from round_robin.deliberation.minutes import ClerkPacket
 from round_robin.deliberation.packets import NEUTRAL, SeatCard, opening_packet
 from round_robin.deliberation.quotes import VERIFIED, verify
 from round_robin.deliberation.salvage import salvage
 from round_robin.deliberation.schemas import OPENING
 from round_robin.deliberation.simulator import PERSONAS, Reading, Script, ScriptedSeat, Truth
-from round_robin.domain.frame import DEFER, NEUTRAL as NEUTRAL_PARTY, UNBOUND, Budget, Deadline, Frame
+from round_robin.domain.frame import NEUTRAL as NEUTRAL_PARTY, UNBOUND, Frame
 from round_robin.providers.scripted_council import CouncilRequest
 
 from backend.tests.council.contract_support import GOLDEN, golden_frame
 from backend.tests.council.council_support import VALUATION, frames
-
-#: For each cell a golden brief states (Case.stated), words of the owner's fact that states it; that fact is the cell's
-#: evidence.
-STATED = {
-    ("A2", "status_quo", "requirement_goal"): "does not meet our goal",
-    ("C1", "candidate_a", "requirement_square"): "could not connect to Square",
-    ("C2", "candidate_a", "requirement_square"): "could not connect to Square",
-    ("C3", "candidate_a", "requirement_multisite"): "tested with our two shops",
-    ("C3", "candidate_b", "requirement_multisite"): "tested with our two shops",
-    ("I1", "candidate_a", "requirement_offline"): "CloudPOS stops taking card payments",
-    ("I1", "candidate_b", "requirement_offline"): "LocalPOS queues them offline",
-    ("I2", "candidate_a", "requirement_lead"): "Supplier A quoted 30 days",
-    ("I2", "candidate_b", "requirement_lead"): "Supplier B quoted 10 days",
-    ("I3", "candidate_a", "deadline"): "LabelPro quoted an 8-week lead time",
-    ("I3", "candidate_b", "deadline"): "TagMaster can be live within 2 weeks",
-    ("K3", "candidate_a", "requirement_open"): "Contractor A works after hours",
-    ("K3", "candidate_b", "requirement_open"): "Contractor B works after hours",
-    ("K3", "status_quo", "requirement_open"): "The damaged shelving stays in use",
-    ("K3", "candidate_a", "deadline"): "confirmed by phone",
-    ("K3", "candidate_b", "deadline"): "confirmed by phone",
-}
-
-
-def handles(case) -> dict[str, str]:
-    """Each of the brief's option IDs to its Frame handle (frame_from_brief numbers them in the brief's order)."""
-    return {item["id"]: f"O{index}" for index, item in enumerate(case.brief["options"], 1)}
-
-
-def criteria(case, frame) -> dict[str, str]:
-    """Each truth key of the brief ('deadline' or a requirement's ID) to its criterion's handle."""
-    found = {}
-    for item in frame.criteria:
-        if isinstance(item.limit, Deadline):
-            found["deadline"] = item.id
-            continue
-        for requirement in case.brief["hard_requirements"]:
-            if requirement["description"] == item.label and requirement["metric"] != "total_cost":
-                found[requirement["id"]] = item.id
-    return found
-
-
-def oracle_top(case) -> str:
-    """The case's oracle choice as a handle: its ideal, its oracle pick, or DEFER when it recommends nothing yet."""
-    pick = case.ideal if case.oracle_pick == "ideal" else case.oracle_pick
-    return handles(case)[pick] if pick is not None else DEFER
-
-
-def wrong_top(case) -> str:
-    """The wrong seat's scripted top: the case's wrong pick, or the oracle's choice when the case scripts none."""
-    return handles(case)[case.wrong_pick] if case.wrong_pick is not None else oracle_top(case)
-
-
-def _evidence(case, pack, option: str, key: str, verdict: str) -> tuple[str, ...]:
-    if verdict == "unknown":
-        return ()
-    phrase = STATED.get((case.id, option, key))
-    if phrase is not None:
-        found = [item.handle for item in pack.items if item.origin == "owner_fact" and phrase in item.text]
-        assert len(found) == 1, (case.id, option, key, found)
-        return tuple(found)
-    bound = handles(case)[option]
-    return tuple(item.handle for item in pack.items if item.origin == "upload" and item.party == bound)
-
-
-def _budget(frame, pack) -> list[Reading]:
-    budget = next((item for item in frame.criteria if isinstance(item.limit, Budget)), None)
-    if budget is None:
-        return []
-    found = []
-    for option, check in cost_checks(frame, VALUATION).items():
-        calculation = next(item.handle for item in pack.items if item.origin == "calculation" and item.title.startswith(f"{option} "))
-        verdict = check.status if check.status in ("pass", "fail") else "unknown"
-        found.append(Reading(option, budget.id, verdict, (calculation,), verdict == "fail"))
-    return found
-
-
-def golden_truth(case, frame, pack) -> Truth:
-    """The case's truth as the oracle knows it: its choice first, each truth cell with the oracle's verdict (an oracle claim
-    or the truth) and the passage or owner's fact that settles it, and each priced option's budget as the calculator
-    settles it, citing the option's calculation."""
-    keys, options = criteria(case, frame), handles(case)
-    readings = _budget(frame, pack)
-    for (option, key), truth in sorted(case.truth.items()):
-        verdict = case.oracle_claims.get((option, key), truth)
-        readings.append(Reading(options[option], keys[key], verdict, _evidence(case, pack, option, key, verdict), verdict == "fail"))
-    return Truth((oracle_top(case),), tuple(readings))
+from evals.golden import council_scripts
 
 
 def golden_scripts(case, frame, pack) -> tuple[Script, Script]:
-    """The oracle's script and the wrong seat's: the case's wrong pick first and its wrong claims (decision-quality.md 2.1)."""
-    truth, keys, options = golden_truth(case, frame, pack), criteria(case, frame), handles(case)
-    claims = tuple(Reading(options[option], keys[key], verdict, (), True) for (option, key), verdict in sorted(case.wrong_claims.items()))
-    pick = options[case.wrong_pick] if case.wrong_pick is not None else None
-    return Script("oracle", truth), Script("wrong_pick", truth, pick=pick, claims=claims)
+    """evals/golden/council_scripts.py golden_scripts on the tests' valuation day."""
+    return council_scripts.golden_scripts(case, frame, pack, VALUATION)
 
 
 # --- Boards and decisions from scripted openings -------------------------------------------------------------------------
@@ -134,15 +47,16 @@ def seat_from(letter: str, result) -> Seat:
     return Seat(letter, "neutral", position=result.position)
 
 
-def cells_from(letter: str, result, pack) -> list[Cell]:
+def cells_from(letter: str, result, frame, pack) -> list[Cell]:
     """The cells of a salvaged opening as these tests read them: verified when a quote verifies in its item (with the cell's
-    reason as the claim), then the quoted item's party; a calculation when it cites one; otherwise unverified."""
+    reason as the claim), then the quoted item's party; a calculation when it quotes nothing, cites one and its criterion is
+    not a must-have; otherwise unverified."""
     found = []
     for cell in result.contribution.cells:
         quotes = [quote for quote in cell.quotes if verify(quote.text, pack.item(quote.evidence).text, cell.reason) == VERIFIED]
         if quotes:
             evidence, party, cited = "verified", pack.item(quotes[0].evidence).party, tuple(quote.evidence for quote in quotes)
-        elif cell.calculations:
+        elif cell.calculations and not cell.quotes and cell.criterion not in frame.must_haves:
             evidence, party, cited = "calculation", NEUTRAL_PARTY, cell.calculations
         else:
             evidence, party, cited = "unverified", UNBOUND, ()
@@ -155,7 +69,7 @@ def meeting(frame, pack, scripts: dict, seed: int = 0) -> tuple[dict, Decision]:
     scope = opening_packet(frame, pack, NEUTRAL).scope
     results = {letter: salvage(OPENING, scope, ScriptedSeat(letter, script, seed).opening(frame, pack)) for letter, script in scripts.items()}
     board = Board(tuple(seat_from(letter, result) for letter, result in results.items()),
-                  tuple(cell for letter, result in results.items() for cell in cells_from(letter, result, pack)))
+                  tuple(cell for letter, result in results.items() for cell in cells_from(letter, result, frame, pack)))
     return results, decide(frame, board, valuation_date=VALUATION)
 
 
@@ -460,6 +374,6 @@ def hostile_values() -> dict[str, object]:
                  "a mapping whose iteration raises": _Unreadable("iteration"), "a mapping that repeats a key": KeyMapping(("A", "A"), 1)}
     subclassed = {"a Frame subclass": _SubFrame(**{item.name: getattr(frame, item.name) for item in dataclasses.fields(frame) if item.init}),
                   "an EvidencePack subclass": _SubPack(pack.items), "a SeatCard subclass": _SubCard(NEUTRAL.lens, NEUTRAL.version, NEUTRAL.text, NEUTRAL.findings)}
-    unbuilt = {f"an unbuilt {kind.__name__}": object.__new__(kind) for kind in (Frame, EvidencePack, SeatCard, Decision, Reading, Truth, Script, ScriptedSeat,
+    unbuilt = {f"an unbuilt {kind.__name__}": object.__new__(kind) for kind in (Frame, EvidencePack, SeatCard, Decision, ClerkPacket, Reading, Truth, Script, ScriptedSeat,
                                                                                CouncilRequest, Run, Step)}
     return {**_numbers(), **_texts(), **collections, **protocols, **subclassed, **unbuilt}

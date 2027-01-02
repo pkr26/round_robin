@@ -20,13 +20,18 @@ from sqlalchemy import func, select
 
 from backend.tests.council.documented import pins
 from backend.tests.council.meeting_support import (advanced, application, attempts, brief, broken_ledger, council_run_configuration, drain,
-                                                   legacy_run_configuration, registry, scripts, sealed, seed, start, steps)
+                                                   legacy_run_configuration, on_v1, registry, scripts, sealed, seed, start, steps, to_clerk)  # noqa: F401
 from round_robin.database.council_models import COUNCIL_MODELS, CouncilDecision
 from round_robin.database.models import Attempt, BudgetOperation, Event, Outbox, ReportVersion, Run, Step, utcnow
+from round_robin.deliberation import spec as spec_module
 from round_robin.orchestration import council, controller
 from round_robin.orchestration.budget import BudgetDenied, aware
 from round_robin.providers.base import ProviderFailure
 from round_robin.reports.read_adapters import UnreadableReport, read_council_report
+
+#: The meetings of this module run council-quick-v1, whose steps they count, but for the deleted ones; the clerk's paths are
+#: in test_clerk_contract.py.
+pytestmark = pytest.mark.usefixtures("on_v1")
 
 
 @pytest.fixture
@@ -923,18 +928,21 @@ def test_a_council_preflight_carries_no_legacy_intake_warnings(app):
     assert found == {"first": [], "last": [], "none": ["No status-quo option was supplied; intake must consider keeping or deferring the current approach."]}
 
 
-def test_a_meeting_deleted_while_its_openings_run_purges_its_council_rows_and_sends_nothing_more(app):
+@pytest.mark.parametrize("when", ["an opening's call is out", "the clerk's call is out", "the clerk's step waits"])
+def test_a_meeting_deleted_while_it_runs_purges_its_council_rows_and_sends_and_records_nothing_more(app, monkeypatch, when):
     from round_robin.worker.tasks import execute_step
     factory = app.state.session_factory
+    monkeypatch.setattr(spec_module, "CURRENT_SPECS", {"quick": "council-quick-v2"})
     with TestClient(app) as client:
         run = start(client)
-        advanced(factory, run["id"])
         adapters = registry(scripts("BBA"))
-        by = steps(factory, run["id"])
-        execute_step(by["A"].id, session_factory=factory, adapter_registry=adapters)
+
+        def delete() -> None:
+            deleted = client.request("DELETE", f"/api/meetings/{run['meeting_id']}", json={"command_id": str(uuid4())})
+            assert deleted.status_code == 200, deleted.text
 
         class Deleting:
-            """Seat B's adapter: the owner deletes the meeting while B's call is out, then the answer arrives."""
+            """A step's adapter: the owner deletes the meeting while its call is out, then the answer arrives."""
 
             def __init__(self, adapter):
                 self.adapter, self.model = adapter, adapter.model
@@ -943,16 +951,27 @@ def test_a_meeting_deleted_while_its_openings_run_purges_its_council_rows_and_se
                 return self.adapter.conservative_bound(request)
 
             def generate(self, request):
-                deleted = client.request("DELETE", f"/api/meetings/{run['meeting_id']}", json={"command_id": str(uuid4())})
-                assert deleted.status_code == 200, deleted.text
+                delete()
                 return self.adapter.generate(request)
 
-        late = execute_step(by["B"].id, session_factory=factory, adapter_registry={**adapters, "anthropic": Deleting(adapters["anthropic"])})
-        assert late["status"] == "late_result_fenced"
+        if when == "an opening's call is out":
+            advanced(factory, run["id"])
+            by = steps(factory, run["id"])
+            execute_step(by["A"].id, session_factory=factory, adapter_registry=adapters)
+            out, waiting = by["B"].id, by["C"].id
+        else:
+            out = waiting = to_clerk(factory, run["id"], adapters)
+        if when == "the clerk's step waits":
+            delete()
+        else:
+            late = execute_step(out, session_factory=factory, adapter_registry={vendor: Deleting(adapter) for vendor, adapter in adapters.items()})
+            assert late["status"] == "late_result_fenced"
         sent = sum(len(adapter.requests) for adapter in adapters.values())
-        assert execute_step(by["C"].id, session_factory=factory, adapter_registry=adapters)["status"] != "persisted"
+        assert execute_step(waiting, session_factory=factory, adapter_registry=adapters)["status"] != "persisted"
         assert sum(len(adapter.requests) for adapter in adapters.values()) == sent
     with factory() as session:
+        # The journal was purged with the meeting, and neither the late answer nor the step delivered after it wrote into it.
+        assert session.scalar(select(func.count()).select_from(Event).where(Event.run_id == run["id"])) == 0
         assert {model.__tablename__: session.scalar(select(func.count()).select_from(model).where(model.run_id == run["id"])) for model in COUNCIL_MODELS} == \
                {model.__tablename__: 0 for model in COUNCIL_MODELS}
         assert {step.packet_sha256 for step in session.scalars(select(Step).where(Step.run_id == run["id"]))} == {None}

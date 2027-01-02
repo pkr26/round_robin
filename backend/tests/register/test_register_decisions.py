@@ -3,7 +3,8 @@
 Most of these findings are class (b): they close when the Council's acceptance
 tests pass on the new path, and these legacy checks are deleted with the code.
 Each check runs the real controller, worker and report builder with scripted,
-validated live advisers, exactly as the audit's probes did.
+validated live advisers, exactly as the audit's probes did. The two checks on
+dated inputs also run a council meeting (prior-audit-recheck-a-1 and -a-7).
 """
 
 from __future__ import annotations
@@ -16,12 +17,16 @@ import re
 from uuid import uuid4
 
 from audit_register import assert_corrected, finding
+from backend.tests.council import meeting_support as council
+import pytest
 from register_support import (FAR_DEADLINE, PROVIDERS, api_client, attest_all, attestation_meeting, drain, factory, golden_brief,  # noqa: F401
                               golden_option, inventory_case, labels_case, meeting_brief, option_passages, panel_script, publish_stub, ref_for,
                               run_live, run_simulated, seed, verdict)
+from round_robin.api import events
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
-from round_robin.database.models import Run, Step
+from round_robin.database.models import ReportVersion, Run, Step
+from round_robin.deliberation.scripts import Reading, Script, Truth
 from round_robin.orchestration import protocol
 from round_robin.orchestration.reporting import comparison_data
 from round_robin.providers.base import ProviderFailure
@@ -685,13 +690,55 @@ def exported(report: dict) -> str:
     return render_saved_report(report, "markdown", title="Replace the label printer", sources=[])[0].decode().replace("\\", "")
 
 
+@pytest.fixture
+def council_app(tmp_path):
+    made = council.application(tmp_path)
+    yield made
+    made.state.session_factory.kw["bind"].dispose()
+
+
+def council_decision(app, brief: dict, day: date, readings: tuple = ()) -> tuple[str, dict]:
+    """A council meeting on ``brief``, first admitted on ``day``, whose three advisers rank Amber (O1) first and hold
+    ``readings``, run by the real worker: its run's ID and the decision its published report holds."""
+    factory, script = app.state.session_factory, Script("oracle", Truth(("O1",), readings))
+    run_id = council.seed(factory, council.council_run_configuration(), payload=brief, suffix=uuid4().hex, day=day)
+    council.drain(factory, council.registry({letter: script for letter in "ABC"}))
+    with factory() as session:
+        return run_id, session.scalar(select(ReportVersion.content).where(ReportVersion.run_id == run_id))["decision"]
+
+
+def a_ready_council_decision_expires_and_its_deadline_is_checked(app, monkeypatch) -> None:
+    """prior-audit-recheck-a-1 on the council path. The deadline is a must-have that no council route lets the owner attest
+    yet, so that decision is conditional on each of the three days, and only the day after names a passed deadline."""
+    start = date(2026, 11, 29)
+    run_id, ready = council_decision(app, attested_brief(hard_requirements=[]), start)
+    assert (ready["recommended"], ready["readiness"]) == ("O1", "ready_to_choose")
+    assert_corrected(ready["decision_valid_through"] == "2026-12-29", f"A ready decision on undated quotes does not hold for 30 days: {ready['decision_valid_through']}")
+    for days, shown in ((30, "ready_to_choose"), (31, None)):
+        monkeypatch.setattr(events, "utcnow", lambda days=days: phoenix_noon(start + timedelta(days=days)))
+        with app.state.session_factory() as session:
+            readiness = events.run_view(session, session.get(Run, run_id))["readiness"]
+        assert_corrected(readiness == shown, f"{days} days after the quotes were entered the run shows readiness {readiness}, not {shown}")
+    deadline = date(2026, 12, 10)
+    for offset in (-1, 0, 1):
+        _, decision = council_decision(app, with_deadline(deadline.isoformat()), deadline + timedelta(days=offset))
+        assert (decision["recommended"], decision["readiness"]) == ("O1", "conditional")
+        passed = [text for text in decision["conditions"] if text.startswith("Deadline passed: the decision deadline, 2026-12-10,")]
+        assert_corrected(passed == (decision["conditions"][:1] if offset > 0 else []) and bool(passed) == (offset > 0),
+                         f"Valued {offset} days from its deadline, the decision's conditions are {decision['conditions']}")
+
+
 @finding("prior-audit-recheck-a-1")
-def test_a_ready_report_expires_and_the_deadline_is_checked():
+@pytest.mark.parametrize("path", ["legacy", "council"])
+def test_a_ready_report_expires_and_the_deadline_is_checked(path, council_app, monkeypatch):
     """The kit probes probe_f1_expiry.py (cases B and E) and probe_e2e_api_test.py: two quotes typed into the /live editor,
     which dated no quote, and an owner who attested every cost and requirement on 2026-11-29. A ready report says how long
     it holds; rebuilt a year later, or once the 30-day freshness window of its undated quotes has passed, it is conditional
     and names the stale quotes; and a deadline gives ready, ready and conditional ('Deadline passed') on the day before it,
     on it and on the day after it, in the report and in its export."""
+    if path == "council":
+        a_ready_council_decision_expires_and_its_deadline_is_checked(council_app, monkeypatch)
+        return
     start = phoenix_noon(date(2026, 11, 29))
     first = attested(attested_brief(), created_at=start, published_at=start)
     assert first["readiness"] == "ready_to_choose"
@@ -773,8 +820,31 @@ def spec_report(brief: dict, *, cobalt: str = "fail") -> dict:
     return publish_stub(brief, chosen="candidate_a", verdicts=verdicts, attest=receipts, extra_evidence=("spec_amber", "spec_cobalt"))
 
 
+def an_expired_quote_conditions_a_council_decision_only_where_it_can_change_it(app) -> None:
+    """prior-audit-recheck-a-7 on the council path, where dates change the readiness and never the vote."""
+    def dated(option_id: str) -> dict:
+        brief = date_lines(labels_brief(), option_id)
+        brief["user_facts"] = ["The spec sheets show that Amber prints 4-inch labels and that Cobalt prints 2-inch labels only."]
+        facts = council.frame_and_pack(brief, date(2026, 11, 29))[1].items
+        sheet = next(item.handle for item in facts if item.text.startswith("The spec sheets"))
+        return council_decision(app, brief, date(2026, 11, 29), (Reading("O1", "K1", "pass", (sheet,)), Reading("O2", "K1", "fail", (sheet,), True)))[1]
+
+    def expiry(decision: dict, label: str) -> str | None:
+        return next((text for text in decision["reasons"] if text.startswith(f"{label}: the quote for") and "expired on 2026-11-01" in text), None)
+
+    excluded = dated("candidate_b")
+    assert [(item["option"], item["rule"]) for item in excluded["eliminated"]] == [("O2", "1c")]
+    named = expiry(excluded, "Cobalt")
+    assert_corrected(excluded["recommended"] == "O1" and named is not None and excluded["reasons"][-1] == named and named not in excluded["conditions"],
+                     f"Cobalt's expired quote, which fails a must-have, costs Amber its place or is not named last as a note: {excluded['reasons']}")
+    chosen = dated("candidate_a")
+    assert_corrected((chosen["recommended"], chosen["readiness"]) == ("O1", "conditional") and expiry(chosen, "Amber") == chosen["reasons"][0] == chosen["conditions"][0],
+                     f"Amber's own expired quote is not the first condition on it: {chosen['reasons']}")
+
+
 @finding("prior-audit-recheck-a-7")
-def test_an_expired_quote_withdraws_a_recommendation_only_where_it_can_change_it():
+@pytest.mark.parametrize("path", ["legacy", "council"])
+def test_an_expired_quote_withdraws_a_recommendation_only_where_it_can_change_it(path, council_app):
     """The kit probes probe_f1_overreach.py, probe_f1_expiry.py (case D) and probe_a7_live.py, on 2026-11-29. An expired
     quote on a rival that a documented hard-requirement failure already excludes, or on a rival that even at its lowest
     possible total cannot undercut the recommendation, keeps 'recommend Amber' and names the expiry; an expired date on a
@@ -784,6 +854,10 @@ def test_an_expired_quote_withdraws_a_recommendation_only_where_it_can_change_it
     total (an open rebate leaves that at USD 1600). An expiry that cannot change the recommendation is named after every other
     reason, so it never stands as the report's largest uncertainty; and when Amber already fails a hard requirement (a USD 1500
     budget), no expiry reason speaks of a recommendation of Amber or asks the owner to renew a quote to restore it."""
+    if path == "council":
+        an_expired_quote_conditions_a_council_decision_only_where_it_can_change_it(council_app)
+        return
+
     def recommended(report):
         return (report.get("recommendation") or {}).get("option_label")
 

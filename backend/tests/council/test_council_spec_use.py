@@ -21,13 +21,20 @@ from sqlalchemy import select
 
 from backend.tests.council.code_support import INDEPENDENT, council_modules, limits, lint, numbers
 from backend.tests.council.documented import pins
-from backend.tests.council.meeting_support import (advanced, application, council_run_configuration, drain, registry, scripts, seed, start, steps)
+from backend.tests.council.meeting_support import (CLERK_SCRIPT, advanced, application, council_run_configuration, drain, on_v1, registry, scripts,  # noqa: F401
+                                                   seed, start, steps)
 from round_robin.database.models import Event, Run
 from round_robin.deliberation import packets, spec as spec_module
-from round_robin.deliberation.spec import CARDS, SPECS, Gates, ProtocolSpec, SpecSeat, Stage, card_sha256, current_spec, registry_with, spec_document
+from round_robin.deliberation.simulator import Script, Truth
+from round_robin.deliberation.spec import CARDS, SPECS, Gates, ProtocolSpec, SpecSeat, Stage, card_sha256, registry_with, spec_document
+from round_robin.domain.frame import DEFER
 from round_robin.orchestration import council, council_steps, council_store
+from round_robin.providers.scripted_council import CLERK
 
-QUICK = current_spec("quick")
+#: The probes of the opening's fields run variants of council-quick-v1, which has no other stage; those of the minutes' fields add
+#: council-quick-v2's minutes stage to it (``with_clerk``).
+pytestmark = pytest.mark.usefixtures("on_v1")
+QUICK = SPECS["council-quick-v1"]
 
 
 @pytest.fixture
@@ -49,16 +56,30 @@ def variant(**changes) -> ProtocolSpec:
     return ProtocolSpec(spec_document(body(**changes)))
 
 
+def with_clerk(spec_id: str = "council-quick-v900", **changes) -> ProtocolSpec:
+    """council-quick-v1's document under ``spec_id`` with council-quick-v2's minutes stage, ``changes`` made to that stage."""
+    minutes = {**json.loads(SPECS["council-quick-v2"].document)["stages"][1], **changes}
+    return ProtocolSpec(spec_document({**body(spec_id=spec_id), "stages": [*body()["stages"], minutes]}))
+
+
+def forged(value, **changes):
+    """``value`` with ``changes``, made without the constructor that would refuse them."""
+    made = object.__new__(type(value))
+    for item in dataclasses.fields(value):
+        object.__setattr__(made, item.name, changes.get(item.name, getattr(value, item.name)))
+    return made
+
+
 def released(monkeypatch, spec: ProtocolSpec) -> None:
     if spec.spec_id not in SPECS:
         monkeypatch.setattr(spec_module, "SPECS", registry_with(SPECS, spec))
 
 
-def meeting_under(app, monkeypatch, spec: ProtocolSpec, *, tops: str = "BBA", suffix: str = "one"):
+def meeting_under(app, monkeypatch, spec: ProtocolSpec, *, tops: str = "BBA", suffix: str = "one", clerk: Script = CLERK_SCRIPT):
     """A council meeting seeded with ``spec`` pinned and drained with scripted seats; its run, its steps and its requests."""
     released(monkeypatch, spec)
     factory = app.state.session_factory
-    adapters = registry(scripts(tops))
+    adapters = registry(scripts(tops), clerk=clerk)
     run_id = seed(factory, {**council_run_configuration(), **spec.pin}, suffix=suffix)
     drain(factory, adapters)
     with factory() as session:
@@ -176,13 +197,25 @@ def refused(**changes):
     return probe
 
 
-def refused_minutes(app, monkeypatch):
-    from round_robin.deliberation.schemas import SCHEMA_SHA256
-    minutes = {"stage": "minutes", "contract": "rr_minutes_v1", "contract_sha256": SCHEMA_SHA256["rr_minutes_v1"], "calls": 1, "effort": "low",
-               "max_output_tokens": 4000, "ceiling_seconds": 60, "repairs": 0, "failovers": 0}
-    document = {**body(), "stages": [json.loads(QUICK.document)["stages"][0], minutes]}
-    spec = ProtocolSpec(spec_document(document))
-    assert council.refusal(spec) == "the minutes stage"
+def acts_minutes(app, monkeypatch):
+    # The clerk is asked once, under the minutes stage's own contract, effort, output cap and time ceiling.
+    run, by, sent, _ = meeting_under(app, monkeypatch, with_clerk(effort="medium", max_output_tokens=4_321, ceiling_seconds=66))
+    assert [(request.stage, request.contract, request.reasoning_effort, request.max_output_tokens, request.timeout_seconds) for request in sent if request.role_slot == CLERK] == [
+        ("minutes", "rr_minutes_v1", "medium", 4_321, 66)]
+    assert (by[CLERK].stage, by[CLERK].contract_version, by[CLERK].status, run.status, len(sent)) == ("minutes", "rr_minutes_v1", "succeeded", "completed", 4)
+    # No spec holds a third stage yet (deliberation/spec.py STAGES): the executor refuses one all the same.
+    assert council.refusal(forged(QUICK, stages=(QUICK.stages[0], forged(QUICK.stages[0], stage="exchange")))) == "the exchange stage"
+
+
+def acts_repairs(app, monkeypatch):
+    # A clerk's answer that is refused is asked for once more when the minutes stage states a repair, and not otherwise; an
+    # opening's repair is refused.
+    refused(repairs=1)(app, monkeypatch)
+    overruling, asked = Script("wrong_pick", Truth((DEFER,)), pick="O1"), {}
+    for repairs, spec_id in ((0, "council-quick-v907"), (1, "council-quick-v908")):
+        run, _, sent, _ = meeting_under(app, monkeypatch, with_clerk(spec_id, repairs=repairs), suffix=f"repairs{repairs}", clerk=overruling)
+        asked[repairs] = (sum(request.role_slot == CLERK for request in sent), run.status)
+    assert asked == {0: (1, "completed"), 1: (2, "completed")}
 
 
 def bound_rule(app, monkeypatch):
@@ -242,11 +275,7 @@ def bound_depth(app, monkeypatch):
     assert spec_module.DEPTHS == ("quick",) and council.refusal(QUICK) is None
     with pytest.raises(spec_module.SpecError):
         variant(depth="standard")
-    standard = object.__new__(ProtocolSpec)
-    for name, value in ((item.name, getattr(QUICK, item.name)) for item in dataclasses.fields(ProtocolSpec)):
-        object.__setattr__(standard, name, value)
-    object.__setattr__(standard, "depth", "standard")
-    assert council.refusal(standard) == "the standard depth"
+    assert council.refusal(forged(QUICK, depth="standard")) == "the standard depth"
 
 
 #: Each field, by its dataclass and name, with how council code reads it and the probe that shows it.
@@ -259,7 +288,7 @@ FIELDS = {
     ("ProtocolSpec", "decision_rule"): ("bound to RULE_VERSION; the executor checks the decision follows it", bound_rule),
     ("ProtocolSpec", "seats"): ("acted on: one opening per seat", acts_seats),
     ("ProtocolSpec", "gates"): ("its fields below", bound_quorum),
-    ("ProtocolSpec", "stages"): ("refused but for the opening; its fields below", refused_minutes),
+    ("ProtocolSpec", "stages"): ("acted on: the openings, then the clerk's minutes; its fields below", acts_minutes),
     ("ProtocolSpec", "active_seconds"): ("acted on: each opening's timeout", acts_active_time),
     ("SpecSeat", "seat"): ("acted on: the step's role slot", acts_seats),
     ("SpecSeat", "lens"): ("acted on: the card sent", acts_card),
@@ -267,14 +296,14 @@ FIELDS = {
     ("SpecSeat", "card_sha256"): ("bound to the card's hash; the state checks it", bound_card_hash),
     ("Gates", "quorum"): ("bound to vote.QUORUM; the executor checks the decision follows it", bound_quorum),
     ("Gates", "owner_pauses"): ("refused above 0", refused(gates={"quorum": 2, "owner_pauses": 1})),
-    ("Stage", "stage"): ("refused but for the opening", refused_minutes),
+    ("Stage", "stage"): ("acted on: each step's stage; refused but for the opening and the minutes", acts_minutes),
     ("Stage", "contract"): ("acted on: the steps' contract and the one the worker salvages", acts_contract),
     ("Stage", "contract_sha256"): ("bound to the schema's hash; the worker checks it", bound_contract_hash),
     ("Stage", "calls"): ("acted on: the openings' call budget", acts_calls),
     ("Stage", "effort"): ("acted on: each request's effort", acts_effort),
     ("Stage", "max_output_tokens"): ("acted on: each request's cap; refused above the worker's", acts_output_cap),
     ("Stage", "ceiling_seconds"): ("acted on: each request's timeout; refused above the worker's", acts_ceiling),
-    ("Stage", "repairs"): ("refused above 0", refused(repairs=1)),
+    ("Stage", "repairs"): ("acted on at the minutes; refused above 0 at the opening", acts_repairs),
     ("Stage", "failovers"): ("refused above 0", refused(failovers=1)),
 }
 EXTRA_PROBES = (acts_active_time_too_short, refused(max_output_tokens=30_000), refused(ceiling_seconds=241))
@@ -326,7 +355,7 @@ def test_a_run_keeps_its_pinned_spec_after_a_new_version_is_registered(app, monk
     factory = app.state.session_factory
     with TestClient(app) as client:
         first = start(client)
-        newer = ProtocolSpec(spec_document({**json.loads(QUICK.document), "spec_id": "council-quick-v2",
+        newer = ProtocolSpec(spec_document({**json.loads(QUICK.document), "spec_id": "council-quick-v909",
                                             "stages": [{**json.loads(QUICK.document)["stages"][0], "effort": "medium"}]}))
         monkeypatch.setattr(spec_module, "SPECS", registry_with(SPECS, newer))
         monkeypatch.setattr(spec_module, "CURRENT_SPECS", {"quick": newer.spec_id})

@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 import hashlib
 import json
+import logging
 import math
 import re
 import threading
@@ -29,8 +30,8 @@ from round_robin.orchestration.admission import PAUSES, capacity_delay_seconds, 
 from round_robin.orchestration.budget import BudgetDenied, active_elapsed, amount, authorize_operation, aware, reconcile_operation, remaining_active
 from round_robin.orchestration.controller import advance_run, finalize_cancelled_safely, finalize_run, intake_evidence_view, isolate_transition, validated_evidence
 from round_robin.orchestration.circuits import before_attempt, record_outcome
-from round_robin.orchestration.council_steps import kept_opening, opening_request, simulated_advisers
-from round_robin.orchestration.council_store import CouncilRunState, is_council
+from round_robin.orchestration.council_steps import kept_minutes, kept_opening, minutes_request, opening_request, simulated_advisers
+from round_robin.orchestration.council_store import MINUTES, CouncilRunState, is_council
 from round_robin.orchestration.policies import plan_recovery, truncation_rung
 from round_robin.providers.base import (LEGACY_OUTPUT_TOKENS, LEGACY_TIMEOUT_SECONDS, MAX_OUTPUT_TOKENS_CEILING, REASONING_EFFORTS, STAGE_REQUESTS,
                                         ProviderFailure, ProviderRequest, contribution_footprint, default_effort)
@@ -39,6 +40,8 @@ from round_robin.providers.scripted_council import CouncilRequest
 from round_robin.reports import integrity
 from .app import (CLEANUP_SECONDS, MINIMUM_CALL_SECONDS, MODEL_CALL_SOFT_TIME_LIMIT, MODEL_CALL_TIME_LIMIT, ORDINARY_SOFT_TIME_LIMIT,
                   ORDINARY_TIME_LIMIT, PERSISTENCE_SECONDS, WORKER_LOCK_TIMEOUT_SECONDS, celery_app)
+
+logger = logging.getLogger(__name__)
 
 #: A worker's soft time limit says nothing about the run: its transition is retried later, never quarantined.
 WORKER_RETRIED = (SoftTimeLimitExceeded,)
@@ -57,7 +60,8 @@ HEARTBEAT_SECONDS = 10
 #: now. The proposals already sent keep their paid results, unless the operator file stays unreadable: the advance that
 #: follows reads it again and then ends the meeting. Otherwise the stage's barrier decides: the synthesis with two or
 #: more proposals, insufficient_independent_proposals with fewer. Any other denial except a pause (PAUSES), and any of
-#: these at a mandatory step (the intake, the synthesis or the audit), still ends the meeting.
+#: these at a mandatory step (the intake, the synthesis or the audit), still ends the meeting; a step of OPTIONAL_STAGES
+#: is skipped instead.
 PROPOSAL_SKIP_DENIALS = frozenset({
     "finish_call_reserve", "finish_time_reserve", "deadline_infeasible", "run_budget_exhausted",
     "deployment_daily_budget_exhausted", "deployment_monthly_budget_exhausted", "owner_daily_budget_exhausted",
@@ -66,6 +70,10 @@ PROPOSAL_SKIP_DENIALS = frozenset({
 #: The stages whose calls a denial in PROPOSAL_SKIP_DENIALS skips: the legacy proposals and the Council's openings
 #: (orchestration/council.py), each a parallel wave of independent calls.
 SKIPPED_STAGES = frozenset({"proposal", "opening"})
+#: The stages whose calls any denial but a pause (PAUSES) skips while their run is running: the council clerk's minutes,
+#: which are asked for once the decision is stored (docs/adr/0030). The advance that follows ends the run when the denial
+#: holds for all of it.
+OPTIONAL_STAGES = frozenset({MINUTES})
 
 
 class TaskTimeExhausted(Exception):
@@ -185,12 +193,13 @@ def build_request(session, run, step, *, task_deadline=None):
         real_model_v0=run_uses_real_model_v0(run.configuration), reasoning_effort=effort)
 
 
-def council_claim(session, run, step, adapter_registry, *, task_deadline=None):
-    """The adapter and the request of a council run's opening step (orchestration/council_steps.py opening_request): the
-    given adapter registry's, else the simulated advisers for a simulated run and the configured adapter for a live one.
-    A state whose load raises a ValueError, or a step that state does not plan (its seat letter names no seat of the
-    state, or its provider is not that seat's vendor), is BudgetDenied invalid_frozen_inputs; a task with less than the
-    stage's sending floor left is TaskTimeExhausted, and the request's timeout is at most the task's own time left."""
+def _council_adapter(state, run, provider, adapter_registry):
+    if adapter_registry is not None:
+        return adapter_registry[provider]
+    return simulated_advisers(provider) if state.simulated else configured_provider(provider, run.configuration)
+
+
+def _opening_claim(session, run, step, adapter_registry, limits):
     try:
         state = CouncilRunState.load(session, run)
         seat = state.seat(step.role_slot_id)
@@ -198,12 +207,31 @@ def council_claim(session, run, step, adapter_registry, *, task_deadline=None):
         raise BudgetDenied("invalid_frozen_inputs") from None
     if step.provider != seat.vendor:
         raise BudgetDenied("invalid_frozen_inputs")
-    if adapter_registry is not None:
-        provider = adapter_registry[step.provider]
-    else:
-        provider = simulated_advisers(step.provider) if state.simulated else configured_provider(step.provider, run.configuration)
+    return _council_adapter(state, run, step.provider, adapter_registry), opening_request(state, run, step, **limits)
+
+
+def _clerk_claim(session, run, step, adapter_registry, limits):
+    try:
+        state = CouncilRunState.load(session, run)
+        return _council_adapter(state, run, step.provider, adapter_registry), minutes_request(session, state, run, step, **limits)
+    except (BudgetDenied, ProviderFailure, SavedStateUnreadable, SQLAlchemyError, *ENVIRONMENT_ERRORS, *WORKER_RETRIED):
+        raise
+    except Exception as error:  # noqa: BLE001 - the decision is stored, so a fault here costs the clerk's call alone
+        logger.warning("Council run %s: the clerk's call is refused, because its request could not be built (%s)", run.id, type(error).__name__)
+        raise BudgetDenied("invalid_frozen_inputs") from None
+
+
+def council_claim(session, run, step, adapter_registry, *, task_deadline=None):
+    """The adapter and the request of a council run's step (orchestration/council_steps.py opening_request, and
+    minutes_request for the clerk's): the given adapter registry's, else the simulated advisers for a simulated run and the
+    configured adapter for a live one. An opening whose state's load raises a ValueError, or that the state does not plan (its
+    seat letter names no seat of the state, or its provider is not that seat's vendor), is BudgetDenied
+    invalid_frozen_inputs, and so is a clerk's step at any error that has no path of its own, which is logged by its type; a
+    task with less than the stage's sending floor left is TaskTimeExhausted, and the request's timeout is at most the task's
+    own time left."""
     floor = sending_floor(step.stage)
-    request = opening_request(state, run, step, margin=PERSISTENCE_SECONDS + CLEANUP_SECONDS, floor=floor)
+    claim = _clerk_claim if step.stage == MINUTES else _opening_claim
+    provider, request = claim(session, run, step, adapter_registry, {"margin": PERSISTENCE_SECONDS + CLEANUP_SECONDS, "floor": floor})
     task_time = math.inf if task_deadline is None else task_deadline - time.monotonic()
     if task_time < floor:
         raise TaskTimeExhausted()
@@ -211,12 +239,16 @@ def council_claim(session, run, step, adapter_registry, *, task_deadline=None):
 
 
 def council_receipt(request, result):
-    """The record a council answer commits and the salvage's record, the first None when salvage keeps no opening
-    (orchestration/council_steps.py kept_opening). An Exception raised there counts as an answer not kept, with an empty
-    salvage record, so an error in salvage fails the seat's step and not the receipt of the paid call."""
+    """The record a council answer commits and the salvage's record, the first None when the answer is not kept
+    (orchestration/council_steps.py kept_opening, and kept_minutes for the clerk's). An Exception raised there is logged by
+    its type and counts as an answer not kept, with an empty salvage record, so an error in salvage fails the step and not
+    the receipt of the paid call."""
     try:
-        return kept_opening(request, result)
-    except Exception:  # noqa: BLE001 - an error in salvage fails the seat's step, not the receipt of the paid call
+        return (kept_minutes if request.stage == MINUTES else kept_opening)(request, result)
+    except Exception as error:  # noqa: BLE001 - an error in salvage fails the step, not the receipt of the paid call
+        # kept_opening and kept_minutes raise CouncilStateError from the error itself (orchestration/council_store.py refusing).
+        logger.warning("Council run %s: the answer of step %s is not kept, because checking it failed (%s)", request.run_id, request.step_id,
+                       type(error.__cause__ or error).__name__)
         return None, {"rules": {}, "repair": "", "unsupported": [], "not_assessed": [], "tokens": 0, "target": 0}
 
 
@@ -291,10 +323,11 @@ def _ladder_control(step, rung):
 
 
 def _fail_council_opening(session, run, step, failure):
-    """Fail a council run's opening step whose call failed, and return the advance its run needs. The opening is not sent
-    again and moves to no other provider, even when its failure shows it was never sent (council-quick-v1 states one call
-    per seat, and orchestration/council.py refusal refuses a spec that states a repair or a failover); nothing is saved
-    in the run's configuration, and its seat is left out of the decision."""
+    """Fail a council run's step whose call failed, an opening or the clerk's, and return the advance its run needs. The call
+    is not sent again and moves to no other provider, even when its failure shows it was never sent (the released specs
+    state one call per seat, and orchestration/council.py refusal refuses a spec that states an opening's repair or a
+    failover); nothing is saved in the run's configuration. An opening's seat is left out of the decision; a clerk's answer
+    that was not kept may be asked for once more, by a step of its own."""
     step.error_code = failure.code
     step.status, step.lease_owner, step.lease_expires_at = "failed", None, None
     append_event(session, run, "step.failed", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": step.error_code})
@@ -561,8 +594,9 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                 # A proposal refused by a denial in PROPOSAL_SKIP_DENIALS is skipped, unsent and unpaid, and the run
                 # advances: the siblings already sent keep their results and the stage's barrier decides, unless the
                 # advance meets an operator file that stays unreadable and ends the meeting (worker-dispatch-3,
-                # docs/adr/0014).
-                if step.stage in SKIPPED_STAGES and str(exc) in PROPOSAL_SKIP_DENIALS:
+                # docs/adr/0014). Any denial skips a step of OPTIONAL_STAGES, unless its run has ended: a deleted
+                # meeting's journal is purged, and nothing is written into it.
+                if step.stage in SKIPPED_STAGES and str(exc) in PROPOSAL_SKIP_DENIALS or step.stage in OPTIONAL_STAGES and run.status == "running":
                     step.status, step.error_code = "skipped", str(exc)
                     step.lease_owner, step.lease_expires_at = None, None
                     append_event(session, run, "step.skipped", {"step_id": step.id, "stage": step.stage, "provider": step.provider, "error_code": str(exc)})
@@ -775,7 +809,7 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                             step.status, step.error_code = "succeeded", None
                             contribution = {"output": committed_output, "usage": result.usage, "simulated": result.simulated, "actual_provider": result.actual_provider, "actual_model": result.actual_model, "attempt_id": attempt_id}
                             if council:
-                                # A council answer commits the record salvage kept (orchestration/council_steps.py kept_opening).
+                                # A council answer commits the record salvage kept (orchestration/council_steps.py kept_opening, kept_minutes).
                                 contribution = {**committed_output, "attempt_id": attempt_id}
                             elif request.real_model_v0:
                                 # ROUND_ROBIN_REAL_MODEL_V0: the legacy footprint of the accepted answer is measured, not enforced.
@@ -793,7 +827,7 @@ def execute_step(step_id: str, *, session_factory=SessionLocal, adapter_registry
                         else:
                             attempt.response_json = {"error_code": failure.code}
                             if salvaged is not None:
-                                # What salvage found in a council answer it kept no opening of.
+                                # What salvage found in a council answer that was not kept.
                                 attempt.response_json = {**attempt.response_json, "salvage": salvaged}
                             if isinstance(failure.truncation, dict):
                                 # The stop reason, the output and reasoning tokens, and the cap and effort the call was sent

@@ -27,6 +27,7 @@ from types import MappingProxyType
 
 from round_robin.deliberation.agenda import EvidencePack
 from round_robin.deliberation.decide import Decision
+from round_robin.deliberation.minutes import ClerkPacket
 from round_robin.deliberation.packets import NEUTRAL, SeatCard, opening_packet
 from round_robin.deliberation.salvage import Scope
 from round_robin.deliberation.schemas import MINUTES, OPENING
@@ -79,10 +80,11 @@ class CouncilRequest:
     ``decision`` (a Decision with a storable rule version) for CLERK, on ``frame``, ``pack`` and ``card`` (a SeatCard,
     which only an opening reads), with its output cap (1 to MAX_OUTPUT_TOKENS_CEILING tokens), its timeout (an int or a
     float, more than 0 and at most MAX_STAGE_TIMEOUT_SECONDS) and its reasoning effort (None or one of
-    REASONING_EFFORTS). Its IDs are nonblank storable text (domain/frame.py storable) of at most 200 characters. A value
-    that breaks these rules raises ProviderFailure ``invalid_request``; otherwise a request whose scope cannot be built,
-    such as one whose pack does not fit its Frame or whose decision does not fit them, raises ``invalid_packet``; each is
-    proven not sent."""
+    REASONING_EFFORTS). Minutes may hold ``clerk_packet`` (deliberation/minutes.py ClerkPacket), what the clerk reads; the
+    worker always gives it, and only tests send minutes without it. Its IDs are nonblank storable text (domain/frame.py
+    storable) of at most 200 characters. A value that breaks these rules raises ProviderFailure ``invalid_request``;
+    otherwise a request whose scope cannot be built, such as one whose pack does not fit its Frame or whose decision does
+    not fit them, raises ``invalid_packet``; each is proven not sent."""
 
     run_id: str
     step_id: str
@@ -95,6 +97,7 @@ class CouncilRequest:
     card: SeatCard = NEUTRAL
     decision: Decision | None = None
     reasoning_effort: str | None = None
+    clerk_packet: ClerkPacket | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -110,7 +113,8 @@ class CouncilRequest:
             return False
         slot = self.role_slot in SEATS if self.stage == "opening" else self.role_slot == CLERK
         decided = self.decision is None if self.stage == "opening" else type(self.decision) is Decision and storable(self.decision.rule_version)
-        return (slot and decided and isinstance(self.frame, Frame) and isinstance(self.pack, EvidencePack) and isinstance(self.card, SeatCard)
+        read = self.clerk_packet is None or self.stage == "minutes" and type(self.clerk_packet) is ClerkPacket
+        return (slot and decided and read and isinstance(self.frame, Frame) and isinstance(self.pack, EvidencePack) and isinstance(self.card, SeatCard)
                 and _number(self.max_output_tokens, (int,), 1, MAX_OUTPUT_TOKENS_CEILING)
                 and _number(self.timeout_seconds, (int, float), 0, MAX_STAGE_TIMEOUT_SECONDS, above=True)
                 and (self.reasoning_effort is None or type(self.reasoning_effort) is str and self.reasoning_effort in REASONING_EFFORTS))
@@ -124,22 +128,25 @@ class CouncilRequest:
 
     @property
     def scope(self) -> Scope:
-        """The handles the answer may cite: the opening packet's scope (deliberation/packets.py), or the minutes'
-        (deliberation/scripts.py minutes_scope)."""
+        """The handles the answer may cite: the opening packet's scope (deliberation/packets.py), the clerk packet's, or, for
+        minutes without one, deliberation/scripts.py minutes_scope."""
         try:
             if self.stage == "opening":
                 return opening_packet(self.frame, self.pack, self.card).scope
-            return minutes_scope(self.frame, self.pack, self.decision)
+            fitted = minutes_scope(self.frame, self.pack, self.decision)
+            return fitted if self.clerk_packet is None else self.clerk_packet.scope
         except Exception:  # noqa: BLE001 - fail closed: a pack or a decision that does not fit, or a value whose check raises
             raise _refused("invalid_packet") from None
 
     def packet(self) -> dict:
         """What the request sends, as its attempt saves it: an opening's packet view (deliberation/packets.py
-        Packet.view()); for the minutes, as deliberation/ has no packet for the clerk yet, the stage, the contract and the
-        decision's rule version, status and recommended option."""
+        Packet.view()) or the clerk packet's; for minutes without one, the stage, the contract and the decision's rule
+        version, status and recommended option."""
         try:
             if self.stage == "opening":
                 return opening_packet(self.frame, self.pack, self.card).view()
+            if self.clerk_packet is not None:
+                return self.clerk_packet.view()
             decision = self.decision
             return {"stage": self.stage, "contract": self.contract, "rule_version": decision.rule_version, "status": decision.status,
                     "recommended": decision.recommended}
@@ -199,7 +206,7 @@ class ScriptedCouncilProvider:
             raise _refused("unscripted_seat")
         try:
             text = (seat.opening(request.frame, request.pack, request.card) if request.stage == "opening"
-                    else seat.minutes(request.frame, request.pack, request.decision))
+                    else seat.minutes(request.frame, request.pack, request.decision, request.clerk_packet))
         except SimulatorError:
             raise _refused("unscripted_seat") from None
         except Exception:  # noqa: BLE001 - any other failure of its seat, a ProviderFailure among them, is proven not sent

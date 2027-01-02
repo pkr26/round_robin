@@ -1,6 +1,7 @@
-"""Council-Quick end to end (rd-7-quick-executor acceptance 1 to 4): a council-v1 meeting started through the real preflight
-and Start routes, run by the real worker, T3 advance and publication with scripted seats; legacy meetings beside it; the
-quorum; and an exception in decide() stopping only its own run (IMPROVEMENT_PLAN 6, A1.7)."""
+"""Council-Quick end to end (rd-7-quick-executor acceptance 1 to 4): a council-v1 meeting on the current spec,
+council-quick-v2, started through the real preflight and Start routes, run by the real worker, T3 advance and publication
+with scripted seats and a scripted clerk; legacy meetings beside it; the quorum; and an exception in decide() stopping only
+its own run (IMPROVEMENT_PLAN 6, A1.7)."""
 
 from __future__ import annotations
 
@@ -52,9 +53,9 @@ def events(factory, run_id: str) -> list[str]:
         return list(session.scalars(select(Event.event_type).where(Event.run_id == run_id).order_by(Event.sequence)))
 
 
-@pins("decide-publish", "decision-route-checks", "council-reader-checks", "adr-council-routes", "doc-readme", "doc-adr0024-scope", "doc-adr0024-consequence", "doc-adr0025",
-      "doc-adr0026", "doc-adr0027")
-def test_a_council_meeting_runs_three_sealed_openings_and_publishes_a_decision_whose_hash_verifies_on_read(app, client):
+@pins("decide-publish", "decision-route-checks", "council-reader-checks", "clerk-step", "adr-council-routes", "doc-readme", "doc-adr0024-scope", "doc-adr0024-consequence",
+      "doc-adr0025", "doc-adr0026", "doc-adr0027")
+def test_a_council_meeting_runs_three_sealed_openings_and_a_clerk_and_publishes_a_decision_whose_hash_verifies_on_read(app, client):
     factory = app.state.session_factory
     run = start(client)
     assert run["status"] == "queued"
@@ -64,17 +65,21 @@ def test_a_council_meeting_runs_three_sealed_openings_and_publishes_a_decision_w
         assert (saved.status, saved.stop_reason, saved.stage, saved.report_version) == ("completed", "protocol_complete", "finished", 1)
     packet = packet_of(factory, run["id"])
     openings = steps(factory, run["id"])
+    clerk = openings.pop("clerk")
     assert sorted(openings) == ["A", "B", "C"]
     for letter, step in openings.items():
         assert (step.stage, step.round, step.status, step.calls, step.contract_version) == ("opening", 1, "succeeded", 1, "rr_opening_v1")
         assert step.packet_sha256 == packet.packet_sha256
-    sent = attempts(factory, run["id"])
-    # Three sealed openings: each seat was sent exactly the packet of the Frame, the pack and its card, which holds no peer's output.
+    assert (clerk.stage, clerk.round, clerk.status, clerk.calls, clerk.contract_version) == ("minutes", 1, "succeeded", 1, "rr_minutes_v1")
+    *sent, last = attempts(factory, run["id"])
+    # Three sealed openings: each seat was sent exactly the packet of the Frame, the pack and its card, which holds no peer's
+    # output. Then one call of the clerk, whose packet holds the decision the openings gave.
     assert len(sent) == 3 and all(attempt.request_json == packet.view() for attempt in sent)
-    assert {attempt.provider for attempt in sent} == set(PROVIDERS)
+    assert {attempt.provider for attempt in sent} == set(PROVIDERS) and (last.step_id, last.request_json["stage"]) == (clerk.id, "minutes")
     flow = events(factory, run["id"])
-    assert flow[:3] == ["run.queued", "run.admitted", "stage.started"] and flow[-3:] == ["stage.settled", "decision.recorded", "report.published"]
-    assert flow.count("content.committed") == 3
+    assert flow[:3] == ["run.queued", "run.admitted", "stage.started"]
+    assert flow[-7:] == ["stage.settled", "decision.recorded", "stage.started", "attempt.authorized", "content.committed", "stage.settled", "report.published"]
+    assert flow.count("content.committed") == 4
     # Verified quotes of the owner's facts back the cells; the status quo fails the must-have K3 on two agreeing readings.
     with factory() as session:
         quotes = list(session.scalars(select(CouncilQuote).where(CouncilQuote.run_id == run["id"])))
@@ -91,7 +96,8 @@ def test_a_council_meeting_runs_three_sealed_openings_and_publishes_a_decision_w
     assert content["kind"] == "council-decision-v1" and content["record_sha256"] == decision.record_sha256
     assert content["decision"]["status"] == "majority" and [item["seat"] for item in content["decision"]["minority"]] == ["C"]
     assert [item["option"] for item in content["decision"]["eliminated"]] == ["O3"]
-    assert content["minutes"] == {"template": True, "headline": "Majority 2-1 for O2: Option B · lower recurring"}
+    assert (content["minutes"]["template"], content["minutes"]["headline"], content["minutes"]["clerk"]["step_id"]) == (
+        False, "Majority 2-1 for O2: Option B · lower recurring", clerk.id)
     board = client.get(f"/api/runs/{run['id']}/board").json()
     assert board["board_sha256"] == board["decision_board_sha256"] == decision.board_sha256
     # The content hash verifies on read: an edit of the saved bytes makes the decision unreadable.
@@ -418,8 +424,11 @@ def test_a_simulated_council_meeting_without_an_adapter_registry_is_answered_by_
     drain(factory, None)
     content = client.get(f"/api/runs/{run['id']}/decision").json()
     assert content["decision"]["status"] == "needs_evidence" and content["simulated"] is True
-    # Each seat is answered by the simulated advisers of its own vendor.
-    assert {letter: (step.provider, step.result_json["actual_provider"], step.result_json["actual_model"]) for letter, step in steps(factory, run["id"]).items()} == {
+    # Each seat is answered by the simulated advisers of its own vendor, and the clerk by those of the vendor it sits on.
+    by = steps(factory, run["id"])
+    clerk = by.pop("clerk")
+    assert clerk.result_json["actual_provider"] == clerk.provider and content["minutes"]["template"] is False
+    assert {letter: (step.provider, step.result_json["actual_provider"], step.result_json["actual_model"]) for letter, step in by.items()} == {
         "A": ("openai", "openai", "scripted-council-openai-v1"), "B": ("anthropic", "anthropic", "scripted-council-anthropic-v1"),
         "C": ("google", "google", "scripted-council-google-v1")}
     with factory() as session:

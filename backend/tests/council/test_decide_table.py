@@ -77,7 +77,7 @@ def test_split_names_the_two_strongest_cases_by_borda_count_and_the_crux():
         ("X5", O3, "K1", "majority", O2), ("X6", O3, "K2", "majority", O2)]
     assert [crux.kind for crux in decision.cruxes] == ["contested", *["unknown"] * 5]
     assert decision.verify == ((O1, "K1"),)
-    assert decision.reasons[0] == ("The advisers are split: no option is first for a majority of them. The two strongest cases by Borda count "
+    assert decision.reasons[0] == ("The advisers are split: no option has a majority of the votes. The two strongest cases by Borda count "
                                    f"are Cobalt Systems and Amber Supply. The first crux: {crux.text}")
     assert "seats A read it as met" not in crux.text and "seat A read it as met and seat C as failed" in crux.text
 
@@ -811,5 +811,5 @@ def test_a_split_names_only_an_open_cell_as_its_crux():
     decision = decide(frame, meeting, valuation_date=VALUATION)
     assert decision.outcome == ("split", None)
     assert [(crux.kind, crux.option) for crux in decision.cruxes] == [("owner_overturn", O2)]
-    assert decision.reasons == ("The advisers are split: no option is first for a majority of them. The two strongest cases by Borda count are "
+    assert decision.reasons == ("The advisers are split: no option has a majority of the votes. The two strongest cases by Borda count are "
                                 "Cobalt Systems and Amber Supply.",)

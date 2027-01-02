@@ -8,8 +8,9 @@ council run as ROUTES states, and the shared checks answer a council run as a le
 follow-up of a council meeting says the prior report is unavailable; each seat's opening, alone, fails the Board's and
 the decision's checks as SEAT_CHANGES' table states; the decision route, the Board route and the run view answer each
 damage of each stored column of COLUMNS as the table states; each error type of api/council_views.py UNREADABLE answers
-503 and the two of OTHER_ERRORS do not; and the decision reader refuses a report whose named contributions do not
-verify. No test here takes a date from the wall clock: each one that depends on today fixes api/events.py utcnow.
+503 and the two of OTHER_ERRORS do not; the decision reader refuses a report whose named contributions do not verify, and
+logs why; and a report saved before the decision record existed is read as it was published. No test here takes a date from
+the wall clock: each one that depends on today fixes api/events.py utcnow.
 """
 
 from __future__ import annotations
@@ -26,8 +27,8 @@ import pytest
 from sqlalchemy import select, text
 
 from backend.tests.council.documented import pins
-from backend.tests.council.meeting_support import (TOO_DEEP, advanced, application, brief, broken_ledger, command, drain, over_budget_brief, registry,
-                                                   scripts, sealed, start, unreadable_json)
+from backend.tests.council.meeting_support import (TOO_DEEP, advanced, application, brief, broken_ledger, command, drain, on_v1, over_budget_brief,  # noqa: F401
+                                                   registry, scripts, sealed, start, unreadable_json)
 from backend.tests.council.simulator_support import Text, hostile_values
 from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from round_robin.api import events
@@ -38,6 +39,8 @@ from round_robin.reports import integrity
 from round_robin.reports.integrity import IntegrityFailure
 from round_robin.reports.read_adapters import UnreadableReport, read_council_report
 
+#: The meetings of this module run council-quick-v1: what it reads are the openings and the decision.
+pytestmark = pytest.mark.usefixtures("on_v1")
 PHOENIX, TOKYO = "America/Phoenix", "Asia/Tokyo"
 READINESS = ("ready_to_choose", "conditional", "no_feasible_option", "insufficient_evidence")
 LEDGER = "The current report and usage are unavailable because saved accounting records could not be verified."
@@ -847,11 +850,19 @@ def test_each_error_type_a_council_route_reads_as_unreadable_answers_503_and_no_
 # --- the contributions a council report names (rd-7 round 6) --------------------------------------------------------------
 
 
-@pins("council-reader-contributions", "council-reader-checks", "decision-route-checks", "report-readiness-unreadable")
-def test_the_decision_reader_refuses_a_report_whose_named_contributions_do_not_verify(app, monkeypatch):
+@pins("council-reader-contributions", "council-reader-checks", "council-reader-log", "decision-route-checks", "report-readiness-unreadable")
+def test_the_decision_reader_refuses_a_report_whose_named_contributions_do_not_verify(app, monkeypatch, caplog):
     factory = app.state.session_factory
     clock(monkeypatch, datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc))
-    found = {}
+    found, logs = {}, {}
+
+    def logged() -> list[str]:
+        """What the reader logged of this run since the last call: each reason once, as both reads log it."""
+        prefix = f"of run {run['id']} names a contribution that does not verify "
+        reasons = [record.getMessage().partition(prefix)[2] for record in caplog.records if prefix in record.getMessage()]
+        caplog.clear()
+        return sorted(set(reasons))
+
     with TestClient(app) as client:
         other = start(client)
         drain(factory, registry(scripts("BBA")))
@@ -871,6 +882,7 @@ def test_the_decision_reader_refuses_a_report_whose_named_contributions_do_not_v
             with factory.begin() as session:
                 sealed(session, run["id"], version, {"computed_from_step_ids": value})
             found[label] = (answer(client.get(f"/api/runs/{run['id']}/decision"))[:3], client.get(f"/api/runs/{run['id']}").json()["readiness"])
+            logs[label] = logged()
         # A named contribution edited, with its content.committed event's payload left without its step_id, so that the
         # journal names no step for it: the cutoff's check (verify_committed) passes it by, the named one does not. (A str
         # subclass among the IDs cannot be stored: the JSON column gives back plain text; test_council_state.py
@@ -883,6 +895,7 @@ def test_the_decision_reader_refuses_a_report_whose_named_contributions_do_not_v
         change_opening(factory, run["id"], "B", "commit payload without step_id", snapshot)
         found["a named contribution edited, its commit event naming no step"] = (answer(client.get(f"/api/runs/{run['id']}/decision"))[:3],
                                                                                  client.get(f"/api/runs/{run['id']}").json()["readiness"])
+        logs["a named contribution edited, its commit event naming no step"] = logged()
         restore_opening(factory, snapshot)
         # The named step's stored values that do not decode as the reader reads it, its commit event naming no step: text
         # cut short (on PostgreSQL, JSON nested too deep), JSON nested too deep (SQLite) and, on SQLite, a number in its
@@ -898,6 +911,7 @@ def test_the_decision_reader_refuses_a_report_whose_named_contributions_do_not_v
             with factory.begin() as session:
                 session.execute(text(statement), {"step": snapshot[0], "deep": TOO_DEEP, **parameters})
             found[label] = read_both(client, run["id"])
+            logs[label] = logged()
             with factory.begin() as session:
                 session.execute(text("UPDATE steps SET lease_expires_at = NULL WHERE id = :step"), {"step": snapshot[0]})
             restore_opening(factory, snapshot)
@@ -934,6 +948,33 @@ def test_the_decision_reader_refuses_a_report_whose_named_contributions_do_not_v
     if sqlite:
         expected.update({"its saved result nested too deep": refused, "a number in its lease's time": refused})
     assert found == expected and len(named) == 3 and len(others) == 3
+    # The log says why for a named contribution that does not verify, by the check that failed or the type of the error.
+    missing = ["(committed_step_missing)"]
+    unread = {"its saved result undecodable": ["(JSONDecodeError)"] if sqlite else ["(RecursionError)"], "its saved result nested too deep": ["(RecursionError)"],
+              "a number in its lease's time": ["(TypeError)"]}
+    assert {label: reasons for label, reasons in logs.items() if reasons} == {
+        "an ID twice": missing, "another run's step": missing, "another run's steps only": missing, "a missing step": missing,
+        "a named contribution edited, its commit event naming no step": ["(digest_mismatch)"], **{label: reasons for label, reasons in unread.items() if label in logs}}
+
+
+@pins("council-reader", "decision-route")
+def test_a_report_saved_before_the_decision_record_existed_is_read_as_it_was_published(app, monkeypatch):
+    # rd-7's reports have this kind too, and their hash covers three keys: no record_schema, sections or degraded, no
+    # conditions in the decision, and minutes of two keys.
+    factory = app.state.session_factory
+    clock(monkeypatch, datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc))
+    with TestClient(app) as client:
+        run = start(client)
+        drain(factory, registry(scripts("BBA")))
+        first = newest(factory, run["id"])
+        with factory.begin() as session:
+            sealed(session, run["id"], 2, {"decision": {key: value for key, value in first["decision"].items() if key != "conditions"},
+                                           "minutes": {"template": True, "headline": first["minutes"]["headline"]}}, without=("record_schema", "sections", "degraded"))
+        read = client.get(f"/api/runs/{run['id']}/decision")
+        readiness = client.get(f"/api/runs/{run['id']}").json()["readiness"]
+    assert read.status_code == 200 and read.json() == newest(factory, run["id"]) and readiness == "conditional"
+    assert set(read.json()) == {"kind", "id", "run_id", "version", "event_cutoff", "simulated", "valuation_date", "valuation_timezone", "execution_status", "stop_reason",
+                                "spec", "decision", "record_sha256", "board_sha256", "computed_from_step_ids", "seats", "single_position", "minutes"}
 
 
 def read_both(client, run_id: str) -> tuple:

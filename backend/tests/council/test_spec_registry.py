@@ -34,9 +34,12 @@ from round_robin.deliberation.schemas import SCHEMA_SHA256
 from round_robin.deliberation.spec import (CURRENT_SPECS, SPECS, Gates, ProtocolSpec, SpecError, SpecSeat, Stage, card_sha256, current_spec, pinned_spec,
                                            registry_with, spec_document, verify_spec)
 
-V1 = "council-quick-v1"
+V1, V2 = "council-quick-v1", "council-quick-v2"
+#: A spec of these tests alone: no release takes an id from council-quick-v901 on.
+LATER = "council-quick-v901"
 #: The SHA-256 of each released spec's document. A release adds its line here on purpose, and no line ever changes.
-RELEASED_SPEC_SHA256 = {V1: "51cb3f0a79ff1e618f81056867d2e4b9b637e75cae9061831e64639e8a4db2b3"}
+RELEASED_SPEC_SHA256 = {V1: "51cb3f0a79ff1e618f81056867d2e4b9b637e75cae9061831e64639e8a4db2b3",
+                        V2: "2331b36d5104ac4c91854612a30307979ad22314eb3428b521185b9e64bc444f"}
 NEUTRAL_CARD_SHA256 = "c8c71e054c08764c6f5c37a4f4ddbd40b58efc96f5724c7a3848f95091411450"
 #: council-quick-v1's document, as released.
 V1_BODY = {
@@ -46,6 +49,10 @@ V1_BODY = {
     "stages": [{"calls": 3, "ceiling_seconds": 240, "contract": "rr_opening_v1", "contract_sha256": SCHEMA_SHA256["rr_opening_v1"], "effort": "low",
                 "failovers": 0, "max_output_tokens": 16000, "repairs": 0, "stage": "opening"}],
 }
+#: council-quick-v2's document, as released: council-quick-v1's with a minutes stage.
+V2_BODY = {**V1_BODY, "spec_id": V2, "stages": [*V1_BODY["stages"], {
+    "calls": 1, "ceiling_seconds": 180, "contract": "rr_minutes_v1", "contract_sha256": SCHEMA_SHA256["rr_minutes_v1"], "effort": "low", "failovers": 0,
+    "max_output_tokens": 8000, "repairs": 1, "stage": "minutes"}]}
 MINUTES_STAGE = {"calls": 1, "ceiling_seconds": 60, "contract": "rr_minutes_v1", "contract_sha256": SCHEMA_SHA256["rr_minutes_v1"], "effort": "low",
                  "failovers": 1, "max_output_tokens": 8000, "repairs": 1, "stage": "minutes"}
 
@@ -56,25 +63,28 @@ def body(**changes) -> dict:
     return found
 
 
-def v2() -> ProtocolSpec:
-    """A successor of council-quick-v1 as a later item might release it: a minutes stage added."""
-    return ProtocolSpec(spec_document(body(spec_id="council-quick-v2", stages=[V1_BODY["stages"][0], MINUTES_STAGE])))
+def later() -> ProtocolSpec:
+    """A spec as a later item might release it: council-quick-v1's with MINUTES_STAGE added."""
+    return ProtocolSpec(spec_document(body(spec_id=LATER, stages=[V1_BODY["stages"][0], MINUTES_STAGE])))
 
 
 # --- released specs keep their documents -------------------------------------------------------------------------
 
 
-@pins("spec-identity", "spec-type", "hash", "pin-keys", "released", "specs", "never-edit", "quick-v1", "current", "current-specs", "canonical")
+@pins("spec-identity", "spec-type", "hash", "pin-keys", "released", "specs", "never-edit", "quick-v1", "quick-v2", "current", "current-specs",
+      "canonical")
 def test_each_released_spec_keeps_its_document_and_its_hash():
     assert {spec_id: item.spec_hash for spec_id, item in SPECS.items()} == RELEASED_SPEC_SHA256
     released = SPECS[V1]
     assert json.loads(released.document) == V1_BODY and released.document == spec_document(V1_BODY)
     assert released.spec_hash == hashlib.sha256(released.document.encode()).hexdigest()
     assert released.pin == {"protocol_version": "council-v1", "spec_id": V1, "spec_hash": RELEASED_SPEC_SHA256[V1]}
-    assert card_sha256(NEUTRAL) == NEUTRAL_CARD_SHA256 and CURRENT_SPECS == {"quick": V1} and current_spec("quick") is released
+    assert card_sha256(NEUTRAL) == NEUTRAL_CARD_SHA256 and CURRENT_SPECS == {"quick": V2} and current_spec("quick") is SPECS[V2]
     assert (released.depth, released.decision_rule, released.active_seconds, [seat.seat for seat in released.seats]) == ("quick", "board-decision-v2", 300,
                                                                                                                           ["A", "B", "C"])
     assert (released.gates, released.stage("opening").calls, [stage.stage for stage in released.stages]) == (Gates(2, 0), 3, ["opening"])
+    assert json.loads(SPECS[V2].document) == V2_BODY and SPECS[V2].document == spec_document(V2_BODY)
+    assert SPECS[V2].stage("opening") == released.stage("opening") and [stage.stage for stage in SPECS[V2].stages] == ["opening", "minutes"]
 
 
 @pins("hash")
@@ -93,7 +103,7 @@ def test_a_spec_cannot_change_after_it_is_built_and_equals_a_spec_of_the_same_do
         with pytest.raises(FrozenInstanceError):
             setattr(released, name, None)
     again = ProtocolSpec(released.document)
-    assert again == released and hash(again) == hash(released) and again != v2() and {released: 1}[again] == 1
+    assert again == released and hash(again) == hash(released) and again != later() and {released: 1}[again] == 1
 
 
 # --- a run keeps the spec it pinned -------------------------------------------------------------------------------
@@ -102,12 +112,12 @@ def test_a_spec_cannot_change_after_it_is_built_and_equals_a_spec_of_the_same_do
 @pins("pin", "pinned", "current", "stored-spec", "record-spec", "spec-rows", "current-specs")
 def test_registering_a_new_version_leaves_an_in_flight_run_on_its_pinned_spec(tmp_path, monkeypatch):
     made = factory(f"sqlite:///{tmp_path / 'runs.sqlite'}", "migrated")
-    released = current_spec("quick")
+    released = SPECS[V1]
     with made.begin() as session:
         legacy_run(session, "run_in_flight", configuration={"mode": "simulated", **released.pin})
         record_spec(session, released)
-    successor = v2()
-    # The release: council-quick-v2 is added, and is what a run of depth quick started now pins.
+    successor = later()
+    # The release: LATER is added, and is what a run of depth quick started now pins.
     monkeypatch.setattr(spec, "SPECS", registry_with(SPECS, successor))
     monkeypatch.setattr(spec, "CURRENT_SPECS", {"quick": successor.spec_id})
     with made.begin() as session:
@@ -118,7 +128,7 @@ def test_registering_a_new_version_leaves_an_in_flight_run_on_its_pinned_spec(tm
         record_spec(session, successor)
     with made() as session:
         assert spec.pinned_spec(session.get(Run, "run_started_now").configuration) == successor
-        assert stored_spec(session, V1) == released and stored_spec(session, "council-quick-v2") == successor
+        assert stored_spec(session, V1) == released and stored_spec(session, LATER) == successor
         assert session.query(ProtocolSpecRow).count() == 2
     made.kw["bind"].dispose()
 
@@ -175,7 +185,7 @@ def test_a_stored_spec_that_was_altered_or_is_missing_is_refused(tmp_path):
 @pins("stored-spec")
 def test_a_stored_document_that_names_another_spec_is_refused(tmp_path):
     made = factory(f"sqlite:///{tmp_path / 'renamed.sqlite'}", "migrated")
-    other = v2()
+    other = later()
     with made.begin() as session:
         session.add(ProtocolSpecRow(spec_id=V1, spec_hash=other.spec_hash, protocol_version="council-v1", body=other.document))
     with made() as session:
@@ -254,7 +264,9 @@ BROKEN = {
     "calls that are true": (body(stages=_stage(calls=True)), "calls"), "a stage without its effort": (body(stages=[{key: value for key, value in
                                                                                                                   V1_BODY["stages"][0].items()
                                                                                                                   if key != "effort"}]), "keys"),
-    "a meeting shorter than its ceilings": (body(active_seconds=239), "active_seconds"), "no active time": (body(active_seconds=0), "active_seconds"),
+    "a meeting shorter than its opening's ceiling": (body(active_seconds=239), "active_seconds"),
+    "a meeting shorter than its minutes' ceiling": (body(stages=[*_stage(ceiling_seconds=60), {**MINUTES_STAGE, "ceiling_seconds": 240}], active_seconds=239),
+                                                    "active_seconds"), "no active time": (body(active_seconds=0), "active_seconds"),
     "more than a day": (body(active_seconds=86_401), "active_seconds"), "a huge active time": (body(active_seconds=10**400), "active_seconds"),
     "a missing key": ({key: value for key, value in V1_BODY.items() if key != "gates"}, "exactly the keys"), "an extra key": (body(chair="A"), "exactly the keys"),
 }
@@ -283,6 +295,7 @@ EDGES = {
     "a ceiling of an hour": body(stages=_stage(ceiling_seconds=3600), active_seconds=3600), "a day of active time": body(active_seconds=86_400),
     "a repair and a failover": body(stages=_stage(repairs=1, failovers=1)),
     "the minutes after the opening": body(stages=[*_stage(), MINUTES_STAGE], active_seconds=300),
+    "an active time that holds each ceiling and not both": body(stages=[*_stage(), {**MINUTES_STAGE, "ceiling_seconds": 240}], active_seconds=240),
 }
 
 
@@ -334,9 +347,9 @@ def test_a_cards_hash_is_the_sha256_of_its_lens_version_text_and_findings():
 
 @pins("stages", "stage-of", "registry-with", "stage-order", "released")
 def test_a_spec_with_a_minutes_stage_is_a_valid_new_version():
-    successor = v2()
+    successor = later()
     assert [stage.stage for stage in successor.stages] == ["opening", "minutes"] and successor.stage("minutes").repairs == 1
-    assert registry_with(SPECS, successor)["council-quick-v2"] is successor and V1 in registry_with(SPECS, successor)
+    assert registry_with(SPECS, successor)[LATER] is successor and {V1, V2} <= set(registry_with(SPECS, successor))
     with pytest.raises(SpecError, match="no stage"):
         SPECS[V1].stage("minutes")
     with pytest.raises(SpecError):
@@ -372,7 +385,7 @@ def test_a_document_that_is_not_a_specs_canonical_json_is_refused():
 
 # --- the shared hostile table -------------------------------------------------------------------------------------
 
-VALID = {"document": SPECS[V1].document, "body": V1_BODY, "registry": SPECS, "specs": (v2(),), "depth": "quick", "configuration": SPECS[V1].pin,
+VALID = {"document": SPECS[V1].document, "body": V1_BODY, "registry": SPECS, "specs": (later(),), "depth": "quick", "configuration": SPECS[V1].pin,
          "card": NEUTRAL, "name": "opening"}
 PARTS = {SpecSeat: V1_BODY["seats"][0], Gates: V1_BODY["gates"], Stage: V1_BODY["stages"][0]}
 CALLS = {"ProtocolSpec": ProtocolSpec, "card_sha256": card_sha256, "spec_document": spec_document, "registry_with": registry_with,

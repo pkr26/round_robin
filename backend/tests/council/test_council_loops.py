@@ -24,7 +24,7 @@ ROOT = HERE.parents[1] / "src" / "round_robin"
 #: The modules read whole.
 WHOLE = ("orchestration/council.py", "orchestration/council_store.py", "orchestration/council_steps.py", "api/council_views.py")
 #: The functions this item adds to legacy modules, by module.
-FUNCTIONS = {"worker/tasks.py": ("council_claim", "council_receipt", "_fail_council_opening"),
+FUNCTIONS = {"worker/tasks.py": ("council_claim", "_council_adapter", "_opening_claim", "_clerk_claim", "council_receipt", "_fail_council_opening"),
              "api/events.py": ("council_validity", "_certified", "_report_readiness", "council_run", "current_report_row"),
              "reports/read_adapters.py": ("read_council_report",),
              "api/preflight.py": ("council_configuration", "configuration_for", "pinned_depth", "council_input_error"),
@@ -101,10 +101,10 @@ E7 = Equivalent("deliberation/spec.py CARDS holds one card, so each seat of a sp
 #: Each loop's test, by key.
 LOOPS = {
     "council.refusal: spec.stages": "test_refusal_names_each_value_this_executor_does_not_apply_and_a_refused_spec_stops_its_run",
-    "council.next_action: state.steps": "test_next_action_takes_the_first_action_its_state_needs",
+    "council.next_action: (*state.steps, *state.minutes)": "test_next_action_takes_the_first_action_its_state_needs",
     "council._frame: state.steps": "test_framing_spawns_only_the_missing_openings",
     "council._frame: state.seats": "test_the_first_advance_frames_the_meeting_and_spawns_one_opening_per_seat",
-    "council._recover_intents: state.steps": "test_a_waiting_meeting_queues_an_execution_again_for_each_lost_intention_whichever_seats_lost_them",
+    "council._recover_intents: (*state.steps, *state.minutes)": "test_a_waiting_meeting_queues_an_execution_again_for_each_lost_intention_whichever_seats_lost_them",
     "council._cell_evidence: cell.calculations": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
     "council._cell_evidence: cell.quotes": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
     "council._cell_evidence: checked": "test_a_cells_evidence_and_party_follow_its_quotes_its_calculations_and_its_salvage",
@@ -135,16 +135,26 @@ LOOPS = {
     "council.compile_board: state.seats": "test_the_board_view_is_this_record",
     "council.compile_board: cells": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
     "council.compile_board: tuple(row.handles)": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
-    "council.board_view: quotes": "test_the_board_view_is_this_record",
+    "council._quotes: quotes": "test_the_board_view_is_this_record",
     "council._plain: fields(value)": "test_the_records_json_form_is_the_decisions_fields_with_fractions_decimals_and_dates_as_text",
     "council._plain: value": "test_the_records_json_form_is_the_decisions_fields_with_fractions_decimals_and_dates_as_text",
+    "council._record: _quotes(session, state)": "test_the_published_minutes_are_the_records_own_sentences_in_the_clerks_order_each_once",
+    "council._record: missing.items()": "test_each_section_failing_degrades_only_itself_and_the_meeting_still_publishes",
+    "council.stored_record: list(session.scalars(select(Event).where(Event.run_id == state.run_id, Event.event_type == RECORDED)))":
+        "test_a_decision_damaged_before_its_publication_publishes_nothing",
+    "council.stored_record: _columns(record).items()": "test_a_decision_damaged_before_its_publication_publishes_nothing",
+    "council.stored_record: journal": "test_a_decision_damaged_before_its_publication_publishes_nothing",
+    "council.clerk_repair: state.minutes": "test_the_second_request_names_each_refused_point_and_differs_from_the_first",
+    "council._ask_clerk: state.spec.stages": "test_the_second_request_names_each_refused_point_and_differs_from_the_first",
+    "council._kept_minutes: state.minutes": "test_the_second_request_names_each_refused_point_and_differs_from_the_first",
+    "council._minutes: state.seats": "test_the_published_minutes_are_the_records_own_sentences_in_the_clerks_order_each_once",
     "council._decide: steps": "test_the_decision_record_is_these_bytes_and_its_events_and_row_name_what_it_decided",
     "council._decide: steps #2": "test_the_decision_record_is_these_bytes_and_its_events_and_row_name_what_it_decided",
     "council._seats: board.voters": "test_the_published_content_is_this_record_and_each_status_has_its_headline",
     "council._seats: state.steps": "test_the_published_content_is_this_record_and_each_status_has_its_headline",
     "council._seats: state.seats": "test_the_published_content_is_this_record_and_each_status_has_its_headline",
     "council._single: list(seat.position.ranking)": "test_the_published_content_is_this_record_and_each_status_has_its_headline",
-    "council._publish: list(row.computed_from_step_ids)": "test_the_published_content_is_this_record_and_each_status_has_its_headline",
+    "council._publish: state.steps": "test_one_seat_failing_permanently_leaves_a_decision_of_two_seats_that_records_the_failure",
     "council._skip_unsettled: read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.status.in_(UNSETTLED)))":
         "test_finalize_skips_each_unsettled_opening_and_clears_its_lease",
     "council.finalize: list(session.scalars(select(BudgetOperation).where(BudgetOperation.run_id == run.id)))":
@@ -168,8 +178,10 @@ LOOPS = {
     ".order_by(CouncilFrameCriterion.rank)))": "test_load_refuses_each_frame_column_changed_by_hand",
     "council_store.CouncilRunState.load: stored": "test_load_refuses_each_frame_column_changed_by_hand",
     "council_store.CouncilRunState.load: frame_rows(run.id, frame)": "test_load_refuses_each_frame_column_changed_by_hand",
-    "council_store.CouncilRunState.load: tuple(read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.stage == OPENING)"
-    ".order_by(Step.role_slot_id)))": "test_the_first_advance_frames_the_meeting_and_spawns_one_opening_per_seat",
+    "council_store.CouncilRunState.load: (OPENING, MINUTES)": "test_the_second_request_names_each_refused_point_and_differs_from_the_first",
+    "council_store.CouncilRunState.load: steps": "test_the_second_request_names_each_refused_point_and_differs_from_the_first",
+    "council_store.clerk_vendor: state.steps": "test_the_clerk_sits_in_turn_on_each_vendor_whose_seats_opening_succeeded",
+    "council_store.clerk_vendor: (*PROVIDERS[start:], *PROVIDERS[:start])": "test_the_clerk_sits_in_turn_on_each_vendor_whose_seats_opening_succeeded",
     "council_store.CouncilRunState.seat: self.seats": "test_the_run_state_holds_typed_fields_and_reads_the_configuration_through_its_own_methods",
     "council_store.record_frame: frame_rows(state.run_id, state.frame)": "test_framing_stores_these_rows_intentions_and_event_and_bumps_the_run_once",
     "council_store.record_frame: state.seats": "test_framing_stores_these_rows_intentions_and_event_and_bumps_the_run_once",
@@ -179,15 +191,16 @@ LOOPS = {
     "CouncilPosition.round, CouncilPosition.rank)))": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
     "council_store.stored_rows: list(session.scalars(select(CouncilQuote).where(CouncilQuote.run_id == run_id).order_by(CouncilQuote.id)))":
         "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
-    "council_steps.opening_request: state.steps": "test_an_openings_request_follows_its_pinned_stage_and_is_refused_as_its_docstring_says",
-    "council_steps.kept_opening: dict(sorted(Counter((item.rule for item in kept.actions)).items()))":
+    "council_steps.minutes_request: checks": "test_the_clerks_request_takes_its_pinned_stage_and_each_mismatch_refuses_it_unsent",
+    "council_steps._timeout: steps": "test_an_openings_request_follows_its_pinned_stage_and_is_refused_as_its_docstring_says",
+    "council_steps._salvage_record: dict(sorted(Counter((item.rule for item in kept.actions)).items()))":
         "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
-    "council_steps.kept_opening: sorted(Counter((item.rule for item in kept.actions)).items())":
+    "council_steps._salvage_record: sorted(Counter((item.rule for item in kept.actions)).items())":
         "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
-    "council_steps.kept_opening: kept.actions": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
-    "council_steps.kept_opening: list(kept.unsupported)": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
-    "council_steps.kept_opening: kept.not_assessed": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
-    "council_steps.kept_opening: list(pair)": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
+    "council_steps._salvage_record: kept.actions": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
+    "council_steps._salvage_record: list(kept.unsupported)": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
+    "council_steps._salvage_record: kept.not_assessed": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
+    "council_steps._salvage_record: list(pair)": "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
     "council_steps.simulated_advisers: SEATS": "test_the_simulated_advisers_rank_defer_first_and_rate_each_cell_unknown_with_no_evidence",
     "read_adapters.read_council_report: ('id', 'run_id', 'version', 'event_cutoff')":
         "test_the_decision_route_reads_the_newest_version_and_the_reader_refuses_one_that_is_not_its_rows",

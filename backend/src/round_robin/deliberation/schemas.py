@@ -234,37 +234,41 @@ class Opening(_Contract):
 
 
 class Point(_Contract):
-    DESCRIPTION: ClassVar[str] = "One point of the minutes, with the handles it rests on."
+    DESCRIPTION: ClassVar[str] = "One sentence of the packet's list for this field, copied word for word, with the handles it rests on."
     DEF: ClassVar[str] = "point"
     cites: _handles(AnyHandle, tuple(FAMILIES), 8, defer=True, cites=True) = Field(
-        description="Up to 8 handles of the options, criteria, items, calculations and seats it rests on; a handle the packet does not hold is dropped and marks the point unsupported.")
-    text: _text(2000, essential=True) = Field(description="The point in plain words, numbers written as the cited text writes them; trimmed past 2,000 characters.")
+        description="Up to 8 of the handles the packet gives beside the sentence; a handle the packet does not hold is dropped, and the minutes are then refused.")
+    text: _text(2000, essential=True) = Field(
+        description="The sentence, copied word for word from the packet's list for this field: minutes with any other sentence are refused. Trimmed past 2,000 characters.")
 
 
 class Headline(_Contract):
-    DESCRIPTION: ClassVar[str] = "The headline of the minutes."
+    DESCRIPTION: ClassVar[str] = "The computed headline, copied from the packet with its status and its options."
     DEF: ClassVar[str] = "headline"
-    text: _text(500) = Field(description="One sentence that names the computed status and its options; trimmed past 500 characters.")
-    status: Annotated[Status, Spec("choice", essential=True)] = Field(description="The status the decision computed.")
+    text: _text(500) = Field(description="The packet's headline, copied word for word: minutes with any other headline are refused. Trimmed past 500 characters.")
+    status: Annotated[Status, Spec("choice", essential=True)] = Field(description="The computed status, as the packet gives it with the headline.")
     options: _handles(OptionHandle, ("option",), 2, defer=True) = Field(
-        description="The options the decision names: its pick for a consensus or majority, the two strongest cases for a split, none otherwise.")
+        description="The options the packet gives with the headline: the pick of a consensus or majority, the two strongest cases of a split, none otherwise.")
 
 
 class ClerkQuestion(_Contract):
-    DESCRIPTION: ClassVar[str] = "A question for the owner that the decision raises."
+    DESCRIPTION: ClassVar[str] = "One question of the packet's list of questions for the owner, copied word for word."
     DEF: ClassVar[str] = "question"
-    question: _text(500, essential=True) = Field(description="The question, in plain words; trimmed past 500 characters.")
+    question: _text(500, essential=True) = Field(
+        description="The question, copied word for word from the packet's list: minutes with any other question are refused. Trimmed past 500 characters.")
     blocking: EssentialFlag = Field(description="true when the owner should answer it before acting on the decision.")
     would_change: EssentialFlag = Field(description="true when the answer could change the computed status or option.")
 
 
 class Minutes(_Contract):
-    DESCRIPTION: ClassVar[str] = ("The clerk's minutes of a computed decision: its reasons, what would change it and the next steps, each citing "
-                                  "handles; last, questions for the owner and the headline.")
-    reasons: _items(Point, 3) = Field(description="Up to 3 main reasons for the computed decision; the server keeps the first 3.")
-    what_would_change: _items(Point, 3) = Field(description="Up to 3 resolutions that would change the computed status or option; the server keeps the first 3.")
-    next_steps: _items(Point, 3) = Field(description="Up to 3 next steps for the owner; the server keeps the first 3.")
-    questions_for_owner: _items(ClerkQuestion, 2) = Field(description="Up to 2 questions for the owner; the server keeps the first 2.")
+    DESCRIPTION: ClassVar[str] = ("The clerk's minutes of a computed decision: the sentences of the packet's lists that the owner reads first, each "
+                                  "copied word for word with its handles; last, questions for the owner and the headline.")
+    reasons: _items(Point, 3) = Field(description="Up to 3 of the packet's reasons, the most useful to the owner first; the server keeps the first 3.")
+    what_would_change: _items(Point, 3) = Field(
+        description="Up to 3 of the packet's sentences on what would change the answer, the most useful first; the server keeps the first 3.")
+    next_steps: _items(Point, 3) = Field(description="Up to 3 of the packet's next steps, the most useful first; the server keeps the first 3.")
+    questions_for_owner: _items(ClerkQuestion, 2) = Field(
+        description="Up to 2 of the packet's questions for the owner, the most useful first; the server keeps the first 2.")
     headline: Annotated[Headline, Spec("nested", essential=True)] = Field(description="The headline; minutes without one are not kept.")
 
 
@@ -274,7 +278,7 @@ VERDICTS = {"cell": ("verdict", "decisive"), "unknown": ("decisive",), "question
 #: The fields each contract writes last, in this order.
 LAST = {OPENING: ("questions_for_owner", "alternatives", "ranking", "p_best"), MINUTES: ("questions_for_owner", "headline")}
 #: The SHA-256 of each contract's schema_bytes.
-SCHEMA_SHA256 = {OPENING: "7c219cf5ad53b5665bc8f6418e6c3c18d4aab7ef2eff5c6bb44fa7d9c325c0cc", MINUTES: "3adc590769b0eecc43e1734d5dadec277d63e69a669bcee77959b1baa1db23e3"}
+SCHEMA_SHA256 = {OPENING: "7c219cf5ad53b5665bc8f6418e6c3c18d4aab7ef2eff5c6bb44fa7d9c325c0cc", MINUTES: "6871ea797475fe9ac04893428c05f52754f0b3f8ea53ca7fba482e72c23294db"}
 
 
 # --- Generation -------------------------------------------------------------------------------------------------------

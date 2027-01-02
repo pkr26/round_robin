@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "entry": "deliberation-science-2",
+  "status": "superseded-by-redesign",
+  "test": "backend/tests/council/test_replays_quick.py::test_a_claim_with_an_invented_quote_leaves_a_unanimous_panels_option_and_is_shown_as_raised_without_evidence",
+  "legacy_check": "backend/tests/register/test_register_decisions.py::test_an_unreferenced_audit_defect_cannot_flip_a_unanimous_panel",
+  "closed_by": "rd-8-record-minutes-replays",
+  "inputs": {
+    "sha256": "0f121527e9e189c0123a160e78615f9d455a49eff311581b349aebae81ce8c67",
+    "files": 1405
+  },
+  "recorded_at": "2027-01-02T00:59:24+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/council/test_replays_quick.py::test_a_claim_with_an_invented_quote_leaves_a_unanimous_panels_option_and_is_shown_as_raised_without_evidence",
+        "backend/tests/register/test_register_decisions.py::test_an_unreferenced_audit_defect_cannot_flip_a_unanimous_panel"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-02T00:59:21+00:00",
+      "seconds": 2.87,
+      "nodes": {
+        "backend/tests/council/test_replays_quick.py::test_a_claim_with_an_invented_quote_leaves_a_unanimous_panels_option_and_is_shown_as_raised_without_evidence": "passed",
+        "backend/tests/register/test_register_decisions.py::test_an_unreferenced_audit_defect_cannot_flip_a_unanimous_panel": "xfailed"
+      },
+      "files": {},
+      "output_sha256": "12087daa7354120aea3f2cc9b0be1ff711fc60c0f7b42c525c23e7d7c911ed1e",
+      "output_tail": ".x                                                                       [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (38 expected-failure, 1 requires-live-conformance, 229 needs-port, 55 needs-reproduction, 32 passing, 14 superseded-by-redesign); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 7\n=========================== short test summary info ============================\nXFAIL backend/tests/register/test_register_decisions.py::test_an_unreferenced_audit_defect_cannot_flip_a_unanimous_panel - the legacy check of deliberation-science-2 (superseded-by-redesign): the legacy code keeps the defect, which the redesign supersedes instead of patching, until the item that deletes that code deletes this check (docs/audits/2026-11-29/REGISTER.md)\n1 passed, 1 xfailed, 2 warnings in 2.48s"
+    }
+  ]
+}

@@ -2972,9 +2972,9 @@
       "severity": "high",
       "class": "b",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_decisions.py::test_model_only_infeasibility_needs_a_successful_distinct_audit",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_replays_quick.py::test_one_advisers_failing_verdicts_on_every_option_never_publish_that_none_is_feasible",
+      "legacy_check": "backend/tests/register/test_register_decisions.py::test_model_only_infeasibility_needs_a_successful_distinct_audit",
       "probes": [
         "probes/audit/verify/calculation-readiness-2/e2e-run2.log",
         "probes/audit/verify/calculation-readiness-2/probe_e2e_unaudited_infeasibility.py",
@@ -2984,10 +2984,10 @@
       "location": "backend/src/round_robin/reports/readiness.py:9",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b48521: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: 'One unaudited synthesis's 'fail' verdicts publish a conclusive 'no feasible option''. Superseded by the council path of rd-8-record-minutes-replays (docs/adr/0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. An adviser's failing verdict eliminates an option only when a second counted verdict agrees or an uninvolved verification upholds it (deliberation/board.py). The linked check replays the audit's probe: one seat fails every option, with verified quotes, invented ones or none, while the others say pass or unknown; in none of the six meetings is an option eliminated or the status no_feasible_option. The legacy code is not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-8-record-minutes-replays",
-      "closed_by": null,
+      "closed_by": "rd-8-record-minutes-replays",
       "notes": null
     },
     {
@@ -3132,9 +3132,9 @@
       "severity": "high",
       "class": "b",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_decisions.py::test_what_would_change_a_non_cost_choice_is_stated",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_replays_quick.py::test_what_would_change_a_choice_made_for_its_repair_service_is_recomputed_and_each_advisers_reason_is_shown",
+      "legacy_check": "backend/tests/register/test_register_decisions.py::test_what_would_change_a_non_cost_choice_is_stated",
       "probes": [
         "probes/audit/units/decision-report-builders/p11_live_report.out",
         "probes/audit/units/decision-report-builders/p11_live_report.py",
@@ -3144,11 +3144,11 @@
       "location": "backend/src/round_robin/reports/tradeoffs.py:192",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b48521: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: ''What would change the answer?' tells the owner to close a cost gap that changes nothing: 'At 12 months, Cobalt would have to close a USD 240 gap in the rounded totals to tie Amber.''. Superseded by the council path of rd-8-record-minutes-replays (docs/adr/0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. What would change the answer is computed there: each open must-have is taken as failed and the votes are counted again (deliberation/decide.py rule 8). The linked check replays the audit's P11 (case 2), a dearer option chosen for its repair service, with a clerk whose answers are not kept: each change listed equals a count of the votes without that option, no text speaks of a gap or a tie, and the record gives each adviser's own reason for the choice. The legacy code is not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-8-record-minutes-replays",
-      "closed_by": null,
-      "notes": null
+      "closed_by": "rd-8-record-minutes-replays",
+      "notes": "Closes on IMPROVEMENT_PLAN 7.3's 'Closes by' for this finding, what-if recomputation (REGISTER.md, 'Narrowing a check'). Not covered: the council record does not name the month in which a dearer choice's extra cost is made up (month 20 in the audit's sample), and no rule of this release computes it for a council meeting. rd-49-offers-horizon-rules owns that case."
     },
     {
       "id": "deliberation-science-1",
@@ -3157,9 +3157,9 @@
       "severity": "high",
       "class": "b",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_decisions.py::test_a_unanimous_panel_overruled_by_the_synthesizer_is_visible",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_replays_quick.py::test_the_published_option_is_the_panels_and_a_minority_is_quoted_whatever_the_clerk_headlines",
+      "legacy_check": "backend/tests/register/test_register_decisions.py::test_a_unanimous_panel_overruled_by_the_synthesizer_is_visible",
       "probes": [
         "probes/audit/lenses/deliberation-science/probe_02_majority_override.py",
         "probes/audit/side/tests/slice-1/probes/probe_proposal_disagreement_invisible.py",
@@ -3181,10 +3181,10 @@
       "location": "backend/src/round_robin/orchestration/reporting.py:222",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b48521: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: 'The published report is identical whether the three advisers unanimously agreed or unanimously disagreed with the synthesizer'. Superseded by the council path of rd-8-record-minutes-replays (docs/adr/0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. No model picks the option there: deliberation/decide.py computes it from every seat's vote, the decision record holds each seat's position and each dissenter's statement whole, and a clerk's headline that is not the computed one is refused. The linked check replays the audit's Probe 02 (scenario 1) and its AAA and BBB panels through the real worker with scripted seats: with all three seats for Option B, a clerk that headlines Option A is refused twice and 'Consensus 3-0 for O2' is published; with one seat for Option A the headline is 'Majority 2-1 for O2' and the record quotes that seat's 2,000-character statement whole; and changing only the seats' positions changes the status, the option and the minority. The legacy code is not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-8-record-minutes-replays",
-      "closed_by": null,
+      "closed_by": "rd-8-record-minutes-replays",
       "notes": null
     },
     {
@@ -3194,9 +3194,9 @@
       "severity": "high",
       "class": "b",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_decisions.py::test_an_unreferenced_audit_defect_cannot_flip_a_unanimous_panel",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_replays_quick.py::test_a_claim_with_an_invented_quote_leaves_a_unanimous_panels_option_and_is_shown_as_raised_without_evidence",
+      "legacy_check": "backend/tests/register/test_register_decisions.py::test_an_unreferenced_audit_defect_cannot_flip_a_unanimous_panel",
       "probes": [
         "probes/audit/lenses/deliberation-science/probe_02_majority_override.py",
         "probes/audit/side/tests/slice-1/probes/probe_correction_required_audit_flag.py",
@@ -3209,10 +3209,10 @@
       "location": "backend/src/round_robin/orchestration/protocol.py:101",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b48521: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: 'One unreferenced free-text audit defect reversed a unanimous panel's pick through the correction round'. Superseded by the council path of rd-8-record-minutes-replays (docs/adr/0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. No council spec has a correction stage, and a claim that an option fails a requirement counts only on a quote that verifies in its item. The linked check replays the audit's Probe 02 (scenario 2): with all three seats for Option A, one seat's claim that it misses the deadline, with a quote its item does not hold, with and without Option A's calculation named beside it, leaves 'Consensus 3-0 for O1' and is shown in the record with its words, its quote and 'raised without evidence'. The legacy code is not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-8-record-minutes-replays",
-      "closed_by": null,
+      "closed_by": "rd-8-record-minutes-replays",
       "notes": null
     },
     {
@@ -3284,9 +3284,9 @@
       "severity": "high",
       "class": "b",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_decisions.py::test_an_agreed_known_unknown_becomes_a_condition_not_a_paid_correction",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_replays_quick.py::test_an_unknown_every_adviser_shares_is_a_condition_and_one_next_step_and_costs_no_further_round",
+      "legacy_check": "backend/tests/register/test_register_decisions.py::test_an_agreed_known_unknown_becomes_a_condition_not_a_paid_correction",
       "probes": [
         "probes/audit/lenses/deliberation-science/probe_03_unresolvable_objection.py",
         "probes/audit/verify/deliberation-science-5/v02_disposition_matrix.py",
@@ -3295,10 +3295,10 @@
       "location": "backend/src/round_robin/orchestration/protocol.py:97",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b48521: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: 'An agreed known-unknown forced a paid correction round that received no new information'. Superseded by the council path of rd-8-record-minutes-replays (docs/adr/0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. A seat's known unknown is a condition of the choice and a next step there, never a further round. The linked check replays the audit's Probe 03: three seats that share the unknown installation lead time give a conditional consensus after exactly 4 calls (three openings and the clerk), with one condition for each seat and one next step that names all three. The legacy code is not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-8-record-minutes-replays",
-      "closed_by": null,
+      "closed_by": "rd-8-record-minutes-replays",
       "notes": null
     },
     {
@@ -3797,9 +3797,9 @@
       "severity": "high",
       "class": "b",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_decisions.py::test_a_failed_re_audit_does_not_lend_the_old_verdict_to_the_new_synthesis",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_replays_quick.py::test_the_published_record_is_the_one_decided_from_its_own_openings_and_a_changed_one_publishes_nothing",
+      "legacy_check": "backend/tests/register/test_register_decisions.py::test_a_failed_re_audit_does_not_lend_the_old_verdict_to_the_new_synthesis",
       "probes": [
         "probes/audit/side/units/orchestration-control/probe_stale_audit_pairing.out",
         "probes/audit/side/units/orchestration-control/probe_stale_audit_pairing.py",
@@ -3813,10 +3813,10 @@
       "location": "backend/src/round_robin/orchestration/reporting.py:137",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b48521: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: 'The report claims a distinct passing audit for a corrected synthesis that no audit reviewed'. Superseded by the council path of rd-8-record-minutes-replays (docs/adr/0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. Nothing is paired by its place in a list there: each stored verdict's step is its own seat's, by foreign key, and the decision is an immutable record whose hash is in the run's journal. The linked check finds the published record's hash, its Board hash, its steps and the clerk's sealed record_sha256 equal to those of the run's stored openings, the database refusing a verdict moved to another seat's step, and nothing published when the stored decision is replaced by another consistent one or a stored verdict is changed after the decision. The legacy code is not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-8-record-minutes-replays",
-      "closed_by": null,
+      "closed_by": "rd-8-record-minutes-replays",
       "notes": null
     },
     {
@@ -3927,9 +3927,9 @@
       "severity": "high",
       "class": "b",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_decisions.py::test_a_model_verdict_is_checked_against_the_cited_passage",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_replays_quick.py::test_a_verdict_whose_quote_is_not_in_its_passage_settles_nothing_and_its_question_stays",
+      "legacy_check": "backend/tests/register/test_register_decisions.py::test_a_model_verdict_is_checked_against_the_cited_passage",
       "probes": [
         "probes/audit/lenses/prompt-context-engineering/probe_citation_semantics.py",
         "probes/audit/side/tests/slice-2/probe_audit_veto_contradicted_citation.out",
@@ -3943,11 +3943,11 @@
       "location": "backend/src/round_robin/research/claims.py:30",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b48521: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: 'A fabricated 'pass' citing a cost passage that says nothing about the requirement replaces 'unknown''. Superseded by the council path of rd-8-record-minutes-replays (docs/adr/0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. A verdict on a requirement counts there only on a quote the server finds in the cited item; a calculation it names only backs the numbers of its reason. One verdict alone never settles a requirement. The linked check replays both halves of the audit's probes: two seats' 'pass' with quotes their item does not hold, alone and beside either offer's calculation, leaves the requirement unknown, its question among the next steps and the owner's questions, and no reason that calls it met; and one seat's 'fail', quoting word for word a passage in scope that says the opposite, eliminates nothing. The legacy code is not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-8-record-minutes-replays",
-      "closed_by": null,
-      "notes": null
+      "closed_by": "rd-8-record-minutes-replays",
+      "notes": "Closes on IMPROVEMENT_PLAN 7.3's 'Closes by' for this finding, verified quotes (REGISTER.md, 'Narrowing a check'). Not covered: whether a quoted passage supports the verdict. A Quick meeting does not check it; rd-23-verify-exchange-complete is to check contested decisive cells and one sampled uncontested one in Standard meetings. A preference, which eliminates nothing, may still rest on a calculation named alone (docs/adr/0030)."
     },
     {
       "id": "research-retrieval-1",
@@ -5073,8 +5073,8 @@
       "severity": "medium",
       "class": "b",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_replays_quick.py::test_advisers_at_51_to_49_and_at_99_to_1_show_different_labelled_leans_and_no_likelihood",
       "legacy_check": null,
       "probes": [
         "probes/audit/lenses/deliberation-science/probe_07_schema_and_config.py",
@@ -5086,10 +5086,10 @@
       "location": "backend/src/round_robin/providers/base.py:49",
       "audit_status": "confirmed",
       "theme": "T1 Meeting design and decision semantics (superseded by the Council engine)",
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b48521: the kit probe probes/audit/lenses/deliberation-science/probe_07_schema_and_config.py, run unchanged, prints \"rejected: ['confidence'] -> extra_forbidden\", \"rejected: ['option_probabilities'] -> extra_forbidden\" and \"rejected: ['ranking'] -> extra_forbidden\" for ProviderOutput. Superseded by the council path of rd-8-record-minutes-replays (docs/adr/0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. Each seat ranks every option and gives its lean there, and the decision record holds the agreement and, for each option by name, the lowest and highest lean. The linked check runs two meetings that both agree 3-0, at 51 to 49 and at 99 to 1: their records show different leans, and no text of the record or the minutes calls one a chance, a probability or a confidence.",
       "live_check": null,
       "item_key": "rd-8-record-minutes-replays",
-      "closed_by": null,
+      "closed_by": "rd-8-record-minutes-replays",
       "notes": null
     },
     {
@@ -8215,8 +8215,8 @@
       "severity": "medium",
       "class": "b",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_replays_quick.py::test_a_vote_for_an_option_over_its_budget_counts_for_the_best_feasible_one",
       "legacy_check": null,
       "probes": [
         "probes/audit/side/tests/slice-4/p6_readiness_label.out",
@@ -8231,10 +8231,10 @@
       "location": "backend/tests/test_readiness_followup_regressions.py:19",
       "audit_status": "confirmed",
       "theme": "T1 Meeting design and decision semantics (superseded by the Council engine)",
-      "evidence": null,
+      "evidence": "Reproduced at the item's base 8b48521: the kit probe probes/audit/side/tests/slice-4/p6_readiness_label.py, run unchanged, prints 'readiness: insufficient_evidence | reasons: ['No defensible preferred option with a feasibility basis has been established.']' and then 'if B were selected: ready_to_choose'. Superseded by the council path of rd-8-record-minutes-replays (docs/adr/0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. A seat's vote counts there for its best option that is still feasible (deliberation/vote.py rule 3). The linked check runs a 36-month meeting in which two seats rank the option over its budget first: 'Consensus 3-0 for O2' is published, the record says that Option A is eliminated by the calculator, and each position shows the first choice beside the option its vote counted for.",
       "live_check": null,
       "item_key": "rd-8-record-minutes-replays",
-      "closed_by": null,
+      "closed_by": "rd-8-record-minutes-replays",
       "notes": null
     },
     {

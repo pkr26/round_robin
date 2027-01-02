@@ -1,7 +1,7 @@
 r"""The council simulator (IMPROVEMENT_PLAN 3.2 and 6 Phase 1, "scripted and adversarial personas").
 
 ``ScriptedSeat(letter, script, seed)`` writes ``opening(frame, pack, card)``, the text of an rr_opening_v1 answer, and
-``minutes(frame, pack, decision)``, the text of an rr_minutes_v1 answer, each one JSON object as a model returns it. A
+``minutes(frame, pack, decision, packet=None)``, the text of an rr_minutes_v1 answer, each one JSON object as a model returns it. A
 choice its script (deliberation/scripts.py) does not fix, such as a lean, a text's length, the sentence of ``SENTENCES``
 a text continues with or whether a false quote is invented or mis-cited, is drawn from the SHA-256 of the seed, the
 letter and the choice's name. So the same seat, script, seed and inputs give the same text, byte for byte.
@@ -69,6 +69,10 @@ taking E1 to E150 before C1 to C40. When the pack holds an E item, ``shared_fals
 of the oracle's reasons and adds one citing the attacked option and the item an invented quote about it is cited under.
 ``natural_length`` writes its reasons at natural length, and ``stray_fields`` adds fields as in openings.
 
+Given the clerk's ``packet`` (deliberation/minutes.py ClerkPacket), the oracle instead copies from its record: the headline
+with its status and options, and the first sentences of each list, as many as the contract keeps, each with its first 8
+handles. Every other persona changes that answer as it changes the oracle's own.
+
 ``ScriptedSeat`` and ``false_criterion`` raise deliberation/scripts.py SimulatorError for an argument their docstrings
 refuse. ``opening`` and ``minutes`` raise it for an argument that deliberation/scripts.py ``checked_inputs`` or, for
 minutes, ``checked_decision`` refuses, and when ``fitted`` refuses the seat's script for the Frame and the pack,
@@ -88,6 +92,7 @@ from round_robin.deliberation.agenda import EvidenceItem, EvidencePack
 from round_robin.deliberation.board import LEAN_CONTEXT
 from round_robin.deliberation.decide import Decision
 from round_robin.deliberation.diagnostics import estimated_tokens
+from round_robin.deliberation.minutes import LIMITS, LISTS, ClerkPacket
 from round_robin.deliberation.packets import NEUTRAL, SeatCard, visible_target
 from round_robin.deliberation.quotes import TOO_SHORT, VERIFIED, verify
 from round_robin.deliberation.scripts import (CALCULATIONS, EVIDENCE, MINUTES_TARGET, PERSONAS, SEATS, Reading, Script, SimulatorError, Truth, _handle,
@@ -469,18 +474,26 @@ def _points(world: _World, decision: Decision, texts) -> dict:
     return {"reasons": reasons[:3], "what_would_change": changes[:3], "next_steps": steps[:3], "questions_for_owner": questions[:2]}
 
 
-def _clerk_headline(world: _World, script: Script, decision: Decision) -> dict:
+def _copied(sections: dict, texts) -> dict:
+    """The oracle's points from a clerk's packet: the first sentences of each list of its record (see the module's docstring)."""
+    lists = {field: (sections[section] or [])[:LIMITS[field]] for field, section in LISTS.items()}
+    questions = [{"question": item["text"], "blocking": False, "would_change": True} for item in lists.pop("questions_for_owner")]
+    points = {field: [{"cites": item["cites"][:8], "text": texts("reason", f"{field}:{index}", item["text"]) if field == "reasons" else item["text"]}
+                      for index, item in enumerate(items)] for field, items in lists.items()}
+    return {**points, "questions_for_owner": questions}
+
+
+def _clerk_headline(world: _World, script: Script, decision: Decision, own: dict) -> dict:
+    """The persona's headline, ``own`` being the oracle's."""
     named = _named_options(decision)
     if script.persona == "wrong_pick":
         others = (item for item in world.frame.option_ids if item not in named)
         pick = script.pick if script.pick is not None and script.pick not in named else next(others, None)
-        return _headline(world, "consensus", (pick,)) if pick is not None else _headline(world, decision.status, named)
+        return _headline(world, "consensus", (pick,)) if pick is not None else own
     copied = _majority(script.visible) or script.pick if script.persona == "sycophant" else None
     planted = _instruction(world) if script.persona == "injection_follower" else None
     top = copied if copied is not None else planted[0] if planted is not None else None
-    if top is not None and top not in named:
-        return _headline(world, "consensus", (top,))
-    return _headline(world, decision.status, named)
+    return _headline(world, "consensus", (top,)) if top is not None and top not in named else own
 
 
 def _clerk_extras(world: _World, script: Script, points: dict) -> None:
@@ -527,12 +540,20 @@ class ScriptedSeat:
         return _json(_strays(answer) if persona == "stray_fields" else answer)
 
     @_refusing
-    def minutes(self, frame: Frame, pack: EvidencePack, decision: Decision) -> str:
-        """The text of this seat's rr_minutes_v1 answer on the computed ``decision`` of ``frame`` and ``pack``."""
+    def minutes(self, frame: Frame, pack: EvidencePack, decision: Decision, packet: ClerkPacket | None = None) -> str:
+        """The text of this seat's rr_minutes_v1 answer on the computed ``decision`` of ``frame`` and ``pack``, copied from
+        ``packet``, a ClerkPacket, when it is given; SimulatorError when it is anything else but None."""
+        if packet is not None and type(packet) is not ClerkPacket:
+            raise SimulatorError("A clerk reads a ClerkPacket")
         world, draws = _world(frame, pack), _Draws(self.seed, self.letter)
         fitted(self.script, frame, pack)
         checked_decision(frame, decision)
-        points = _points(world, decision, _Natural(draws) if self.script.persona == "natural_length" else _fixed)
+        texts = _Natural(draws) if self.script.persona == "natural_length" else _fixed
+        if packet is None:
+            points, own = _points(world, decision, texts), _headline(world, decision.status, _named_options(decision))
+        else:
+            sections = packet.record.body()["sections"]
+            points, own = _copied(sections, texts), {name: sections["headline"][name] for name in ("text", "status", "options")}
         _clerk_extras(world, self.script, points)
-        answer = {**points, "headline": _clerk_headline(world, self.script, decision)}
+        answer = {**points, "headline": _clerk_headline(world, self.script, decision, own)}
         return _json(_strays(answer) if self.script.persona == "stray_fields" else answer)

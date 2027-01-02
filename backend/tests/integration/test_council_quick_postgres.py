@@ -1,11 +1,12 @@
 """Council-Quick on PostgreSQL 17 (rd-7-quick-executor), in a disposable schema of the explicit loopback test profile: a
 council-v1 meeting started through the real preflight and Start routes, run by the real worker, T3 advance and publication
-with scripted seats beside a legacy meeting, its rows and its sealed decision read back; a seat failing; and an exception in
-decide() stopping only its own run."""
+with scripted seats and a scripted clerk beside a legacy meeting, its rows and its sealed decision read back; a clerk refused
+once and asked again; a seat failing; and an exception in decide() stopping only its own run."""
 
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import os
 from uuid import uuid4
 
@@ -14,13 +15,16 @@ import pytest
 from sqlalchemy import create_engine, func, select, text
 
 from backend.tests.council.documented import pins
-from backend.tests.council.meeting_support import brief, drain, registry, scripts, start, steps
+from backend.tests.council.meeting_support import answers, brief, copied, drain, frame_and_pack, registry, scripts, start, steps
 from round_robin.app import create_app
 from round_robin.configuration import Settings
 from round_robin.database.council_models import CouncilCell, CouncilDecision, CouncilPosition, CouncilQuote, CouncilSeat
-from round_robin.database.models import Base, ReportVersion, Run
+from round_robin.database.models import Base, ReportVersion, Run, Step
 from round_robin.database.safety import require_disposable_postgres
+from round_robin.deliberation.simulator import ScriptedSeat
 from round_robin.orchestration import council
+from round_robin.orchestration.council_store import CouncilRunState
+from round_robin.providers.scripted_council import CLERK
 from round_robin.reports import integrity
 
 
@@ -65,9 +69,34 @@ def test_a_council_meeting_beside_a_legacy_one_publishes_a_sealed_decision_on_po
         integrity.verify_report_version(session, row)
         integrity.verify_committed(session, row.run_id, row.event_cutoff)
         decision = session.get(CouncilDecision, (run["id"], 1))
+        stored = council.stored_record(session, CouncilRunState.load(session, saved))
     assert counts == {"seats": 3, "cells": 45, "positions": 12, "quotes": counts["quotes"], "decisions": 1} and counts["quotes"] > 0
+    clerk = steps(factory, run["id"])[CLERK]
+    assert (content["minutes"]["template"], content["minutes"]["clerk"]["step_id"], content["minutes"]["record_sha256"]) == (False, clerk.id, decision.record_sha256)
     assert content["kind"] == council.KIND and content["decision"]["status"] == "majority" and content["decision"]["recommended"] == "O2"
     assert board["board_sha256"] == board["decision_board_sha256"] == decision.board_sha256
+    assert stored.record_sha256 == decision.record_sha256 == content["record_sha256"]
+
+
+@pins("minutes-action")
+def test_a_clerk_refused_once_is_asked_again_on_postgresql(app):
+    def clerk(request) -> str:
+        answer = json.loads(copied(request))
+        if "YOUR FIRST ANSWER WAS REFUSED" not in request.packet()["task"]:
+            answer["headline"]["status"] = "consensus"
+        return json.dumps(answer)
+
+    factory = app.state.session_factory
+    frame, pack = frame_and_pack()
+    openings = {letter: ScriptedSeat(letter, script, 0).opening(frame, pack) for letter, script in scripts("BBA").items()}
+    with TestClient(app) as client:
+        run = start(client)
+        drain(factory, answers({**openings, CLERK: clerk}))
+        content = client.get(f"/api/runs/{run['id']}/decision").json()
+    with factory() as session:
+        rounds = list(session.execute(select(Step.round, Step.status, Step.error_code).where(Step.run_id == run["id"], Step.stage == "minutes").order_by(Step.round)))
+        assert (session.get(Run, run["id"]).status, [tuple(row) for row in rounds]) == ("completed", [(1, "failed", "answer_not_kept"), (2, "succeeded", None)])
+    assert content["minutes"]["template"] is False and content["minutes"]["headline"].startswith("Majority 2-1 for O2")
 
 
 @pins("publish-limited")

@@ -17,6 +17,7 @@ from evals import driver
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
 from round_robin.database.models import Attempt, BudgetOperation, Run, Step
+from round_robin.deliberation.minutes import ClerkPacket
 from round_robin.deliberation.packets import NEUTRAL, opening_packet
 from round_robin.deliberation.salvage import salvage
 from round_robin.deliberation.schemas import MINUTES, OPENING
@@ -28,7 +29,9 @@ from round_robin.providers.scripted_council import CLERK, FAULTS, LABEL, STAGES,
 from round_robin.providers.simulated import SimulatedProvider
 from round_robin.schemas.briefs import DraftBrief
 
+from backend.tests.council import meeting_support
 from backend.tests.council.documented import pins
+from backend.tests.council.record_support import clerk_request, golden_records
 from backend.tests.council.simulator_support import (GOLDEN_MEETINGS, NUMBERS, KeyMapping, Text, golden_decision, hostile_values, misfit_scripts,
                                                      persona_scripts, subclassed_decisions)
 from backend.tests.providers.adapter_conformance import problems
@@ -90,6 +93,22 @@ def test_its_results_are_simulated_free_and_labelled_and_carry_the_seats_answer_
     # The scope salvage checks an answer against, and the stages with their contracts.
     assert request.scope == opening_packet(frame, pack, NEUTRAL).scope and minutes.scope == minutes_scope(frame, pack, minutes.decision)
     assert STAGES == {"opening": OPENING, "minutes": MINUTES} and minutes.contract == MINUTES and (minutes.role_slot, CLERK) == ("clerk", "clerk")
+
+
+@pins("request-clerk-packet", "request-scope", "request-packet", "adapter-answers")
+def test_the_worker_gives_the_clerk_its_packet_from_which_the_request_takes_its_text_and_its_scope(tmp_path):
+    app = meeting_support.application(tmp_path)
+    factory = app.state.session_factory
+    try:
+        registry = meeting_support.registry(meeting_support.scripts())
+        run_id = meeting_support.seed(factory, meeting_support.council_run_configuration())
+        meeting_support.drain(factory, registry)
+        packets = [attempt.request_json for attempt in meeting_support.attempts(factory, run_id)]
+    finally:
+        factory.kw["bind"].dispose()
+    (clerk, request), = [(entry.council, request) for entry in registry.values() for request in entry.requests if request.stage == "minutes"]
+    assert type(request.clerk_packet) is ClerkPacket and request.scope == request.clerk_packet.scope
+    assert request.packet() == request.clerk_packet.view() == packets[-1] and problems(clerk, request, answered(request)) == []
 
 
 @pins("adapter-faults", "adapter-fault-codes", "adapter-unscripted", "adapter-refuses", "adapter-not-sent", "adapter-members")
@@ -288,7 +307,7 @@ def test_the_worker_settles_the_council_adapters_refusal_of_a_legacy_step_before
         engine.dispose()
 
 
-@pins("request-stages", "request-card", "request-bounds", "request-ids", "request-errors", "adapter-arguments", "simulator-error")
+@pins("request-stages", "request-card", "request-bounds", "request-ids", "request-clerk-packet", "request-errors", "adapter-arguments", "simulator-error")
 def test_a_council_request_and_the_adapter_refuse_hostile_values_with_their_own_errors():
     found = []
     base, minutes = council_request(), council_request("minutes")
@@ -319,6 +338,11 @@ def test_a_council_request_and_the_adapter_refuse_hostile_values_with_their_own_
                         "timeout_seconds": [0, -1.0, 240.5, float("nan"), float("inf"), True, "240", None, Decimal("240")],
                         "reasoning_effort": ["max", "", 1, "LOW"]}, "invalid_request")
     refused_with(base, {"frame": [GOLDEN_MEETINGS[20][1]], "pack": [GOLDEN_MEETINGS[20][2]]}, "invalid_packet")
+    # An opening has no clerk's packet, and the clerk's is a ClerkPacket.
+    _, frame, pack, record, decision = golden_records()[1]
+    packet = clerk_request(frame, pack, record, decision).clerk_packet
+    refused_with(base, {"clerk_packet": [packet, {}]}, "invalid_request")
+    refused_with(minutes, {"clerk_packet": [{}, "packet", packet.view(), opening_packet(frame, pack, NEUTRAL)]}, "invalid_request")
     # Each number of the shared table (backend/tests/council/simulator_support.py hostile_values) in the output cap and the
     # timeout, but those the rules take; and a Frame, pack, card or Decision made with object.__new__.
     table = hostile_values()
@@ -340,7 +364,7 @@ def test_a_council_request_and_the_adapter_refuse_hostile_values_with_their_own_
                 *((request, {name: hostile_values()[row]}) for request in (base, minutes) for name, rows in (("max_output_tokens", ("1",)),
                                                                                                              ("timeout_seconds", ("1", "1.5", "the smallest float")))
                   for row in rows),
-                *((base, {"role_slot": letter}) for letter in "BCDE"), (minutes, {"reasoning_effort": None}),
+                *((base, {"role_slot": letter}) for letter in "BCDE"), (minutes, {"reasoning_effort": None}), (minutes, {"clerk_packet": packet}),
                 *((minutes, {"decision": plain}) for plain, _ in subclassed.values())]
     for request, change in accepted:
         try:

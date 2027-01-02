@@ -48,7 +48,7 @@ from backend.tests.register.register_support import SMALLEST_REFUSED_PROXY, sche
 SNAPSHOTS = Path(__file__).with_name("snapshots")
 #: The pins, written here a second time so that a change to the module's pin alone also fails.
 PINNED = {OPENING: "7c219cf5ad53b5665bc8f6418e6c3c18d4aab7ef2eff5c6bb44fa7d9c325c0cc",
-          MINUTES: "3adc590769b0eecc43e1734d5dadec277d63e69a669bcee77959b1baa1db23e3"}
+          MINUTES: "6871ea797475fe9ac04893428c05f52754f0b3f8ea53ca7fba482e72c23294db"}
 #: Each object's properties in the order the contract writes them.
 ORDER = {
     (OPENING, ""): ("findings", "cells", "unknowns", "case", "questions_for_owner", "alternatives", "ranking", "p_best"),

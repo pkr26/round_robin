@@ -1,7 +1,7 @@
-"""Each seat answers one pinned contract, and the worker enforces it whatever adapter answers (rd-7-quick-executor
-acceptance 7 and 8; real-llm-robustness-9, prompt-context-engineering-7): among them, each seat's claim is refused
-alone when its packet, vendor or letter was changed, and a request's own output cap and effort reach each vendor's
-body."""
+"""Each seat, and the clerk, answers one pinned contract, and the worker enforces it whatever adapter answers
+(rd-7-quick-executor acceptance 7 and 8; real-llm-robustness-9, prompt-context-engineering-7): among them, each seat's
+claim is refused alone when its packet, vendor or letter was changed, and a request's own output cap and effort reach each
+vendor's body. The meetings run the current spec, council-quick-v2."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from round_robin.database.council_models import CouncilCell
 from round_robin.database.models import BudgetOperation, ReportVersion, Run, Step
 from round_robin.deliberation.packets import NEUTRAL
 from round_robin.deliberation.quotes import HANDLE
-from round_robin.deliberation.schemas import LAST, OPENING, VERDICTS, schema, schema_bytes
+from round_robin.deliberation.schemas import LAST, MINUTES, OPENING, VERDICTS, schema, schema_bytes
 from round_robin.deliberation.simulator import ScriptedSeat
 from round_robin.deliberation.spec import current_spec
 from round_robin.orchestration import configuration as frozen_configuration
@@ -85,6 +85,7 @@ def test_the_packets_carry_no_long_hex_ids_and_no_id_shaped_decoys(app):
     scope = {*frame.alternatives, *frame.criterion_ids, *(item.handle for item in pack.items)}
     legacy = {item["id"] for item in brief()["options"]} | {item["id"] for item in brief()["hard_requirements"]} | {item["id"] for item in brief()["preferences"]}
     legacy |= {line[key] for option in brief()["options"] for line in option["cost_components"] for key in ("id", "source_ref")}
+    assert len(attempts(factory, run["id"])) == 4
     for attempt in attempts(factory, run["id"]):
         sent = attempt.request_json
         text = " ".join(sent.values())
@@ -95,10 +96,11 @@ def test_the_packets_carry_no_long_hex_ids_and_no_id_shaped_decoys(app):
         assert {match.group() for match in HANDLE.finditer(text)} <= scope
 
 
-def test_each_seat_is_sent_rr_opening_v1_pinned_by_hash_in_the_spec_with_a_description_on_each_field_and_analysis_before_verdict(app):
-    stage = QUICK.stage("opening")
-    assert stage.contract == OPENING and hashlib.sha256(schema_bytes(OPENING)).hexdigest() == stage.contract_sha256
-    contract = schema(OPENING)
+@pytest.mark.parametrize("name", [OPENING, MINUTES])
+def test_each_seat_and_the_clerk_are_sent_their_contract_pinned_by_hash_in_the_spec_with_a_description_on_each_field_and_analysis_before_verdict(app, name):
+    assert [(stage.stage, stage.contract, hashlib.sha256(schema_bytes(stage.contract)).hexdigest() == stage.contract_sha256) for stage in QUICK.stages] == [
+        ("opening", OPENING, True), ("minutes", MINUTES, True)]
+    contract = schema(name)
 
     def objects(node):
         if isinstance(node, dict):
@@ -118,14 +120,14 @@ def test_each_seat_is_sent_rr_opening_v1_pinned_by_hash_in_the_spec_with_a_descr
         definition = next((name for name, value in contract["$defs"].items() if value is node), None)
         verdicts = VERDICTS.get(definition, ())
         assert names[len(names) - len(verdicts):] == list(verdicts)
-    assert list(contract["properties"])[-len(LAST[OPENING]):] == list(LAST[OPENING])
+    assert list(contract["properties"])[-len(LAST[name]):] == list(LAST[name])
     factory = app.state.session_factory
     with TestClient(app) as client:
         run = start(client)
         drain(factory, registry(scripts("BBA")))
-    sent = attempts(factory, run["id"])
-    assert len(sent) == 3 and {attempt.request_json["contract"] for attempt in sent} == {OPENING}
-    assert all(f"contract {OPENING}" in attempt.request_json["instructions"] for attempt in sent)
+    sent = [attempt.request_json for attempt in attempts(factory, run["id"])]
+    assert sorted((packet["stage"], packet["contract"]) for packet in sent) == [("minutes", MINUTES), *[("opening", OPENING)] * 3]
+    assert all(f"contract {packet['contract']}" in packet["instructions"] for packet in sent)
 
 
 def live_meeting(app, monkeypatch, answer) -> tuple[str, Vendors]:
@@ -162,19 +164,17 @@ def test_scripted_simulated_and_http_adapters_meet_the_one_contract_enforced_in_
         records[name] = {letter: step.result_json["salvage"]["rules"] for letter, step in steps(factory, run_id).items()}
     assert records["scripted"]["A"] == records["http"]["A"] and records["http"]["A"]["stray_field"] == 1
     assert all("stray_field" not in rules for rules in records["simulated"].values())
-    assert {letter: step.result_json["simulated"] for letter, step in steps(factory, live).items()} == {"A": False, "B": False, "C": False}
-    assert len(vendors.bodies) == 3 and {provider for provider, _ in vendors.bodies} == {"openai", "anthropic", "google"}
-    for provider, body in vendors.bodies:
-        sent = json.dumps(body)
-        assert json.dumps(schema(OPENING)) in sent and "rr_opening_v1" in sent
+    assert {slot: step.result_json["simulated"] for slot, step in steps(factory, live).items()} == {"A": False, "B": False, "C": False, "clerk": False}
+    assert len(vendors.bodies) == 4 and {provider for provider, _ in vendors.bodies} == {"openai", "anthropic", "google"}
+    sent = [json.dumps(body) for _, body in vendors.bodies]
+    assert [[json.dumps(schema(name)) in text and name in text for name in (OPENING, MINUTES)] for text in sent] == [*[[True, False]] * 3, [False, True]]
 
 
 @pins("adr-salvage-worker")
 def test_an_answer_salvage_does_not_keep_fails_its_seat_in_the_worker_not_in_the_http_adapter(app, monkeypatch):
     run_id, vendors = live_meeting(app, monkeypatch, lambda provider, body: "I recommend Option B." if provider == "google" else seat_texts()["A"])
     factory = app.state.session_factory
-    openings = steps(factory, run_id)
-    failed = [step for step in openings.values() if step.status == "failed"]
+    failed = [step for step in steps(factory, run_id).values() if step.status == "failed"]
     assert len(failed) == 1 and failed[0].provider == "google" and failed[0].error_code == "answer_not_kept"
     response = next(attempt.response_json for attempt in attempts(factory, run_id) if attempt.step_id == failed[0].id)
     assert response["error_code"] == "answer_not_kept" and response["salvage"]["rules"] == {"not_json": 1}

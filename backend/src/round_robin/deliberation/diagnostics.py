@@ -1,5 +1,5 @@
 """Diagnostics of a seat's or clerk's answer (IMPROVEMENT_PLAN 4.4, "Conversational repair"): what salvage did to the
-answer, where and why, and the text of a repair turn.
+answer, or what the clerk's contract (deliberation/minutes.py) refused in it, where and why, and the text of a repair turn.
 
 A Diagnostic names the rule it records (``RULES``), a JSON path in the answer (``$`` is the whole answer,
 ``$.cells[2].option`` a field of the third cell; deliberation/salvage.py writes a key of more than its KEY_CHARACTERS
@@ -57,6 +57,9 @@ RULES = {
     "lean_flagged": "the lean is left out",
     "no_position": "the ranking holds none of the decision's options or DEFER",
     "no_headline": "the minutes have no valid headline",
+    "wrong_status": "the status is not the one the decision computed",
+    "wrong_options": "the options are not those the decision names",
+    "not_a_copy": "the text is not a copy of one of the packet's sentences for this field",
 }
 PATH = re.compile(r"\$(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\]|\[\"[^\"\\]*(?:\\.[^\"\\]*)*\"\])*")
 #: Each NUL character and surrogate code point, which ``safe`` writes as U+FFFD.

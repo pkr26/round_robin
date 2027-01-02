@@ -144,6 +144,9 @@ class Decision:
     #: the conditions. The freshness notes come last in every case: the lapses the freshness rules note rather than count
     #: as conditions (decision/readiness.py).
     reasons: tuple[str, ...]
+    #: The conditions alone, which ``reasons`` holds between the lead sentence and the freshness notes: what keeps a chosen
+    #: option from being ready or, without one, the lapses.
+    conditions: tuple[str, ...]
     #: The scope notes (a criterion that does not apply to some, but not all, of the options in the running) and the cost
     #: notes (each quote the calculator refuses; each owner's pass on a budget the calculator fails, or fail on one it
     #: passes; and each owner's "not applicable" on a budget the calculator fails, which takes the option out of the
@@ -348,7 +351,7 @@ def _lead(frame: Frame, vote: Vote, cruxes: tuple[Crux, ...], points: tuple[tupl
     if vote.status == "split":
         crux = next((crux.text for crux in cruxes if crux.kind in CELL_KINDS), None)
         cases = " and ".join(_name(frame, alternative) for alternative in strongest(points))
-        return [f"The advisers are split: no option is first for a majority of them. The two strongest cases by Borda count are {cases}."
+        return [f"The advisers are split: no option has a majority of the votes. The two strongest cases by Borda count are {cases}."
                 + (f" The first crux: {crux}" if crux else "")]
     return []
 
@@ -476,9 +479,9 @@ def _freshness(frame: Frame, board: Board, basis: _Basis, chosen: str | None, va
 
 
 def _readiness(frame: Frame, board: Board, basis: _Basis, vote: Vote, cruxes: tuple[Crux, ...], points: tuple[tuple[str, int], ...],
-               valuation_date: date, recorded_on: date) -> tuple[str, tuple[str, ...], date | None, tuple[str, ...]]:
-    """Rule 6: the readiness value, its reasons (the freshness notes last), decision_valid_through and the scope and
-    cost notes."""
+               valuation_date: date, recorded_on: date) -> tuple[str, tuple[str, ...], tuple[str, ...], date | None, tuple[str, ...]]:
+    """Rule 6: the readiness value, its reasons (the freshness notes last), the conditions among them,
+    decision_valid_through and the scope and cost notes."""
     chosen = vote.recommended
     freshness = _freshness(frame, board, basis, chosen, valuation_date, recorded_on)
     conditions = list(freshness.conditions)
@@ -488,7 +491,7 @@ def _readiness(frame: Frame, board: Board, basis: _Basis, vote: Vote, cruxes: tu
         conditions += [*blocking, *_known_unknowns(frame, board, chosen), *_gate(frame, basis, chosen, cruxes)]
     readiness, reasons = council_readiness(chosen=chosen, no_feasible=vote.status == "no_feasible_option",
                                            lead=_lead(frame, vote, cruxes, points, board), conditions=conditions, notes=freshness.notes)
-    return readiness, reasons, freshness.valid_through, (*_scope_notes(frame, basis), *_cost_notes(frame, board, basis))
+    return readiness, reasons, tuple(conditions), freshness.valid_through, (*_scope_notes(frame, basis), *_cost_notes(frame, board, basis))
 
 
 def _next_evidence(frame: Frame, board: Board, cruxes: tuple[Crux, ...]) -> tuple[str, ...]:
@@ -509,14 +512,14 @@ def _minority(board: Board, vote: Vote) -> tuple[Dissent, ...]:
 def _decision(frame: Frame, board: Board, basis: _Basis, vote: Vote, scores: tuple[tuple[str, Fraction], ...], cruxes: tuple[Crux, ...],
               changes: tuple[Change, ...], points: tuple[tuple[str, int], ...], readiness: tuple) -> Decision:
     agreed = dict(vote.tally).get(vote.recommended, 0)
-    state, reasons, valid_through, notes = readiness
+    state, reasons, conditions, valid_through, notes = readiness
     return Decision(
         RULE_VERSION, vote.status, vote.recommended, f"{agreed}-{len(vote.tops) - agreed}" if vote.recommended is not None else None,
         vote.tops, vote.tally, points, strongest(points) if vote.status == "split" else (), _minority(board, vote),
         tuple(sorted(seat.letter for seat in board.seats if not seat.votes)), basis.eliminations,
         tuple(basis.matrix[(option, criterion)] for option in frame.option_ids for criterion in frame.criterion_ids),
         tuple(basis.costs[option] for option in frame.option_ids if option in basis.costs), roc_weights(frame), scores, cruxes, changes,
-        tuple((crux.option, crux.criterion) for crux in cruxes if crux.kind in ("contested", "single")), state, reasons, notes,
+        tuple((crux.option, crux.criterion) for crux in cruxes if crux.kind in ("contested", "single")), state, reasons, conditions, notes,
         _next_evidence(frame, board, cruxes), valid_through, lean_ranges(board, frame.alternatives), basis.set_aside, board_sha256(board))
 
 

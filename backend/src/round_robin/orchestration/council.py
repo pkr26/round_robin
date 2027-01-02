@@ -8,19 +8,28 @@ checks it with check_eligible first), then takes the action ``next_action`` name
   opening, round 1, the seat's letter as its role slot), each with its contract and its packet's SHA-256; or, when
   ``refusal`` names what the spec states that this executor does not apply, end the run failed with stop reason
   protocol_spec_unsupported;
-- ``wait``: queue an execution again for each pending opening that has no execution intention pending or published in
-  the outbox;
+- ``wait``: queue an execution again for each pending opening or clerk's step that has no execution intention pending or
+  published in the outbox;
 - ``decide`` (C1): verify the quotes of each succeeded opening (deliberation/quotes.py), store its cells, positions and
-  quotes, compile the Board (``compile_board``), decide it (deliberation/decide.py) and store the decision; then
-  ``publish``;
+  quotes, compile the Board (``compile_board``), decide it (deliberation/decide.py) and store the decision as a decision
+  record (decision/build.py build_record) whose hash the run's journal keeps; then ask the clerk, or else ``publish``;
+- ``minutes``: ask the clerk a second time, with the repair text of its first answer, or else ``publish``;
 - ``publish``: store a report version of kind ``KIND``, sealed at publication (reports/integrity.py, ADR 0012), which
-  records the run's valuation date and the Frame's timezone with the decision, and end the run: completed when each seat
-  voted, completed_with_limitations when a seat did not vote or too few did, and failed when none did.
+  holds the stored record, the run's valuation date and the Frame's timezone among its values, with the minutes
+  (deliberation/minutes.py published), and end the run: completed when each seat voted, completed_with_limitations when a
+  seat did not vote or too few did, and failed when none did.
+
+The clerk is asked by a step of stage minutes and role slot clerk (docs/adr/0030), on the vendor
+orchestration/council_store.py clerk_vendor gives. It is not asked when the spec has no minutes stage, when too few
+advisers voted, or when its packet cannot be built or would repeat the first one; the minutes are then the template, as
+they are when none of its answers is kept. Before it publishes, ``publish`` checks the stored record (``stored_record``),
+that the Board compiled again and the steps used are the record's, and the seal of a kept clerk's answer and the record's
+hash in it; otherwise it raises and publishes nothing.
 
 A cell's evidence is verified when one of its quotes verifies in its item, its party then that of the first such item
 that may bind the cell's option (deliberation/agenda.py EvidenceItem.binds), else of the first such item; a calculation,
-neutral, when it cites one and none of its quotes verifies; and otherwise unverified and unbound, which it also is when
-salvage marked it unsupported.
+neutral, when it quotes nothing, cites one and its criterion is not a must-have (docs/adr/0030); and otherwise unverified
+and unbound, which it also is when salvage marked it unsupported.
 """
 
 from __future__ import annotations
@@ -29,45 +38,55 @@ from dataclasses import fields, is_dataclass
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
-import hashlib
-import json
+import logging
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
-from round_robin.database.council_models import CouncilCell, CouncilDecision, CouncilPosition, CouncilQuote, record_spec
-from round_robin.database.models import BudgetOperation, Meeting, Outbox, ReportVersion, Step, utcnow
+from round_robin.database.council_models import MAX_RECORD, CouncilCell, CouncilDecision, CouncilPosition, CouncilQuote, record_spec
+from round_robin.database.models import Attempt, BudgetOperation, Event, Meeting, Outbox, ReportVersion, Step, utcnow
 from round_robin.database.services import append_event, enqueue, new_id
+from round_robin.decision.build import build_record
+from round_robin.decision.record import DecisionRecord
 from round_robin.deliberation.board import Board, Cell, KnownUnknown, Position, Seat, board_sha256
-from round_robin.deliberation.decide import decide
+from round_robin.deliberation.decide import Decision, decide
+from round_robin.deliberation.minutes import clerk_packet, published
 from round_robin.deliberation.packets import opening_packet
 from round_robin.deliberation.quotes import VERIFIED, verify
 from round_robin.deliberation.schemas import Opening
 from round_robin.deliberation.spec import ProtocolSpec
 from round_robin.domain.frame import DEFER, NEUTRAL, UNBOUND
+from round_robin.errors import ENVIRONMENT_ERRORS
 from round_robin.providers.base import MAX_OUTPUT_TOKENS_CEILING, MAX_STAGE_TIMEOUT_SECONDS
+from round_robin.providers.scripted_council import CLERK
 from round_robin.reports import integrity
 
 from .admission import ADMISSION_RETRY, PAUSES, TERMINAL, admit_run
 from .budget import BudgetDenied, checked_finish_hold, freeze_active, release_unused_finish, validate_run_ledger
-from .council_store import OPENING, CouncilRunState, CouncilStateError, record_frame, refusing, stored_rows
+from .council_store import MINUTES, OPENING, CouncilRunState, CouncilStateError, clerk_vendor, record_frame, refusing, stored_rows
 from .saved_state import read_saved_steps
 
-__all__ = ["KIND", "SETTLED", "advance", "board_view", "compile_board", "finalize", "next_action", "refusal"]
+__all__ = ["KIND", "NOT_KEPT", "SETTLED", "advance", "board_view", "clerk_repair", "compile_board", "finalize", "next_action", "refusal", "stored_record"]
 
+logger = logging.getLogger(__name__)
 #: The kind of a council report version.
 KIND = "council-decision-v1"
 #: The statuses of a step that has settled.
 SETTLED = frozenset({"succeeded", "failed", "skipped"})
 UNSETTLED = ("pending", "claimed", "authorized")
 UNSUPPORTED = "protocol_spec_unsupported"
+#: The error code of a step whose answer arrived but was not kept (worker/tasks.py).
+NOT_KEPT = "answer_not_kept"
+#: The journal event of a stored decision, and why a report's minutes are the template when no clerk was asked.
+RECORDED, NO_CLERK = "decision.recorded", "no_clerk_call"
 
 
 @refusing
 def refusal(spec: ProtocolSpec) -> str | None:
     """What ``spec`` states that this executor does not apply, or None: a depth other than quick, a stage other than the
-    opening, an owner pause, a repair or a failover, an output cap above providers/base.py MAX_OUTPUT_TOKENS_CEILING, or a
-    time ceiling above its MAX_STAGE_TIMEOUT_SECONDS. CouncilStateError when ``spec`` is not of exactly the type
-    ProtocolSpec."""
+    opening and the minutes, an owner pause, an opening's repair or any failover, an output cap above providers/base.py
+    MAX_OUTPUT_TOKENS_CEILING, or a time ceiling above its MAX_STAGE_TIMEOUT_SECONDS. CouncilStateError when ``spec`` is not
+    of exactly the type ProtocolSpec."""
     if type(spec) is not ProtocolSpec:
         raise CouncilStateError("refusal() takes a ProtocolSpec")
     if spec.depth != "quick":
@@ -75,9 +94,9 @@ def refusal(spec: ProtocolSpec) -> str | None:
     if spec.gates.owner_pauses:
         return "owner pauses"
     for stage in spec.stages:
-        if stage.stage != OPENING:
+        if stage.stage not in (OPENING, MINUTES):
             return f"the {stage.stage} stage"
-        if stage.repairs or stage.failovers:
+        if stage.failovers or stage.repairs and stage.stage == OPENING:
             return "repairs and failovers"
         if stage.max_output_tokens > MAX_OUTPUT_TOKENS_CEILING or stage.ceiling_seconds > MAX_STAGE_TIMEOUT_SECONDS:
             return "an output cap or a time ceiling above the worker's"
@@ -87,18 +106,31 @@ def refusal(spec: ProtocolSpec) -> str | None:
 @refusing
 def next_action(state: CouncilRunState) -> str:
     """The action for the state of a council run that has not ended (see the module's docstring): frame while its frame
-    rows are not stored, wait while an opening step has not settled, decide while no decision is stored, and otherwise
-    publish. CouncilStateError when ``state`` is not of exactly the type CouncilRunState."""
+    rows are not stored, wait while an opening or a clerk's step has not settled, decide while no decision is stored,
+    minutes when the clerk's last answer was not kept and its stage has a repair left, and otherwise publish.
+    CouncilStateError when ``state`` is not of exactly the type CouncilRunState."""
     if type(state) is not CouncilRunState:
         raise CouncilStateError("next_action() takes a CouncilRunState")
     if not state.framed:
         return "frame"
-    if any(step.status not in SETTLED for step in state.steps):
+    if any(step.status not in SETTLED for step in (*state.steps, *state.minutes)):
         return "wait"
-    return "publish" if state.decided else "decide"
+    if not state.decided:
+        return "decide"
+    refused = bool(state.minutes) and state.minutes[-1].status == "failed" and state.minutes[-1].error_code == NOT_KEPT
+    return "minutes" if refused and len(state.minutes) <= state.spec.stage(MINUTES).repairs else "publish"
 
 
 # --- frame and wait ---------------------------------------------------------------------------------------------------
+
+
+def _spawn(session, run, stage, packet, *, slot: str, vendor: str, number: int = 1) -> None:
+    step = Step(id=new_id("step"), run_id=run.id, stage=stage.stage, round=number, stage_iteration=0, role_slot_id=slot, provider=vendor,
+                status="pending", calls=0, infrastructure_claims=0, generation=run.recovery_generation, contract_version=stage.contract,
+                packet_sha256=packet.packet_sha256)
+    session.add(step)
+    session.flush()
+    enqueue(session, run, "execute", step_id=step.id)
 
 
 def _frame(session, run, state: CouncilRunState) -> None:
@@ -110,13 +142,7 @@ def _frame(session, run, state: CouncilRunState) -> None:
     for seat in state.seats:
         if seat.letter in existing:
             continue
-        packet = opening_packet(state.frame, state.pack, seat.card)
-        step = Step(id=new_id("step"), run_id=run.id, stage=OPENING, round=1, stage_iteration=0, role_slot_id=seat.letter,
-                    provider=seat.vendor, status="pending", calls=0, infrastructure_claims=0, generation=run.recovery_generation,
-                    contract_version=stage.contract, packet_sha256=packet.packet_sha256)
-        session.add(step)
-        session.flush()
-        enqueue(session, run, "execute", step_id=step.id)
+        _spawn(session, run, stage, opening_packet(state.frame, state.pack, seat.card), slot=seat.letter, vendor=seat.vendor)
         letters.append(seat.letter)
     run.stage = OPENING
     run.version += 1
@@ -124,7 +150,7 @@ def _frame(session, run, state: CouncilRunState) -> None:
 
 
 def _recover_intents(session, run, state: CouncilRunState) -> None:
-    for step in state.steps:
+    for step in (*state.steps, *state.minutes):
         if step.status != "pending":
             continue
         intent = session.scalar(select(Outbox.id).where(Outbox.run_id == run.id, Outbox.step_id == step.id, Outbox.kind == "execute",
@@ -140,6 +166,13 @@ def _contribution(step) -> Opening:
     return Opening.model_validate_json(step.result_json["contribution"])
 
 
+# A calculation states what an option costs, and code cannot tell whether a criterion in the owner's words is about cost. So
+# naming one supports no reading on a must-have, which can eliminate an option, and on no criterion does it stand in for a
+# quote that failed. A cell whose quote salvage dropped is marked, and is unverified before this is asked.
+def _rests_on_calculations(state: CouncilRunState, cell) -> bool:
+    return bool(cell.calculations) and not cell.quotes and cell.criterion not in state.frame.must_haves
+
+
 def _cell_evidence(state: CouncilRunState, cell, marked: bool) -> tuple[str, str, tuple[str, ...], list[tuple[object, str]]]:
     pack = state.pack
     calculations = tuple(pack.item(handle).text for handle in cell.calculations)
@@ -151,9 +184,9 @@ def _cell_evidence(state: CouncilRunState, cell, marked: bool) -> tuple[str, str
         bound = [quote for quote in verified if pack.item(quote.evidence).binds(cell.option)]
         party = pack.item((bound or verified)[0].evidence).party
         return "verified", party, pack.cell_handles(state.frame, tuple(quote.evidence for quote in verified)), checked
-    if cell.calculations:
+    if _rests_on_calculations(state, cell):
         return "calculation", NEUTRAL, pack.cell_handles(state.frame, cell.calculations), checked
-    return "unverified", UNBOUND, pack.cell_handles(state.frame, tuple(quote.evidence for quote in cell.quotes)), checked
+    return "unverified", UNBOUND, pack.cell_handles(state.frame, tuple(quote.evidence for quote in cell.quotes) + cell.calculations), checked
 
 
 def _position(opening: Opening) -> Position:
@@ -230,19 +263,22 @@ def compile_board(session, state: CouncilRunState) -> Board:
     return Board(seats, board_cells, unknowns=_unknowns(openings))
 
 
+def _quotes(session, state: CouncilRunState) -> list[dict]:
+    _, _, quotes = stored_rows(session, state.run_id)
+    return [{"seat": item.seat_id, "option": item.option_id, "criterion": item.criterion_id, "handle": item.handle, "text": item.text,
+             "outcome": item.outcome} for item in quotes]
+
+
 def board_view(session, state: CouncilRunState) -> dict:
     """The run's Board as JSON (``compile_board``), its hash, and whether a decision is stored and the Board hash it
     recorded; CouncilStateError when ``state`` is not of exactly the type CouncilRunState."""
     board = compile_board(session, state)
     recorded = session.get(CouncilDecision, (state.run_id, 1))
-    _, _, quotes = stored_rows(session, state.run_id)
     return {"run_id": state.run_id, "spec": state.spec.pin, "board_sha256": board_sha256(board), "decided": recorded is not None,
-            "decision_board_sha256": recorded.board_sha256 if recorded is not None else None, "board": _plain(board),
-            "quotes": [{"seat": item.seat_id, "option": item.option_id, "criterion": item.criterion_id, "handle": item.handle, "text": item.text,
-                        "outcome": item.outcome} for item in quotes]}
+            "decision_board_sha256": recorded.board_sha256 if recorded is not None else None, "board": _plain(board), "quotes": _quotes(session, state)}
 
 
-# --- decide and publish -------------------------------------------------------------------------------------------------
+# --- the decision record ------------------------------------------------------------------------------------------------
 
 
 def _plain(value: object) -> object:
@@ -257,6 +293,41 @@ def _plain(value: object) -> object:
     return value
 
 
+def _record(session, run, state: CouncilRunState, board: Board, decision: Decision, used: list[str]) -> DecisionRecord:
+    quotes = [{**item, "binds": item["option"] is not None and state.pack.item(item["handle"]).binds(item["option"])} for item in _quotes(session, state)]
+    record, missing = build_record(state.frame, decision=_plain(decision), board=_plain(board), quotes=quotes, items=_plain(state.pack.items),
+                                   spec=state.spec.pin, computed_from_step_ids=used, valuation_date=state.valuation_date, limit=MAX_RECORD)
+    for name, why in missing.items():
+        logger.warning("Council run %s: the decision record has no section %s (%s)", run.id, name, why)
+    return record
+
+
+def _columns(record: DecisionRecord) -> dict:
+    body = record.body()
+    decision, spec = body["decision"], body["spec"]
+    return {"spec_id": spec["spec_id"], "spec_hash": spec["spec_hash"], "rule_version": decision["rule_version"], "status": decision["status"],
+            "recommended_option_id": decision["recommended"], "agreement": decision["agreement"], "readiness": decision["readiness"],
+            "board_sha256": body["board_sha256"], "record_sha256": record.record_sha256, "record": record.document,
+            "computed_from_step_ids": body["computed_from_step_ids"]}
+
+
+def stored_record(session, state: CouncilRunState) -> DecisionRecord:
+    """The run's stored decision record. CouncilStateError unless the stored text is a decision record, its row's other
+    columns are those the record gives, its hash among them, and that hash is the one in the run's only
+    ``decision.recorded`` event."""
+    row = session.get(CouncilDecision, (state.run_id, 1))
+    journal = list(session.scalars(select(Event).where(Event.run_id == state.run_id, Event.event_type == RECORDED)))
+    try:
+        record = DecisionRecord(row.record)
+        same = (all(getattr(row, name) == value for name, value in _columns(record).items())
+                and [event.payload["record_sha256"] for event in journal] == [record.record_sha256])
+    except (AttributeError, KeyError, TypeError, ValueError):
+        same = False
+    if not same:
+        raise CouncilStateError("The stored decision is not the one the run's journal records")
+    return record
+
+
 def _decide(session, run, state: CouncilRunState) -> None:
     steps = _opening_steps(session, state)
     for step in steps:
@@ -265,27 +336,66 @@ def _decide(session, run, state: CouncilRunState) -> None:
     decision = decide(state.frame, board, valuation_date=state.valuation_date)
     if decision.rule_version != state.spec.decision_rule or (len(board.voters) < state.spec.gates.quorum) != (decision.status == "insufficient_openings"):
         raise CouncilStateError("The decision does not follow the pinned spec's rule and quorum")
-    used = sorted(step.id for step in steps)
-    record = json.dumps({"decision": _plain(decision), "computed_from_step_ids": used, "spec": state.spec.pin}, sort_keys=True, separators=(",", ":"),
-                        ensure_ascii=False)
-    session.add(CouncilDecision(run_id=run.id, version=1, spec_id=state.spec.spec_id, spec_hash=state.spec.spec_hash, rule_version=decision.rule_version,
-                                status=decision.status, recommended_option_id=decision.recommended, agreement=decision.agreement,
-                                readiness=decision.readiness, board_sha256=board_sha256(board), record_sha256=hashlib.sha256(record.encode()).hexdigest(),
-                                record=record, computed_from_step_ids=used))
+    record = _record(session, run, state, board, decision, sorted(step.id for step in steps))
+    session.add(CouncilDecision(run_id=run.id, version=1, **_columns(record)))
     session.flush()
     append_event(session, run, "stage.settled", {"stage": OPENING, "succeeded": len(steps), "scheduled": len(state.steps)})
-    append_event(session, run, "decision.recorded", {"status": decision.status, "recommended": decision.recommended, "board_sha256": board_sha256(board)})
+    append_event(session, run, RECORDED, {"status": decision.status, "recommended": decision.recommended, "board_sha256": decision.board_sha256,
+                                          "record_sha256": record.record_sha256})
 
 
-STATUS_WORDS = {"consensus": "Consensus", "majority": "Majority", "split": "Split", "needs_evidence": "Needs evidence",
-                "no_feasible_option": "No option meets the must-haves", "insufficient_openings": "Too few advisers' openings"}
+# --- the clerk ------------------------------------------------------------------------------------------------------------
 
 
-def _headline(state: CouncilRunState, row) -> str:
-    words = STATUS_WORDS[row.status]
-    if row.recommended_option_id is None:
-        return words
-    return f"{words} {row.agreement} for {row.recommended_option_id}: {state.frame.option(row.recommended_option_id).label}"
+def clerk_repair(session, state: CouncilRunState, number: int) -> str:
+    """The repair text that the clerk's request of round ``number`` carries: none in the first, and in the next what was
+    refused in the answer of the round before, or nothing when checking that answer raised an error."""
+    before = next((step for step in state.minutes if step.round == number - 1), None)
+    if before is None:
+        return ""
+    return session.scalars(select(Attempt.response_json).where(Attempt.step_id == before.id)).first()["salvage"]["repair"]
+
+
+def _ask_clerk(session, run, state: CouncilRunState) -> bool:
+    stage = next((stage for stage in state.spec.stages if stage.stage == MINUTES), None)
+    record = stored_record(session, state)
+    if stage is None or record.body()["decision"]["status"] == "insufficient_openings":
+        return False
+    number = len(state.minutes) + 1
+    try:
+        repair = clerk_repair(session, state, number)
+        packet, vendor = clerk_packet(state.frame, record, repair), clerk_vendor(state)
+    except (SQLAlchemyError, *ENVIRONMENT_ERRORS):
+        raise
+    except Exception as error:  # noqa: BLE001 - the decision is stored, so a fault in the clerk's packet costs the clerk's call alone
+        logger.warning("Council run %s: the clerk is not asked, because its packet could not be built (%s)", run.id, type(error).__name__)
+        return False
+    if state.minutes and not repair:
+        return False
+    _spawn(session, run, stage, packet, slot=CLERK, vendor=vendor, number=number)
+    run.stage = MINUTES
+    run.version += 1
+    append_event(session, run, "stage.started", {"stage": MINUTES, "round": number, "roles": [CLERK]})
+    return True
+
+
+def _kept_minutes(session, state: CouncilRunState, record: DecisionRecord) -> Step | None:
+    step = next((step for step in state.minutes if step.status == "succeeded"), None)
+    if step is not None:
+        integrity.verify_contributions(session, state.run_id, [step])
+        if step.result_json["record_sha256"] != record.record_sha256:
+            raise CouncilStateError("The clerk's minutes were chosen from another decision record")
+    return step
+
+
+def _minutes(state: CouncilRunState, record: DecisionRecord, step) -> dict:
+    if step is None:
+        return published(record, chosen=None, why=state.minutes[-1].error_code if state.minutes else NO_CLERK, clerk=None)
+    model = next(plan.model for plan in state.seats if plan.vendor == step.provider)
+    return published(record, chosen=step.result_json["choice"], why=None, clerk={"vendor": step.provider, "model": model, "step_id": step.id})
+
+
+# --- publish --------------------------------------------------------------------------------------------------------------
 
 
 def _seats(state: CouncilRunState, board: Board) -> list[dict]:
@@ -304,36 +414,39 @@ def _single(board: Board) -> dict | None:
             "label": "One adviser's position only: it is shown, but it is not a decision."}
 
 
-def _outcome(row, board: Board, seats: int, reason: str | None) -> tuple[str, str]:
+def _outcome(decided: str, board: Board, seats: int, reason: str | None) -> tuple[str, str]:
     voters = len(board.voters)
     if reason is not None:
         return ("completed_with_limitations" if voters else "failed"), reason
-    if row.status == "insufficient_openings":
+    if decided == "insufficient_openings":
         return ("completed_with_limitations" if voters else "failed"), "insufficient_openings"
     return ("completed", "protocol_complete") if voters == seats else ("completed_with_limitations", "openings_incomplete")
 
 
 def _publish(session, run, state: CouncilRunState, *, reason: str | None = None) -> None:
-    row = session.get(CouncilDecision, (run.id, 1))
-    board = compile_board(session, state)
-    status, stop = _outcome(row, board, len(state.seats), reason)
+    record, board = stored_record(session, state), compile_board(session, state)
+    body, used = record.body(), sorted(step.id for step in state.steps if step.status == "succeeded")
+    if board_sha256(board) != body["board_sha256"] or used != body["computed_from_step_ids"]:
+        raise CouncilStateError("The stored decision was not computed from the run's stored openings")
+    clerk = _kept_minutes(session, state, record)
+    if state.minutes:
+        append_event(session, run, "stage.settled", {"stage": MINUTES, "succeeded": 0 if clerk is None else 1, "scheduled": len(state.minutes)})
+    decided = body["decision"]
+    status, stop = _outcome(decided["status"], board, len(state.seats), reason)
     _end(run, status, stop)
     report_id, version = new_id("report"), run.report_version + 1
-    content = {"kind": KIND, "id": report_id, "run_id": run.id, "version": version, "event_cutoff": run.event_sequence + 1, "simulated": state.simulated,
-               "valuation_date": state.valuation_date.isoformat(), "valuation_timezone": state.frame.timezone,
-               "execution_status": status, "stop_reason": stop, "spec": state.spec.pin, "decision": json.loads(row.record)["decision"],
-               "record_sha256": row.record_sha256, "board_sha256": row.board_sha256, "computed_from_step_ids": list(row.computed_from_step_ids),
-               "seats": _seats(state, board), "single_position": _single(board),
-               "minutes": {"template": True, "headline": _headline(state, row)}}
+    content = {**body, "kind": KIND, "id": report_id, "run_id": run.id, "version": version, "event_cutoff": run.event_sequence + 1,
+               "simulated": state.simulated, "execution_status": status, "stop_reason": stop, "record_sha256": record.record_sha256,
+               "seats": _seats(state, board), "single_position": _single(board), "minutes": _minutes(state, record, clerk)}
     digest = integrity.digest(content)
     report = ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=content, content_sha256=digest,
                            created_at=utcnow())
     session.add(report)
     run.report_version = version
-    published = append_event(session, run, "report.published", {"report_id": report_id, "version": version, "kind": KIND, "execution_status": status,
-                                                                 "status": row.status, "readiness": row.readiness, "simulated": state.simulated,
-                                                                 "content_sha256": digest})
-    integrity.seal_report_version(session, report, event=published)
+    event = append_event(session, run, "report.published", {"report_id": report_id, "version": version, "kind": KIND, "execution_status": status,
+                                                            "status": decided["status"], "readiness": decided["readiness"],
+                                                            "simulated": state.simulated, "content_sha256": digest})
+    integrity.seal_report_version(session, report, event=event)
 
 
 # --- ending a run -------------------------------------------------------------------------------------------------------
@@ -365,11 +478,11 @@ def finalize(session, run, *, reason: str | None = None, status: str | None = No
     """End a council run that has not ended and whose meeting exists and is not deleted; its unsettled steps are skipped.
     When orchestration/budget.py checked_finish_hold or validate_run_ledger refuses its ledger, it ends failed (cancelled
     when its owner asked to stop) with stop reason ledger_integrity_failed, and releases none of its holds. Otherwise its
-    unused finish money is released and it ends: cancelled with no decision when its owner asked to stop; failed with no
-    decision when its pin names no released spec or its meeting was not framed; and otherwise with its decision computed
-    from the openings that succeeded and published, with stop reason ``reason`` (protocol_complete when None),
-    completed_with_limitations when a seat voted and failed when none did. ``status`` is taken for finalize_run's
-    signature and not read."""
+    unused finish money is released and it ends: cancelled with no report when its owner asked to stop; failed with no
+    decision when its pin names no released spec or its meeting was not framed; and otherwise with its decision, stored or
+    else computed from the openings that succeeded, published without asking the clerk, with stop reason ``reason``
+    (protocol_complete when None), completed_with_limitations when a seat voted and failed when none did. ``status`` is
+    taken for finalize_run's signature and not read."""
     meeting = session.get(Meeting, run.meeting_id)
     if run.status in TERMINAL or meeting is None or meeting.deleted_at:
         return
@@ -413,8 +526,9 @@ def _apply(session, run, state: CouncilRunState) -> None:
     else:
         if action == "decide":
             _decide(session, run, state)
-        _publish(session, run, state)
-        release_unused_finish(session, run)
+        if action == "publish" or not _ask_clerk(session, run, state):
+            _publish(session, run, state)
+            release_unused_finish(session, run)
 
 
 def advance(session, run) -> None:

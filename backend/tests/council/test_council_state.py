@@ -107,8 +107,10 @@ def test_a_council_meeting_adds_only_its_pin_to_the_configuration_and_keeps_its_
         assert counts["frames"] == 1 and counts["frame_options"] == 3 and counts["frame_criteria"] == 5 and counts["seats"] == 3
         assert counts["cells"] == 15 * answered and counts["positions"] == 4 * answered and counts["decisions"] == 1
         assert session.get(ProtocolSpecRow, spec.spec_id).spec_hash == spec.spec_hash
-        openings = list(session.scalars(select(Step).where(Step.run_id == run["id"])))
-        assert len(openings) == 3 and all(step.contract_version == "rr_opening_v1" and len(step.packet_sha256) == 64 for step in openings)
+        # Three openings and, when two advisers or more voted, the clerk's step: each with its contract and its packet's hash.
+        kept = list(session.scalars(select(Step).where(Step.run_id == run["id"])))
+        assert sorted(step.contract_version for step in kept) == ["rr_minutes_v1"] * (answered >= 2) + ["rr_opening_v1"] * 3
+        assert all(len(step.packet_sha256) == 64 for step in kept)
 
 
 FLAGS = ("report_publication_blocked", "saved_state_unavailable", "active_clock_invalid")
@@ -212,7 +214,8 @@ def refusal_of(call) -> str:
 
 @pins("refusal-type", "next-action-type", "board-type", "checked-row-refuses", "is-council", "seat-plan-exact", "frame-rows-type", "seat-plans-model",
       "run-state-type", "simulated-run-type", "seat-plans-type", "seat-lookup", "request-type", "kept-type", "kept-empty", "council-validity-exact",
-      "council-reader-contributions", "council-configuration-refused", "configuration-for-refused")
+      "council-reader-contributions", "council-configuration-refused", "configuration-for-refused", "clerk-vendor-type", "kept-minutes-type",
+      "minutes-request-type")
 def test_each_exact_type_check_refuses_an_instance_of_a_subclass(app):
     """Each check of the item's code that a value is of exactly a type (``type(x) is T`` or ``is not T``), given an
     instance of a subclass of T built from a valid value, refuses it as its docstring states. (checked_row's own subclass
@@ -220,15 +223,18 @@ def test_each_exact_type_check_refuses_an_instance_of_a_subclass(app):
     from dataclasses import replace
     from sqlalchemy import String
     from sqlalchemy.orm import DeclarativeBase, mapped_column
-    from backend.tests.council.meeting_support import frame_and_pack, sealed
+    from backend.tests.council.meeting_support import copied, frame_and_pack, sealed
     from round_robin.api import events, preflight
     from round_robin.configuration import Settings
+    from round_robin.decision.record import DecisionRecord
+    from round_robin.deliberation.decide import decide
+    from round_robin.deliberation.minutes import clerk_packet
     from round_robin.deliberation.packets import NEUTRAL
     from round_robin.deliberation.simulator import ScriptedSeat
     from round_robin.deliberation.spec import SpecError
     from round_robin.orchestration import council_steps, council_store
     from round_robin.orchestration.council_store import CouncilRunState, SeatPlan
-    from round_robin.providers.base import ProviderResult
+    from round_robin.providers.base import PROVIDERS, ProviderResult
     from round_robin.providers.scripted_council import CouncilRequest
     from round_robin.reports.read_adapters import read_council_report
 
@@ -254,6 +260,10 @@ def test_each_exact_type_check_refuses_an_instance_of_a_subclass(app):
         state = CouncilRunState.load(session, run)
         step = session.scalar(select(Step).where(Step.run_id == run_id, Step.role_slot_id == "A"))
         request = CouncilRequest(run_id, step.id, "opening", "A", state.frame, state.pack, 16000, 60, card=NEUTRAL)
+        record = council.stored_record(session, state)
+        decision = decide(state.frame, council.compile_board(session, state), valuation_date=state.valuation_date)
+        clerks = CouncilRequest(run_id, "step_x", "minutes", "clerk", state.frame, state.pack, 8000, 60, decision=decision, clerk_packet=clerk_packet(state.frame, record))
+        minutes = ProviderResult(None, Decimal("0"), {}, True, "openai", "m", None, copied(clerks))
         result = ProviderResult(None, Decimal("0"), {}, True, "openai", "m", None, text)
         configuration, seat = run.configuration, state.seats[0]
         content = session.scalar(select(ReportVersion).where(ReportVersion.run_id == run_id)).content
@@ -277,6 +287,19 @@ def test_each_exact_type_check_refuses_an_instance_of_a_subclass(app):
             "seat_plans configuration": lambda: CouncilRunState.seat_plans(QUICK, _Dict(configuration)),
             "CouncilRunState.seat": lambda: state.seat(_Str("A")),
             "council_steps.opening_request": lambda: council_steps.opening_request(subclassed(state), run, step, margin=1, floor=1),
+            "CouncilRunState minutes": lambda: replace(state, minutes=_Tuple(state.minutes)),
+            "council_store.clerk_vendor": lambda: council_store.clerk_vendor(subclassed(state)),
+            "council_steps.minutes_request": lambda: council_steps.minutes_request(session, subclassed(state), run, step, margin=1, floor=1),
+            "DecisionRecord": lambda: DecisionRecord(_Str(record.document)),
+            "clerk_packet record": lambda: clerk_packet(state.frame, subclassed(record)),
+            "clerk_packet repair": lambda: clerk_packet(state.frame, record, _Str("")),
+            "CouncilRequest clerk_packet": lambda: replace(clerks, clerk_packet=subclassed(clerks.clerk_packet)),
+            "an opening with a clerk's packet": lambda: replace(request, clerk_packet=clerks.clerk_packet),
+            "kept_minutes request": lambda: council_steps.kept_minutes(subclassed(clerks), minutes),
+            "kept_minutes without a packet": lambda: council_steps.kept_minutes(replace(clerks, clerk_packet=None), minutes),
+            "kept_minutes result": lambda: council_steps.kept_minutes(clerks, subclassed(minutes)),
+            # A str subclass holding valid minutes is salvaged as empty text: no minutes are kept.
+            "kept_minutes raw_text": lambda: council_steps.kept_minutes(clerks, replace(minutes, raw_text=_Str(minutes.raw_text)))[0],
             "kept_opening request": lambda: council_steps.kept_opening(subclassed(request), result),
             "kept_opening result": lambda: council_steps.kept_opening(request, subclassed(result)),
             # A str subclass holding a valid opening is salvaged as empty text: no opening is kept.
@@ -306,6 +329,10 @@ def test_each_exact_type_check_refuses_an_instance_of_a_subclass(app):
                      "council_store.is_council": "False", "SeatPlan letter": refused, "SeatPlan card": refused, "SeatPlan vendor": refused,
                      "council_store.frame_rows": refused, "seat_plans models": refused, "CouncilRunState field": refused, "CouncilRunState steps": refused,
                      "CouncilRunState seat": refused, "simulated_run": refused, "seat_plans spec": refused, "seat_plans configuration": refused,
+                     "CouncilRunState minutes": refused, "council_store.clerk_vendor": refused, "council_steps.minutes_request": refused, "DecisionRecord": "InvalidRecord",
+                     "clerk_packet record": "ContractError", "clerk_packet repair": "ContractError", "CouncilRequest clerk_packet": "ProviderFailure",
+                     "an opening with a clerk's packet": "ProviderFailure", "kept_minutes request": refused, "kept_minutes without a packet": refused,
+                     "kept_minutes result": refused, "kept_minutes raw_text": "None",
                      "CouncilRunState.seat": refused, "council_steps.opening_request": refused, "kept_opening request": refused,
                      "kept_opening result": refused, "kept_opening raw_text": "None", "council_validity content": "(None, None, None)",
                      "council_validity decision": "(None, None, None)", "council_validity readiness": "(None, None, None)",
@@ -321,3 +348,5 @@ def test_each_exact_type_check_refuses_an_instance_of_a_subclass(app):
         assert council_steps.kept_opening(CouncilRequest(run_id, "step_x", "opening", "A", state.frame, state.pack, 16000, 60, card=NEUTRAL),
                                           ProviderResult(None, Decimal("0"), {}, True, "openai", "m", None, text))[0] is not None
         assert council_store.checked_row(Row(id="x"), Row).id == "x" and SpecError is not None
+        assert council_steps.kept_minutes(clerks, minutes)[0]["record_sha256"] == DecisionRecord(record.document).record_sha256 == record.record_sha256
+        assert council_store.clerk_vendor(state) in PROVIDERS

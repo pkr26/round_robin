@@ -183,7 +183,7 @@ BEHAVIOURS = {
                         "pinned SHA-256, its ``calls`` (one for each seat at the opening, one at the minutes), its ``effort`` (low, medium or high), "
                         "``max_output_tokens`` (1 to 1,000,000), ``ceiling_seconds`` (1 to 3,600), and its ``repairs`` and ``failovers`` for each "
                         "contribution (0 or 1);", "spec.Stage"),
-    "active": B("spec", "``active_seconds``: 1 to 86,400, and at least the sum of the stages' ceilings.", "spec._check"),
+    "active": B("spec", "``active_seconds``: 1 to 86,400, and at least each stage's ceiling.", "spec._check"),
     "numbers": B("spec", "Every number is a JSON whole number checked by one function, ``_whole``.", "spec._whole"),
     "spec-fails-closed": B("spec", "ProtocolSpec, its parts (SpecSeat, Gates and Stage), card_sha256, spec_document, registry_with, current_spec, "
                                    "pinned_spec and ProtocolSpec.stage raise SpecError for an argument's value they refuse, and in place of any other "
@@ -226,6 +226,9 @@ BEHAVIOURS = {
                                             "ceiling (4.5: the least of 240 s and 20 s + 16,000 / 50 s), Quick's active time (2.9: 5 minutes) and "
                                             "board-decision-v2's quorum (2.8, rule 2); it has no minutes stage, and no repair, failover or owner pause.",
                   "spec._COUNCIL_QUICK_V1"),
+    "quick-v2": B("spec._COUNCIL_QUICK_V2", "council-quick-v2's document (docs/adr/0030): council-quick-v1's with a minutes stage, one call of the clerk with one "
+                                            "repair and no failover, at the clerk's effort and output cap (IMPROVEMENT_PLAN 4.3: low, 8,000) and ceiling (4.5: "
+                                            "180 s).", "spec._COUNCIL_QUICK_V2"),
     "specs": B("spec.SPECS", "The released specs, by id.", "spec.SPECS"),
     "never-edit": B("spec.SPECS", "Never edit or remove one: a council run is to execute the spec it pinned.", "spec.SPECS"),
     "current-specs": B("spec.CURRENT_SPECS", "The spec a new council run of each depth is to pin.", "spec.CURRENT_SPECS"),
@@ -293,11 +296,12 @@ class Rule:
 
 V1 = SPECS["council-quick-v1"]
 BODY = json.loads(V1.document)
-#: A minutes stage that fits after council-quick-v1's opening: its 60 s ceiling and the opening's 240 s fill the 300 s.
+#: A minutes stage that fits after council-quick-v1's opening: the meeting's 300 s hold its 60 s ceiling and the opening's 240 s.
 MINUTES = {"calls": 1, "ceiling_seconds": 60, "contract": "rr_minutes_v1", "contract_sha256": SCHEMA_SHA256["rr_minutes_v1"], "effort": "low",
            "failovers": 0, "max_output_tokens": 8000, "repairs": 0, "stage": "minutes"}
-V2 = ProtocolSpec(spec_document({**BODY, "spec_id": "council-quick-v2", "stages": [BODY["stages"][0], MINUTES]}))
-V3 = ProtocolSpec(spec_document({**BODY, "spec_id": "council-quick-v3"}))
+#: Two specs of these tests alone: no release takes an id from council-quick-v901 on.
+V902 = ProtocolSpec(spec_document({**BODY, "spec_id": "council-quick-v902", "stages": [BODY["stages"][0], MINUTES]}))
+V903 = ProtocolSpec(spec_document({**BODY, "spec_id": "council-quick-v903"}))
 #: council-quick-v1's body with 301 s of active time: a valid spec of council-quick-v1's id with another document.
 EDITED = ProtocolSpec(spec_document({**BODY, "active_seconds": 301}))
 #: A value for a key of a spec's body (see ``keyed``) that removes the key.
@@ -406,6 +410,11 @@ def with_minutes(change):
         body["stages"] = [body["stages"][0], copy.deepcopy(MINUTES)]
         change(body, value)
     return changed
+
+
+def with_longer_minutes(body, value):
+    """value: the active time of council-quick-v1's body with MINUTES after its opening, its ceiling 270 s to the opening's 240 s."""
+    body["stages"], body["active_seconds"] = [body["stages"][0], {**MINUTES, "ceiling_seconds": 270}], value
 
 
 def spec_id_of_length(body, length):
@@ -826,9 +835,9 @@ def _seat(letter: str = "A", **changes) -> dict:
 
 
 #: What a registry of registry_with is mutated with.
-MUTATIONS = {"set": lambda made: made.__setitem__("council-other-v1", V2), "delete": lambda made: made.__delitem__(V1.spec_id),
-             "update": lambda made: made.update({"council-other-v1": V2}), "pop": lambda made: made.pop(V1.spec_id),
-             "popitem": lambda made: made.popitem(), "clear": lambda made: made.clear(), "setdefault": lambda made: made.setdefault("council-other-v1", V2)}
+MUTATIONS = {"set": lambda made: made.__setitem__("council-other-v1", V902), "delete": lambda made: made.__delitem__(V1.spec_id),
+             "update": lambda made: made.update({"council-other-v1": V902}), "pop": lambda made: made.pop(V1.spec_id),
+             "popitem": lambda made: made.popitem(), "clear": lambda made: made.clear(), "setdefault": lambda made: made.setdefault("council-other-v1", V902)}
 
 
 def mutated(value) -> str:
@@ -937,8 +946,8 @@ def _objects(value, path=()):
 
 
 def documents_domain() -> list:
-    return [("council-quick-v1's document", V1.document), ("council-quick-v2's document", V2.document), *(
-        (f"council-quick-v{index}'s document with {label}", rendering) for index, released in ((1, V1), (2, V2)) for label, rendering in _renderings(released.document))]
+    return [("council-quick-v1's document", V1.document), ("council-quick-v902's document", V902.document), *(
+        (f"{made.spec_id}'s document with {label}", rendering) for made in (V1, V902) for label, rendering in _renderings(made.document))]
 
 
 #: The paths of the four kinds of object of a spec's body.
@@ -1065,11 +1074,11 @@ def pins_domain() -> list:
     return found
 
 
-REGISTRY = registry_with(SPECS, V2)
+REGISTRY = registry_with(SPECS, V902)
 
 
 def pin_gives(value) -> str:
-    """pinned_spec(value, a registry of council-quick-v1 and council-quick-v2): which spec it gives, or "refused"."""
+    """pinned_spec(value, a registry of the released specs and council-quick-v902): which spec it gives, or "refused"."""
     try:
         return f"gives {pinned_spec(value, REGISTRY).spec_id}"
     except SpecError:
@@ -1079,7 +1088,7 @@ def pin_gives(value) -> str:
 def pin_mixtures() -> list:
     """Each spec's pin, and it with each key taken from another spec's pin."""
     found = []
-    for spec_, other in ((V1, V2), (V2, V1), (V3, V1)):
+    for spec_, other in ((V1, V902), (V902, V1), (V903, V1)):
         found += [(f"{spec_.spec_id}'s pin", dict(spec_.pin))] + [(f"{spec_.spec_id}'s pin with {other.spec_id}'s {key}", {**spec_.pin, key: other.pin[key]})
                                                                 for key in spec.PIN_KEYS]
     return found
@@ -1101,7 +1110,7 @@ def verified_as_pinned(value) -> str:
     return verdict(pinned) if verify_spec(value) is pinned else "they disagree"
 
 
-SPECS_COMPARED = (("council-quick-v1", V1), ("council-quick-v1 built again", ProtocolSpec(V1.document)), ("council-quick-v2", V2), ("council-quick-v3", V3),
+SPECS_COMPARED = (("council-quick-v1", V1), ("council-quick-v1 built again", ProtocolSpec(V1.document)), ("council-quick-v902", V902), ("council-quick-v903", V903),
                   ("council-quick-v1 edited", EDITED))
 
 
@@ -1382,7 +1391,7 @@ def stored_changes() -> list:
              for names in itertools.combinations(alterations, count)]
     outside = V1.document.replace("neutral-v1", "neutral-v¹")
     return found + [(label, {"body": body, "spec_hash": hashlib.sha256(body.encode()).hexdigest()}) for label, body in (
-        ("another document of its id, with its hash", EDITED.document), ("council-quick-v2's document, with its hash", V2.document),
+        ("another document of its id, with its hash", EDITED.document), ("council-quick-v902's document, with its hash", V902.document),
         ("a document that is no spec, with its hash", "{}"), ("a text outside ASCII, with its hash", outside))]
 
 
@@ -1450,7 +1459,7 @@ RULES: dict[str, Rule] = {
     "immutable": Rule("spec-identity", "immutable data", frozen, cases=(
         ("a spec", V1, "refused"), ("a seat", V1.seats[0], "refused"), ("the gates", V1.gates, "refused"), ("a stage", V1.stages[0], "refused")),
         domain=lambda: [(f"{label}'s {item.name} {how}", (part, item.name, how)) for label, part in (
-            ("a spec", V1), ("a seat", V1.seats[0]), ("the gates", V1.gates), ("an opening", V1.stages[0]), ("a minutes stage", V2.stages[1]))
+            ("a spec", V1), ("a seat", V1.seats[0]), ("the gates", V1.gates), ("an opening", V1.stages[0]), ("a minutes stage", V902.stages[1]))
             for item in dataclasses.fields(part) for how in ("set", "deleted")], oracle=lambda value: "refused"),
     "document-length": Rule("document", "at most 16,384 characters", document_probe("an ASCII JSON document of at most"), low=1, high=16_384),
     "document-form": Rule("document", "the canonical JSON of a dict (``spec_document``: keys sorted, no spaces, ASCII)",
@@ -1459,9 +1468,9 @@ RULES: dict[str, Rule] = {
         ("keys out of order", json.dumps({"stages": BODY["stages"], **BODY}, separators=(",", ":")), "refused"),
         ("an escaped letter", V1.document.replace('"quick"', '"\\u0071uick"'), "refused"), ("an array", "[]", "refused"),
         ("a letter outside ASCII", V1.document.replace("neutral-v1", "neutral-v¹"), "refused"), ("bytes", V1.document.encode(), "refused"),
-        ("a str subclass", Text(V1.document), "refused")), domain=documents_domain, oracle=lambda value: verdict(value in (V1.document, V2.document))),
+        ("a str subclass", Text(V1.document), "refused")), domain=documents_domain, oracle=lambda value: verdict(value in (V1.document, V902.document))),
     "hash": Rule("hash", "``spec_hash`` is the SHA-256 of the document's bytes", lambda document: "passes" if ProtocolSpec(document).spec_hash == hashlib.sha256(
-        document.encode("ascii")).hexdigest() else "another hash", cases=(("council-quick-v1", V1.document, "passes"), ("a successor", V2.document, "passes"))),
+        document.encode("ascii")).hexdigest() else "another hash", cases=(("council-quick-v1", V1.document, "passes"), ("a successor", V902.document, "passes"))),
     "keys": Rule("keys", "Its keys, each required and none other allowed", spec_probe("has exactly the keys", keyed), cases=(
         *((f"no {key}", (key, DROP), "refused") for key in BODY), ("another key", ("chair", "A"), "refused"), ("each key", ("depth", "quick"), "passes"),
         ("a seat with no lens", ("seats", 0, "lens", DROP), "refused"), ("a seat with another key", ("seats", 0, "vendor", "openai"), "refused"),
@@ -1547,9 +1556,8 @@ RULES: dict[str, Rule] = {
     "minutes-failovers": Rule("stages", STAGE, spec_probe("failovers", with_minutes(at("stages", 1, "failovers"))), low=0, high=1, whole=True, numeric=True),
     "active": Rule("active", "``active_seconds``: 1 to 86,400", spec_probe("active_seconds is a whole", at("active_seconds")), low=1, high=86_400, whole=True,
                    numeric=True),
-    "active-sum": Rule("active", "and at least the sum of the stages' ceilings", spec_probe("hold its stages' ceilings", at("active_seconds")), low=240),
-    "active-sum-minutes": Rule("active", "and at least the sum of the stages' ceilings", spec_probe("hold its stages' ceilings", with_minutes(at("active_seconds"))),
-                               low=300),
+    "active-opening": Rule("active", "and at least each stage's ceiling", spec_probe("hold each of its stages' ceilings", with_minutes(at("active_seconds"))), low=240),
+    "active-minutes": Rule("active", "and at least each stage's ceiling", spec_probe("hold each of its stages' ceilings", with_longer_minutes), low=270),
     "whole-numbers": Rule("numbers", "Every number is a JSON whole number", document_probe("whole number|holds no"), cases=(
         ("whole numbers", V1.document, "passes"), ("a fraction", V1.document.replace("300", "300.0"), "refused"),
         ("an exponent", V1.document.replace("300", "3e2"), "refused"), ("NaN", V1.document.replace("300", "NaN"), "refused"),
@@ -1572,24 +1580,24 @@ RULES: dict[str, Rule] = {
         {"lens": card.lens, "version": card.version, "text": card.text, "findings": card.findings}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         else "another hash", cases=(("the neutral card", NEUTRAL, "passes"), ("another card", SeatCard("skeptic", "skeptic-v1", "Doubt it.", 2), "passes"))),
     "registry-specs": Rule("registry-with", "``registry`` with ``specs`` added", calling(lambda value: registry_with(SPECS, value)), cases=(
-        ("a successor", V2, "passes"), ("an object with a spec's id", SimpleNamespace(spec_id="council-other-v1"), "refused"),
-        ("a ProtocolSpec subclass", _Spec(V2.document), "refused"), ("a document", V2.document, "refused")),
-        domain=lambda: D.kinds(V2) + [("council-quick-v1", V1), ("council-quick-v3", V3)],
+        ("a successor", V902, "passes"), ("an object with a spec's id", SimpleNamespace(spec_id="council-other-v1"), "refused"),
+        ("a ProtocolSpec subclass", _Spec(V902.document), "refused"), ("a document", V902.document, "refused")),
+        domain=lambda: D.kinds(V902) + [("council-quick-v1", V1), ("council-quick-v903", V903)],
         oracle=lambda value: verdict(type(value) is ProtocolSpec and hasattr(value, "spec_id") and value.spec_id not in SPECS)),
     "registry-mapping": Rule("registry-with", "``registry`` with ``specs`` added", calling(registry_with), cases=(
         ("SPECS", SPECS, "passes"), ("a dict of SPECS", dict(SPECS), "passes"), ("a list", [V1], "refused"),
         ("a spec under another id", {"council-other-v1": V1}, "refused"), ("a document under its id", {V1.spec_id: V1.document}, "refused"),
-        ("an id of a str subclass", {Text(V1.spec_id): V1}, "refused")), domain=lambda: D.kinds(dict(SPECS), {V1.spec_id: V1, V2.spec_id: V2}),
+        ("an id of a str subclass", {Text(V1.spec_id): V1}, "refused")), domain=lambda: D.kinds(dict(SPECS), {V1.spec_id: V1, V902.spec_id: V902}),
         oracle=lambda value: verdict(registry_holds(value))),
     "registry-ids": Rule("registry-with", "SpecError for an id it already holds or that ``specs`` repeats", calling(lambda specs: registry_with(SPECS, *specs)),
-                         cases=(("no spec", (), "passes"), ("a successor", (V2,), "passes"), ("an id it holds", (V1,), "refused"),
-                                ("an id repeated", (V2, V2), "refused")),
+                         cases=(("no spec", (), "passes"), ("a successor", (V902,), "passes"), ("an id it holds", (V1,), "refused"),
+                                ("an id repeated", (V902, V902), "refused")),
                          domain=lambda: [(" ".join(item.spec_id for item in specs) or "none", specs) for length in range(4)
-                                         for specs in itertools.product((V1, V2, V3), repeat=length)],
+                                         for specs in itertools.product((V1, V902, V903), repeat=length)],
                          oracle=lambda specs: verdict(all(item.spec_id not in SPECS for item in specs) and len({item.spec_id for item in specs}) == len(specs))),
     "registry-immutable": Rule("registry-with", "as a new immutable mapping", mutated, cases=(
-        ("SPECS with a successor", ((SPECS, V2), "set"), "refused"), ("a dict", (({},), "set"), "refused")),
-        domain=lambda: [(f"{name} on registry_with({label})", (arguments, name)) for label, arguments in (("SPECS, V2", (SPECS, V2)), ("{}", ({},)),
+        ("SPECS with a successor", ((SPECS, V902), "set"), "refused"), ("a dict", (({},), "set"), "refused")),
+        domain=lambda: [(f"{name} on registry_with({label})", (arguments, name)) for label, arguments in (("SPECS, V902", (SPECS, V902)), ("{}", ({},)),
                                                                                                          ("SPECS", (SPECS,))) for name in MUTATIONS],
         oracle=lambda value: "refused"),
     "current-type": Rule("current", "SpecError for a depth with none", calling(current_spec), cases=(
@@ -1600,8 +1608,8 @@ RULES: dict[str, Rule] = {
         ("a read-only mapping of its pin", MappingProxyType(dict(V1.pin)), "passes"), ("an object with a mapping's get", _Gettable(dict(V1.pin)), "refused")),
         domain=lambda: D.kinds(dict(V1.pin)), oracle=configuration_oracle),
     "pinned-registry": Rule("pinned", "the spec of ``registry`` (by default ``SPECS``)", calling(lambda registry: pinned_spec(V1.pin, registry)), cases=(
-        ("the default", None, "passes"), ("SPECS", SPECS, "passes"), ("a registry without it", registry_with({}, V2), "refused")),
-        domain=lambda: D.kinds(dict(SPECS)) + [("SPECS", SPECS), ("a registry of it and a successor", REGISTRY), ("a registry of a successor", registry_with({}, V2))],
+        ("the default", None, "passes"), ("SPECS", SPECS, "passes"), ("a registry without it", registry_with({}, V902), "refused")),
+        domain=lambda: D.kinds(dict(SPECS)) + [("SPECS", SPECS), ("a registry of it and a successor", REGISTRY), ("a registry of a successor", registry_with({}, V902))],
         oracle=pinned_registry_oracle),
     "pin-keys": Rule("pin-keys-tuple", "What a run's configuration pins of its spec",
                      lambda key: "passes" if key in V1.pin and _outcome(lambda: pinned_spec({name: V1.pin[name] for name in V1.pin if name != key}), SpecError) == (
@@ -1610,7 +1618,7 @@ RULES: dict[str, Rule] = {
     "pin-alterations": Rule("pinned-fails-closed", "SpecError when the configuration pins none of them, or pins an id with another hash or protocol version",
                             calling(pinned_spec), domain=pins_domain, oracle=configuration_oracle),
     "pin-gives": Rule("pin", "and ``pinned_spec`` gives the released spec a run's configuration pins", pin_gives, domain=pin_mixtures,
-                      oracle=lambda value: next((f"gives {item.spec_id}" for item in (V1, V2) if value == item.pin), "refused")),
+                      oracle=lambda value: next((f"gives {item.spec_id}" for item in (V1, V902) if value == item.pin), "refused")),
     "verify-alterations": Rule("verify-spec", "Whether the configuration pins a released spec exactly (``pinned_spec``).", verified, domain=pins_domain,
                                oracle=configuration_oracle),
     "verify-where-pinned-raises": Rule("verify", "verify_spec returns False where pinned_spec raises SpecError.", verified_as_pinned,
@@ -1620,7 +1628,7 @@ RULES: dict[str, Rule] = {
                           oracle=lambda value: "equal" if value[0].document == value[1].document else "differs"),
     "arity-kinds": Rule("arity", "ProtocolSpec, its parts and verify_spec raise TypeError when their arguments do not match their parameters", called,
                         domain=arities, oracle=lambda value: verdict(value[3] == "matching")),
-    "stage-of": Rule("stage-of", "SpecError when the spec has none", calling(V2.stage), cases=(
+    "stage-of": Rule("stage-of", "SpecError when the spec has none", calling(V902.stage), cases=(
         ("the opening", "opening", "passes"), ("the minutes", "minutes", "passes"), ("another stage", "cross_exam", "refused"),
         ("a str subclass", Text("opening"), "refused"), ("no text", None, "refused")), domain=lambda: D.kinds("opening") + D.near(("opening", "minutes")),
         oracle=lambda value: verdict(type(value) is str and value in ("opening", "minutes"))),
@@ -1801,7 +1809,7 @@ RULES: dict[str, Rule] = {
     "stored-document": Rule("stored-spec", "or the stored document does not hash to the stored hash or is not a valid spec of that id", stored_with, cases=(
         ("its document", {}, "passes"), ("a letter outside ASCII", {"body": V1.document.replace("neutral-v1", "neutral-v¹")}, "refused"),
         ("another document", {"body": V1.document.replace("300", "301")}, "refused"),
-        ("a document of another id, with its hash", {"body": V2.document, "spec_hash": V2.spec_hash}, "refused"),
+        ("a document of another id, with its hash", {"body": V902.document, "spec_hash": V902.spec_hash}, "refused"),
         ("a document that is no spec, with its hash", {"body": "{}", "spec_hash": hashlib.sha256(b"{}").hexdigest()}, "refused")),
         domain=stored_changes, oracle=stored_oracle),
     "record-fields": Rule("record-spec", "the row stored for its id when it holds the same hash, document and protocol version", recorded_over, cases=(
@@ -1899,6 +1907,7 @@ ROWS_HELD_ELSEWHERE = {
     "never-edit": ("a constant pinned by exact equality", ("test_spec_registry.py::test_each_released_spec_keeps_its_document_and_its_hash",)),
     "current-specs": ("a constant pinned by exact equality", ("test_spec_registry.py::test_each_released_spec_keeps_its_document_and_its_hash",)),
     "quick-v1": ("a constant pinned by exact equality", ("test_spec_registry.py::test_each_released_spec_keeps_its_document_and_its_hash",)),
+    "quick-v2": ("a constant pinned by exact equality", ("test_spec_registry.py::test_each_released_spec_keeps_its_document_and_its_hash",)),
     "pin-keys": ("a property pinned by exact equality for the released spec", ("test_spec_registry.py::test_each_released_spec_keeps_its_document_and_its_hash",)),
     "maxima": ("constants pinned by their literal", ("test_council_behaviours.py::test_each_constant_of_a_documented_rule_holds_exactly_its_literal_words",)),
     "cards": ("a constant pinned by its literal", ("test_council_behaviours.py::test_each_constant_of_a_documented_rule_holds_exactly_its_literal_words",)),
@@ -2065,6 +2074,8 @@ NAMED = {
     "quick-v1": {"three seats": "council-quick-v1's document, which RELEASED_SPEC_SHA256 and V1_BODY of test_spec_registry.py pin",
                  "IMPROVEMENT_PLAN 4.3: low, 16,000": "the same", "4.5: the least of 240 s and 20 s + 16,000 / 50 s": "the same",
                  "2.9: 5 minutes": "the same", "2.8, rule 2": "the same"},
+    "quick-v2": {"one call": "council-quick-v2's document, which RELEASED_SPEC_SHA256 and V2_BODY of test_spec_registry.py pin",
+                 "IMPROVEMENT_PLAN 4.3: low, 8,000": "the same", "4.5: 180 s": "the same", "docs/adr/0030": "a reference"},
     "creates": {"IMPROVEMENT_PLAN 3.3": "a reference"},
     "position-row": {"one seat's ranking": "pk_positions and uq_positions_rank, under which CONSTRAINTS holds an alternative and a rank that a seat's "
                                            "ranking in a round repeats"},

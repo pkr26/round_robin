@@ -5,8 +5,8 @@ CouncilRunState is the one reader of a council run's configuration in domain/, d
 orchestration/council*.py: ``load`` reads the run's pin (deliberation/spec.py pinned_spec) and, through ``seat_plans``,
 its seats' models there, ``simulated_run`` its mode and ``pinned`` its pin. The Frame is built from the run's frozen
 brief (domain/frame.py frame_from_brief), the evidence pack from the Frame on the run's valuation date
-(``valuation_date``), and the rest from the council tables and the run's opening steps. A ``session`` argument is a
-SQLAlchemy session.
+(``valuation_date``), and the rest from the council tables and the run's opening and clerk's steps. A ``session`` argument
+is a SQLAlchemy session.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from functools import wraps
+import hashlib
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import inspect, select
@@ -32,11 +33,11 @@ from round_robin.schemas.briefs import DraftBrief
 from .budget import aware
 from .saved_state import read_saved_steps
 
-__all__ = ["OPENING", "CouncilRunState", "CouncilStateError", "SeatPlan", "checked_row", "frame_rows", "is_council", "record_frame", "refusing",
-           "stored_rows", "valuation_date"]
+__all__ = ["MINUTES", "OPENING", "CouncilRunState", "CouncilStateError", "SeatPlan", "checked_row", "clerk_vendor", "frame_rows", "is_council",
+           "record_frame", "refusing", "stored_rows", "valuation_date"]
 
-#: The stage of the openings, as their steps name it.
-OPENING = "opening"
+#: The stages of the openings and of the clerk's minutes, as their steps name them.
+OPENING, MINUTES = "opening", "minutes"
 #: The configuration key that makes a run a council run.
 PIN_KEY = "protocol_version"
 #: The longest model name a seat holds: the seats table's (database/council_models.py CouncilSeat.model).
@@ -173,8 +174,8 @@ def _model(models: object, vendor: str) -> object:
 @dataclass(frozen=True)
 class CouncilRunState:
     """A council run's state (see the module's docstring): its ID, spec, Frame, evidence pack, valuation date, whether it is
-    simulated, its seats, its opening steps by letter, and whether its frame rows and its decision are stored.
-    CouncilStateError when a field is not of exactly its type (the steps a tuple)."""
+    simulated, its seats, its opening steps by letter, whether its frame rows and its decision are stored, and its clerk's
+    steps by round. CouncilStateError when a field is not of exactly its type (the steps a tuple)."""
 
     run_id: str
     spec: ProtocolSpec
@@ -186,11 +187,12 @@ class CouncilRunState:
     steps: tuple
     framed: bool
     decided: bool
+    minutes: tuple = ()
 
     @refusing
     def __post_init__(self) -> None:
         kinds = ((self.run_id, str), (self.spec, ProtocolSpec), (self.frame, Frame), (self.pack, EvidencePack), (self.valuation_date, date),
-                 (self.simulated, bool), (self.seats, tuple), (self.steps, tuple), (self.framed, bool), (self.decided, bool))
+                 (self.simulated, bool), (self.seats, tuple), (self.steps, tuple), (self.framed, bool), (self.decided, bool), (self.minutes, tuple))
         if not all(type(value) is kind for value, kind in kinds) or not all(type(seat) is SeatPlan for seat in self.seats):
             raise CouncilStateError("A council run's state holds its fields, each of exactly its type")
 
@@ -239,9 +241,12 @@ class CouncilRunState:
         stored = _stored_frame(session, run.id)
         if stored is not None and [_values(item) for item in stored] != [_values(item) for item in frame_rows(run.id, frame)]:
             raise CouncilStateError("The council run's frame rows are not the Frame of its frozen brief")
-        steps = tuple(read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.stage == OPENING).order_by(Step.role_slot_id)))
+        steps = read_saved_steps(session, select(Step).where(Step.run_id == run.id, Step.stage.in_((OPENING, MINUTES)))
+                                 .order_by(Step.role_slot_id, Step.round))
+        openings, minutes = (tuple(step for step in steps if step.stage == stage) for stage in (OPENING, MINUTES))
         decided = _decoded(lambda: session.get(CouncilDecision, (run.id, 1))) is not None
-        return cls(run.id, spec, frame, build_pack(frame, (), valuation_date=day), day, cls.simulated_run(run), seats, steps, stored is not None, decided)
+        return cls(run.id, spec, frame, build_pack(frame, (), valuation_date=day), day, cls.simulated_run(run), seats, openings, stored is not None,
+                   decided, minutes)
 
     def seat(self, letter: str) -> SeatPlan:
         """The seat with this letter; CouncilStateError when the run has none."""
@@ -249,6 +254,21 @@ class CouncilRunState:
         if found is None:
             raise CouncilStateError("The council run has no seat with that letter")
         return found
+
+
+@refusing
+def clerk_vendor(state: CouncilRunState) -> str:
+    """The vendor the clerk sits on, so that the vendors take turns from one run to the next: counting through PROVIDERS from
+    the SHA-256 of the run's ID, the first one whose seat's opening succeeded. CouncilStateError unless ``state`` is a
+    CouncilRunState in which one did."""
+    if type(state) is not CouncilRunState:
+        raise CouncilStateError("clerk_vendor() takes a CouncilRunState")
+    start = int.from_bytes(hashlib.sha256(state.run_id.encode("utf-8")).digest()) % len(PROVIDERS)
+    answered = {step.provider for step in state.steps if step.status == "succeeded"}
+    found = next((vendor for vendor in (*PROVIDERS[start:], *PROVIDERS[:start]) if vendor in answered), None)
+    if found is None:
+        raise CouncilStateError("The council run has no opening that succeeded")
+    return found
 
 
 def record_frame(session, state: CouncilRunState) -> None:

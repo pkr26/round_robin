@@ -38,8 +38,9 @@ import pytest
 from sqlalchemy import func, select
 
 from backend.tests.council.documented import Behaviour, markdown_texts, pins, problems, quoted_texts, texts
-from backend.tests.council.meeting_support import (advanced, application, brief, council_run_configuration, drain, frame_and_pack, registry, scripts, seed,
-                                                   start, steps)
+from backend.tests.council.meeting_support import (advanced, application, brief, council_run_configuration, drain, frame_and_pack, on_v1, registry,  # noqa: F401
+                                                   scripts, seed, start, steps, to_clerk)
+from backend.tests.council.record_support import clerk_request, scripted
 from backend.tests.council.simulator_support import hostile_values
 from round_robin.api import council_views, events as events_module, preflight as preflight_module
 from round_robin.configuration import Settings
@@ -47,7 +48,7 @@ from round_robin.database.council_models import CouncilCell, CouncilDecision, Co
 from round_robin.database.models import BudgetOperation, Event, Meeting, Outbox, ReportVersion, Run, Step, utcnow
 from round_robin.deliberation.agenda import EvidencePack
 from round_robin.deliberation.packets import NEUTRAL, SeatCard
-from round_robin.deliberation.spec import ProtocolSpec, SpecError, current_spec, spec_document
+from round_robin.deliberation.spec import SPECS, ProtocolSpec, SpecError, spec_document
 from round_robin.domain.frame import DEFER
 from round_robin.orchestration import admission as admission_module, council, council_steps, council_store
 from round_robin.orchestration.budget import BudgetDenied
@@ -61,7 +62,9 @@ from round_robin.schemas.application import PreflightRequest
 from round_robin.worker import tasks as tasks_module
 
 HERE = Path(__file__).resolve().parent
-QUICK = current_spec("quick")
+#: The meetings of this module run council-quick-v1, whose rows they pin; the clerk's are in test_clerk_contract.py.
+pytestmark = pytest.mark.usefixtures("on_v1")
+QUICK, WITH_CLERK = SPECS["council-quick-v1"], SPECS["council-quick-v2"]
 B = Behaviour
 #: Each behaviour that the docstrings and ``#:`` comments of the four modules, and the texts ONLY names, state, by name.
 BEHAVIOURS = {
@@ -76,38 +79,52 @@ BEHAVIOURS = {
                                 "with its contract and its packet's SHA-256;", "council._frame"),
     "frame-refused": B("council", "or, when ``refusal`` names what the spec states that this executor does not apply, end the run failed with stop reason "
                                   "protocol_spec_unsupported;", "council._apply"),
-    "wait-action": B("council", "- ``wait``: queue an execution again for each pending opening that has no execution intention pending or published in the "
-                                "outbox;", "council._recover_intents"),
+    "wait-action": B("council", "- ``wait``: queue an execution again for each pending opening or clerk's step that has no execution intention pending or "
+                                "published in the outbox;", "council._recover_intents"),
     "decide-verify": B("council", "- ``decide`` (C1): verify the quotes of each succeeded opening (deliberation/quotes.py),", "council._record_opening"),
     "decide-store": B("council", "store its cells, positions and quotes,", "council._record_opening"),
     "decide-compile": B("council", "compile the Board (``compile_board``),", "council._decide"),
-    "decide-decision": B("council", "decide it (deliberation/decide.py) and store the decision;", "council._decide"),
-    "decide-publish": B("council", "then ``publish``;", "council._apply"),
+    "decide-decision": B("council", "decide it (deliberation/decide.py) and store the decision as a decision record (decision/build.py build_record) whose hash the "
+                                    "run's journal keeps;", "council._decide"),
+    "decide-publish": B("council", "then ask the clerk, or else ``publish``;", "council._apply"),
+    "minutes-action": B("council", "- ``minutes``: ask the clerk a second time, with the repair text of its first answer, or else ``publish``;", "council._ask_clerk"),
     "publish-store": B("council", "- ``publish``: store a report version of kind ``KIND``, sealed at publication (reports/integrity.py, ADR 0012),",
                        "council._publish"),
-    "publish-validity": B("council", "which records the run's valuation date and the Frame's timezone with the decision,", "council._publish"),
+    "publish-validity": B("council", "which holds the stored record, the run's valuation date and the Frame's timezone among its values,", "council._publish"),
+    "publish-minutes": B("council", "with the minutes (deliberation/minutes.py published),", "council._minutes"),
     "publish-end": B("council", "and end the run:", "council._end"),
     "publish-completed": B("council", "completed when each seat voted,", "council._outcome"),
     "publish-limited": B("council", "completed_with_limitations when a seat did not vote or too few did,", "council._outcome"),
     "publish-failed": B("council", "and failed when none did.", "council._outcome"),
+    "clerk-step": B("council", "The clerk is asked by a step of stage minutes and role slot clerk (docs/adr/0030), on the vendor "
+                               "orchestration/council_store.py clerk_vendor gives.", "council._ask_clerk"),
+    "clerk-not-asked": B("council", "It is not asked when the spec has no minutes stage, when too few advisers voted, or when its packet cannot be built or would "
+                                    "repeat the first one;", "council._ask_clerk"),
+    "clerk-template": B("council", "the minutes are then the template, as they are when none of its answers is kept.", "council._minutes"),
+    "publish-checks-record": B("council", "Before it publishes, ``publish`` checks the stored record (``stored_record``),", "council._publish"),
+    "publish-checks-board": B("council", "that the Board compiled again and the steps used are the record's,", "council._publish"),
+    "publish-checks-clerk": B("council", "and the seal of a kept clerk's answer and the record's hash in it;", "council._kept_minutes"),
+    "publish-refuses": B("council", "otherwise it raises and publishes nothing.", "council._publish"),
     "cell-verified": B("council", "A cell's evidence is verified when one of its quotes verifies in its item,", "council._cell_evidence"),
     "cell-party": B("council", "its party then that of the first such item that may bind the cell's option (deliberation/agenda.py EvidenceItem.binds), "
                                "else of the first such item;", "council._cell_evidence"),
-    "cell-calculation": B("council", "a calculation, neutral, when it cites one and none of its quotes verifies;", "council._cell_evidence"),
+    "cell-calculation": B("council", "a calculation, neutral, when it quotes nothing, cites one and its criterion is not a must-have (docs/adr/0030);",
+                          "council._rests_on_calculations"),
     "cell-unverified": B("council", "and otherwise unverified and unbound,", "council._cell_evidence"),
     "cell-marked": B("council", "which it also is when salvage marked it unsupported.", "council._cell_evidence"),
     "refusal-none": B("council.refusal", "What ``spec`` states that this executor does not apply, or None:", "council.refusal"),
     "refusal-depth": B("council.refusal", "a depth other than quick,", "council.refusal"),
-    "refusal-stage": B("council.refusal", "a stage other than the opening,", "council.refusal"),
+    "refusal-stage": B("council.refusal", "a stage other than the opening and the minutes,", "council.refusal"),
     "refusal-pause": B("council.refusal", "an owner pause,", "council.refusal"),
-    "refusal-repair": B("council.refusal", "a repair or a failover,", "council.refusal"),
+    "refusal-repair": B("council.refusal", "an opening's repair or any failover,", "council.refusal"),
     "refusal-cap": B("council.refusal", "an output cap above providers/base.py MAX_OUTPUT_TOKENS_CEILING,", "council.refusal"),
     "refusal-ceiling": B("council.refusal", "or a time ceiling above its MAX_STAGE_TIMEOUT_SECONDS.", "council.refusal"),
     "refusal-type": B("council.refusal", "CouncilStateError when ``spec`` is not of exactly the type ProtocolSpec.", "council.refusal"),
     "next-action-frame": B("council.next_action", "The action for the state of a council run that has not ended (see the module's docstring): frame while "
                                                   "its frame rows are not stored,", "council.next_action"),
-    "next-action-wait": B("council.next_action", "wait while an opening step has not settled,", "council.next_action"),
+    "next-action-wait": B("council.next_action", "wait while an opening or a clerk's step has not settled,", "council.next_action"),
     "next-action-decide": B("council.next_action", "decide while no decision is stored,", "council.next_action"),
+    "next-action-minutes": B("council.next_action", "minutes when the clerk's last answer was not kept and its stage has a repair left,", "council.next_action"),
     "next-action-publish": B("council.next_action", "and otherwise publish.", "council.next_action"),
     "next-action-type": B("council.next_action", "CouncilStateError when ``state`` is not of exactly the type CouncilRunState.", "council.next_action"),
     "board-compile-rows": B("council.compile_board", "The Board of the run's stored cells and positions,", "council.compile_board"),
@@ -119,16 +136,24 @@ BEHAVIOURS = {
     "board-view": B("council.board_view", "The run's Board as JSON (``compile_board``), its hash, and whether a decision is stored and the Board hash it "
                                           "recorded;", "council.board_view"),
     "board-view-type": B("council.board_view", "CouncilStateError when ``state`` is not of exactly the type CouncilRunState.", "council.board_view"),
+    "stored-record": B("council.stored_record", "The run's stored decision record.", "council.stored_record"),
+    "stored-record-text": B("council.stored_record", "CouncilStateError unless the stored text is a decision record,", "council.stored_record"),
+    "stored-record-columns": B("council.stored_record", "its row's other columns are those the record gives, its hash among them,", "council._columns"),
+    "stored-record-journal": B("council.stored_record", "and that hash is the one in the run's only ``decision.recorded`` event.", "council.stored_record"),
+    "clerk-repair": B("council.clerk_repair", "The repair text that the clerk's request of round ``number`` carries: none in the first, and in the next what was "
+                                              "refused in the answer of the round before,", "council.clerk_repair"),
+    "clerk-repair-empty": B("council.clerk_repair", "or nothing when checking that answer raised an error.", "council.clerk_repair"),
     "finalize-scope": B("council.finalize", "End a council run that has not ended and whose meeting exists and is not deleted;", "council.finalize"),
     "finalize-skips": B("council.finalize", "its unsettled steps are skipped.", "council._skip_unsettled"),
     "finalize-ledger": B("council.finalize", "When orchestration/budget.py checked_finish_hold or validate_run_ledger refuses its ledger, it ends failed "
                                              "(cancelled when its owner asked to stop) with stop reason ledger_integrity_failed,", "council.finalize"),
     "finalize-ledger-holds": B("council.finalize", "and releases none of its holds.", "council.finalize"),
     "finalize-release": B("council.finalize", "Otherwise its unused finish money is released and it ends:", "council.finalize"),
-    "finalize-cancel": B("council.finalize", "cancelled with no decision when its owner asked to stop;", "council.finalize"),
+    "finalize-cancel": B("council.finalize", "cancelled with no report when its owner asked to stop;", "council.finalize"),
     "finalize-unpinned": B("council.finalize", "failed with no decision when its pin names no released spec or its meeting was not framed;",
                            "council.finalize"),
-    "finalize-decides": B("council.finalize", "and otherwise with its decision computed from the openings that succeeded and published,", "council.finalize"),
+    "finalize-decides": B("council.finalize", "and otherwise with its decision, stored or else computed from the openings that succeeded, published without asking the "
+                                              "clerk,", "council.finalize"),
     "finalize-reason": B("council.finalize", "with stop reason ``reason`` (protocol_complete when None),", "council.finalize"),
     "finalize-status-voters": B("council.finalize", "completed_with_limitations when a seat voted and failed when none did.", "council._outcome"),
     "finalize-status": B("council.finalize", "``status`` is taken for finalize_run's signature and not read.", "council.finalize"),
@@ -139,6 +164,9 @@ BEHAVIOURS = {
     "advance-pause": B("council.advance", "but a pause (orchestration/admission.py PAUSES) leaves it waiting.", "council.advance"),
     "kind": B("council.KIND", "The kind of a council report version.", "council.KIND"),
     "settled": B("council.SETTLED", "The statuses of a step that has settled.", "council.SETTLED"),
+    "not-kept": B("council.NOT_KEPT", "The error code of a step whose answer arrived but was not kept (worker/tasks.py).", "council.NOT_KEPT"),
+    "recorded-no-clerk": B("council.RECORDED", "The journal event of a stored decision, and why a report's minutes are the template when no clerk was asked.",
+                           "council.RECORDED"),
     # orchestration/council_store.py
     "one-reader": B("council_store", "CouncilRunState is the one reader of a council run's configuration in domain/, deliberation/, decision/ and "
                                      "orchestration/council*.py:", "council_store.CouncilRunState"),
@@ -146,7 +174,7 @@ BEHAVIOURS = {
                                            "models there, ``simulated_run`` its mode and ``pinned`` its pin.", "council_store.CouncilRunState.load"),
     "state-frame": B("council_store", "The Frame is built from the run's frozen brief (domain/frame.py frame_from_brief),", "council_store.CouncilRunState.load"),
     "state-pack": B("council_store", "the evidence pack from the Frame on the run's valuation date (``valuation_date``),", "council_store.CouncilRunState.load"),
-    "state-rest": B("council_store", "and the rest from the council tables and the run's opening steps.", "council_store.CouncilRunState.load"),
+    "state-rest": B("council_store", "and the rest from the council tables and the run's opening and clerk's steps.", "council_store.CouncilRunState.load"),
     "state-error": B("council_store.CouncilStateError", "A council run's stored state that does not fit its pin or its frozen brief, or an argument of a "
                                                         "council module of another type than it takes.", "council_store.CouncilStateError"),
     "refusing": B("council_store.refusing", "``call``, raising CouncilStateError, from the error, in place of any other Exception raised inside it.",
@@ -174,8 +202,8 @@ BEHAVIOURS = {
                                                 "``run_id``.", "council_store.frame_rows"),
     "frame-rows-type": B("council_store.frame_rows", "CouncilStateError unless ``run_id`` is a str and ``frame`` a Frame.", "council_store.frame_rows"),
     "run-state": B("council_store.CouncilRunState", "A council run's state (see the module's docstring): its ID, spec, Frame, evidence pack, valuation "
-                                                    "date, whether it is simulated, its seats, its opening steps by letter, and whether its frame rows and "
-                                                    "its decision are stored.", "council_store.CouncilRunState"),
+                                                    "date, whether it is simulated, its seats, its opening steps by letter, whether its frame rows and its "
+                                                    "decision are stored, and its clerk's steps by round.", "council_store.CouncilRunState"),
     "run-state-type": B("council_store.CouncilRunState", "CouncilStateError when a field is not of exactly its type (the steps a tuple).",
                         "council_store.CouncilRunState"),
     "simulated-run": B("council_store.CouncilRunState.simulated_run", "Whether the run's configuration sets its mode to simulated, or sets none.",
@@ -209,6 +237,10 @@ BEHAVIOURS = {
                                                                         "(UNDECODABLE).", "council_store._decoded"),
     "seat-lookup": B("council_store.CouncilRunState.seat", "The seat with this letter; CouncilStateError when the run has none.",
                      "council_store.CouncilRunState.seat"),
+    "clerk-vendor": B("council_store.clerk_vendor", "The vendor the clerk sits on, so that the vendors take turns from one run to the next: counting through "
+                                                    "PROVIDERS from the SHA-256 of the run's ID, the first one whose seat's opening succeeded.",
+                      "council_store.clerk_vendor"),
+    "clerk-vendor-type": B("council_store.clerk_vendor", "CouncilStateError unless ``state`` is a CouncilRunState in which one did.", "council_store.clerk_vendor"),
     "record-frame": B("council_store.record_frame", "Store the run's frame rows and its seats, each seat with assignment seed 0 and duty seat.",
                       "council_store.record_frame"),
     "stored-rows": B("council_store.stored_rows", "The run's cells by seat, round, option and criterion, its positions by seat, round and rank, and its "
@@ -219,7 +251,7 @@ BEHAVIOURS = {
                                                   "(CouncilStateError): ValueError, TypeError and RecursionError,", "council_store.UNDECODABLE"),
     "undecodable-cases": B("council_store.UNDECODABLE", "as a read raises them for text that is not JSON in a JSON column, a number in a date-and-time "
                                                         "column on SQLite, and JSON nested deeper than Python's JSON reader reads.", "council_store.UNDECODABLE"),
-    "opening-stage": B("council_store.OPENING", "The stage of the openings, as their steps name it.", "council_store.OPENING"),
+    "opening-stage": B("council_store.OPENING", "The stages of the openings and of the clerk's minutes, as their steps name them.", "council_store.OPENING"),
     "pin-key": B("council_store.PIN_KEY", "The configuration key that makes a run a council run.", "council_store.PIN_KEY"),
     # orchestration/council_steps.py
     "request": B("council_steps", "- ``opening_request`` builds an opening step's CouncilRequest (providers/scripted_council.py) from the run's state: the "
@@ -233,20 +265,35 @@ BEHAVIOURS = {
     "request-floor": B("council_steps", "when the timeout would be under ``floor`` (deadline_infeasible);", "council_steps.opening_request"),
     "request-clock": B("council_steps", "or when the run's active clock started more than a second after now (clock_regression, orchestration/budget.py "
                                         "active_elapsed).", "council_steps.opening_request"),
+    "minutes-request": B("council_steps", "- ``minutes_request`` builds a clerk's step's CouncilRequest in the same way, its calls counted over both rounds against "
+                                          "the stage's calls and repairs, from the stored decision record (orchestration/council.py stored_record).",
+                         "council_steps.minutes_request"),
+    "minutes-refuses": B("council_steps", "It computes the decision again from the Board and refuses, with the log naming what differs, a decision whose outcome or "
+                                          "wording is not the record's, a vendor that is not the step's and a packet that is not the one the step was spawned with "
+                                          "(invalid_frozen_inputs).", "council_steps.minutes_request"),
     "kept": B("council_steps", "- ``kept_opening`` salvages the answer's text in the request's scope (deliberation/salvage.py), whatever adapter wrote it,",
               "council_steps.kept_opening"),
     "kept-records": B("council_steps", "and gives the contribution's record, or None when salvage keeps no opening, and the salvage's record.",
                       "council_steps.kept_opening"),
-    "simulated-advisers": B("council_steps", "- ``simulated_advisers`` is the adapter a simulated council run's openings are sent to when no adapter is "
+    "kept-minutes": B("council_steps", "``kept_minutes`` does the same with the minutes, which deliberation/minutes.py ``judged`` must also let stand;",
+                      "council_steps.kept_minutes"),
+    "kept-minutes-record": B("council_steps", "their record holds what the clerk chose and the decision record's hash, and none of the clerk's text but what the salvage's "
+                                              "record quotes.", "council_steps.kept_minutes"),
+    "simulated-advisers": B("council_steps", "- ``simulated_advisers`` is the adapter a simulated council run's steps are sent to when no adapter is "
                                              "given:", "council_steps.simulated_advisers"),
     "simulated-advisers-defer": B("council_steps", "each seat ranks DEFER first and rates each option on each criterion unknown, citing nothing in "
                                                    "those cells (deliberation/simulator.py's oracle persona with the truth DEFERRING),", "council_steps.DEFERRING"),
-    "simulated-advisers-outcome": B("council_steps", "so such a meeting recommends no option (deliberation/vote.py rules 2 to 4).",
+    "simulated-advisers-outcome": B("council_steps", "so such a meeting recommends no option (deliberation/vote.py rules 2 to 4);",
                                     "council_steps.simulated_advisers"),
+    "simulated-clerk": B("council_steps", "and its clerk copies the first sentences of each list.", "council_steps.simulated_advisers"),
     "request-type": B("council_steps.opening_request", "CouncilStateError unless ``state`` is a CouncilRunState, ``run`` a Run row and ``step`` a Step "
                                                        "row (orchestration/council_store.py checked_row), and ``margin`` a number from 0 and ``floor`` one "
                                                        "above 0, each an int or a float, neither above deliberation/spec.py MAX_ACTIVE_SECONDS.",
                       "council_steps.opening_request"),
+    "minutes-request-type": B("council_steps.minutes_request", "The request of a clerk's step (see the module's docstring), for the arguments ``opening_request`` "
+                                                               "takes.", "council_steps.minutes_request"),
+    "kept-minutes-type": B("council_steps.kept_minutes", "CouncilStateError unless ``request`` is a CouncilRequest with a clerk's packet and ``result`` a "
+                                                         "ProviderResult, each of exactly its type.", "council_steps.kept_minutes"),
     "kept-empty": B("council_steps.kept_opening", "The contribution's record and the salvage's record of an answer (see the module's docstring): an answer "
                                                   "whose text is not of exactly the type str is salvaged as empty text.", "council_steps.kept_opening"),
     "kept-type": B("council_steps.kept_opening", "CouncilStateError unless ``request`` is a CouncilRequest and ``result`` a ProviderResult, each of "
@@ -266,25 +313,31 @@ BEHAVIOURS = {
     # worker/tasks.py
     "skipped-stages": B("tasks.SKIPPED_STAGES", "The stages whose calls a denial in PROPOSAL_SKIP_DENIALS skips: the legacy proposals and the Council's "
                                                 "openings (orchestration/council.py), each a parallel wave of independent calls.", "tasks.SKIPPED_STAGES"),
-    "claim-adapter": B("tasks.council_claim", "The adapter and the request of a council run's opening step (orchestration/council_steps.py "
-                                              "opening_request): the given adapter registry's, else the simulated advisers for a simulated run and the "
-                                              "configured adapter for a live one.", "tasks.council_claim"),
-    "claim-refused": B("tasks.council_claim", "A state whose load raises a ValueError, or a step that state does not plan (its seat letter names no seat "
-                                              "of the state, or its provider is not that seat's vendor), is BudgetDenied invalid_frozen_inputs;",
-                       "tasks.council_claim"),
+    "optional-stages": B("tasks.OPTIONAL_STAGES", "The stages whose calls any denial but a pause (PAUSES) skips while their run is running: the council clerk's minutes, "
+                                                  "which are asked for once the decision is stored (docs/adr/0030).", "tasks.OPTIONAL_STAGES"),
+    "optional-stages-end": B("tasks.OPTIONAL_STAGES", "The advance that follows ends the run when the denial holds for all of it.", "tasks.OPTIONAL_STAGES"),
+    "claim-adapter": B("tasks.council_claim", "The adapter and the request of a council run's step (orchestration/council_steps.py opening_request, and "
+                                              "minutes_request for the clerk's): the given adapter registry's, else the simulated advisers for a simulated run and "
+                                              "the configured adapter for a live one.", "tasks.council_claim"),
+    "claim-refused": B("tasks.council_claim", "An opening whose state's load raises a ValueError, or that the state does not plan (its seat letter names no seat "
+                                              "of the state, or its provider is not that seat's vendor), is BudgetDenied invalid_frozen_inputs,",
+                       "tasks._opening_claim"),
+    "clerk-claim-error": B("tasks.council_claim", "and so is a clerk's step at any error that has no path of its own, which is logged by its type;", "tasks._clerk_claim"),
     "claim-floor": B("tasks.council_claim", "a task with less than the stage's sending floor left is TaskTimeExhausted,", "tasks.council_claim"),
     "claim-timeout": B("tasks.council_claim", "and the request's timeout is at most the task's own time left.", "tasks.council_claim"),
-    "receipt-record": B("tasks.council_receipt", "The record a council answer commits and the salvage's record, the first None when salvage keeps no "
-                                                 "opening (orchestration/council_steps.py kept_opening).", "tasks.council_receipt"),
-    "receipt-error": B("tasks.council_receipt", "An Exception raised there counts as an answer not kept, with an empty salvage record, so an error in "
-                                                "salvage fails the seat's step and not the receipt of the paid call.", "tasks.council_receipt"),
-    "fail-opening": B("tasks._fail_council_opening", "Fail a council run's opening step whose call failed, and return the advance its run needs.",
+    "receipt-record": B("tasks.council_receipt", "The record a council answer commits and the salvage's record, the first None when the answer is not kept "
+                                                 "(orchestration/council_steps.py kept_opening, and kept_minutes for the clerk's).", "tasks.council_receipt"),
+    "receipt-error": B("tasks.council_receipt", "An Exception raised there is logged by its type and counts as an answer not kept, with an empty salvage record, so an "
+                                                "error in salvage fails the step and not the receipt of the paid call.", "tasks.council_receipt"),
+    "fail-opening": B("tasks._fail_council_opening", "Fail a council run's step whose call failed, an opening or the clerk's, and return the advance its run needs.",
                       "tasks._fail_council_opening"),
-    "fail-opening-once": B("tasks._fail_council_opening", "The opening is not sent again and moves to no other provider, even when its failure shows it "
-                                                          "was never sent (council-quick-v1 states one call per seat, and orchestration/council.py "
-                                                          "refusal refuses a spec that states a repair or a failover);", "tasks._fail_council_opening"),
-    "fail-opening-configuration": B("tasks._fail_council_opening", "nothing is saved in the run's configuration,", "tasks._fail_council_opening"),
-    "fail-opening-seat": B("tasks._fail_council_opening", "and its seat is left out of the decision.", "tasks._fail_council_opening"),
+    "fail-opening-once": B("tasks._fail_council_opening", "The call is not sent again and moves to no other provider, even when its failure shows it was never sent "
+                                                          "(the released specs state one call per seat, and orchestration/council.py refusal refuses a spec that "
+                                                          "states an opening's repair or a failover);", "tasks._fail_council_opening"),
+    "fail-opening-configuration": B("tasks._fail_council_opening", "nothing is saved in the run's configuration.", "tasks._fail_council_opening"),
+    "fail-opening-seat": B("tasks._fail_council_opening", "An opening's seat is left out of the decision;", "tasks._fail_council_opening"),
+    "fail-opening-clerk": B("tasks._fail_council_opening", "a clerk's answer that was not kept may be asked for once more, by a step of its own.",
+                            "tasks._fail_council_opening"),
     # reports/read_adapters.py
     "council-reader": B("read_adapters.read_council_report", "Read a council run's saved report version (orchestration/council.py KIND) as it was "
                                                              "published, or raise UnreadableReport:", "read_adapters.read_council_report"),
@@ -294,7 +347,9 @@ BEHAVIOURS = {
                                  "read_adapters.read_council_report"),
     "council-reader-contributions": B("read_adapters.read_council_report", "and then each contribution that its computed_from_step_ids names, a list of "
                                                                            "distinct step IDs of the run, against the run's journal (reports/integrity.py "
-                                                                           "verify_contributions).", "read_adapters.read_council_report"),
+                                                                           "verify_contributions);", "read_adapters.read_council_report"),
+    "council-reader-log": B("read_adapters.read_council_report", "the log names the report, the run and why, when one of them does not verify.",
+                            "read_adapters.read_council_report"),
     # api/events.py
     "council-run": B("events.council_run", "Whether ``run`` is a council run (orchestration/council_store.py is_council).", "events.council_run"),
     "council-run-view": B("events.council_run", "For one, the run view reads its newest report version with reports/read_adapters.py read_council_report,",
@@ -380,8 +435,9 @@ TITLES = [("council", "The Council-Quick executor (IMPROVEMENT_PLAN 2.4 R1 and C
                             "they write."),
           ("council_store", "A ``session`` argument is a SQLAlchemy session."),
           ("council_store.CouncilRunState.load", "The state of ``run``,"),
-          ("council_steps", "The worker's council steps (IMPROVEMENT_PLAN 3.4 T1 and T2): the request of an opening, the receipt of its answer, and the "
-                            "simulated advisers of a simulated council run."),
+          ("council_steps", "The worker's council steps (IMPROVEMENT_PLAN 3.4 T1 and T2): the request of an opening or of the clerk's minutes, the receipt "
+                            "of its answer, and the simulated advisers of a simulated council run."),
+          ("council_steps.kept_minutes", "The same two records of a clerk's answer."),
           ("council_steps.opening_request", "The request of an opening step (see the module's docstring)."),
           ("council_steps.simulated_advisers", "The simulated advisers' adapter for ``provider`` (see the module's docstring)."),
           ("council_views", "A council run's decision and Board (orchestration/council.py), as JSON.")]
@@ -389,7 +445,7 @@ MODULES = {"council": council, "council_store": council_store, "council_steps": 
            "read_adapters": read_adapters_module, "events": events_module, "preflight": preflight_module, "admission": admission_module,
            "application": application_module, "http": http_module}
 #: The texts of the legacy modules that this item adds or changes, the only texts of those modules the table holds.
-ONLY = {"tasks": {"tasks.SKIPPED_STAGES", "tasks.council_claim", "tasks.council_receipt", "tasks._fail_council_opening"},
+ONLY = {"tasks": {"tasks.SKIPPED_STAGES", "tasks.OPTIONAL_STAGES", "tasks.council_claim", "tasks.council_receipt", "tasks._fail_council_opening"},
         "read_adapters": {"read_adapters.read_council_report"},
         "events": {"events.council_run", "events.CERTIFIED", "events.council_validity", "events._certified", "events._report_readiness",
                    "events.current_report_row"},
@@ -398,7 +454,8 @@ ONLY = {"tasks": {"tasks.SKIPPED_STAGES", "tasks.council_claim", "tasks.council_
         "admission": {"admission.ADMISSION_RETRY"}, "application": {"application.protocol"},
         "http": {"http.HTTPProvider._council_payload", "http.HTTPProvider._body"}}
 TEST_MODULES = (Path(__file__), HERE / "test_quick_e2e.py", HERE / "test_council_spec_use.py", HERE / "test_council_state.py", HERE / "test_council_contract.py",
-                HERE / "test_council_paths.py", HERE / "test_council_records.py", HERE / "test_council_readers.py",
+                HERE / "test_council_paths.py", HERE / "test_council_records.py", HERE / "test_council_readers.py", HERE / "test_clerk_contract.py",
+                HERE / "test_decision_record.py",
                 HERE.parent / "integration" / "test_council_quick_postgres.py")
 
 # --- the documents: ADR 0029 and each sentence of another doc that links it -----------------------------------------------
@@ -412,16 +469,18 @@ SECTIONS = ("Context", "Decision", "Consequences", "Known limits", "Earlier reco
 DOCS = {
     "readme": ("README.md", "and Council-Quick, the first council meeting that runs, behind `ROUND_ROBIN_COUNCIL=1`: three sealed openings, by the simulated "
                             "advisers in a simulated meeting or the configured HTTP adapters in a live one, and a decision computed and published from "
-                            "them ([ADR 0029](docs/adr/0029-council-quick-is-the-first-runnable-council.md))"),
+                            "them, with minutes that a clerk chooses from the record's own sentences "
+                            "([ADR 0029](docs/adr/0029-council-quick-is-the-first-runnable-council.md)"),
     "operations:setting": ("docs/OPERATIONS.md", "| `ROUND_ROBIN_COUNCIL` | `0`; only `1` lets preflight and Start take protocol `council-v1` at depth `quick`, "
                                                  "the Council-Quick meeting ([ADR 0029](adr/0029-council-quick-is-the-first-runnable-council.md)) |"),
     "operations:tables": ("docs/OPERATIONS.md", "in which a council meeting stores its rows ([ADR 0029](adr/0029-council-quick-is-the-first-runnable-council.md))"),
     "operations:protocol": ("docs/OPERATIONS.md", "A council meeting pins that version too and is refused at its next step (`discussion_policy_incompatible`) when "
-                                                  "the running code lacks it, but it runs the stage and quorum of the protocol spec it pins and opens no "
+                                                  "the running code lacks it, but it runs the stages and quorum of the protocol spec it pins and opens no "
                                                   "obligations; so refused, it ends as `orchestration/council.py` `finalize` ends a council run "
                                                   "([ADR 0029](adr/0029-council-quick-is-the-first-runnable-council.md))."),
-    "operations:effort": ("docs/OPERATIONS.md", "A council opening's request takes its effort and cap from its pinned stage instead, low and 16,000 tokens in "
-                                                "council-quick-v1, which `stage_efforts` does not change ([ADR 0029](adr/0029-council-quick-is-the-first-runnable-council.md))."),
+    "operations:effort": ("docs/OPERATIONS.md", "The requests of a council's openings and clerk take their effort and cap from their pinned stages instead, in "
+                                                "council-quick-v2 low and 16,000 tokens for an opening and low and 8,000 for the clerk, which `stage_efforts` does "
+                                                "not change ([ADR 0029](adr/0029-council-quick-is-the-first-runnable-council.md))."),
     "adr0007": ("docs/adr/0007-a-truncated-answer-is-never-sent-again-unchanged.md",
                 "(Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md): a council opening is not a stage of "
                 "`STAGE_REQUESTS`; its request takes the effort and output cap of its pinned stage, and a timeout of at most that stage's time "
@@ -455,6 +514,8 @@ DOCS = {
 }
 DOCUMENTS = {**markdown_texts(ADR_0029, "adr0029", SECTIONS), **quoted_texts(ROOT, DOCS)[0]}
 AMENDED = "(Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md):"
+AMENDED_0030 = ("(Amended 2027-01-01 by [ADR 0030](0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first"
+                ".md):")
 OPERATIONS_LINK = "([ADR 0029](adr/0029-council-quick-is-the-first-runnable-council.md))"
 #: The modules whose code, and none of whose texts, a row of DOCUMENT_BEHAVIOURS names.
 CODE = {"controller": "round_robin.orchestration.controller", "budget": "round_robin.orchestration.budget", "service": "round_robin.dispatcher.service",
@@ -492,6 +553,8 @@ DOCUMENT_BEHAVIOURS = {
                                               "modules of `domain/`, `deliberation/`, `decision/` and `orchestration/council*.py`,", "council_store.CouncilRunState"),
     "adr-no-writer": B("adr0029:Decision:6", "and none of those modules writes to it;", "council_store.CouncilRunState"),
     "adr-state-fences": B("adr0029:Decision:6", "the legacy fences a council run shares record their flags there (Consequences).", "controller.quarantine_run"),
+    "adr-unsealed-decision": B("adr0029:Decision:6", "the `decisions` row has no seal; the hash of its record, in the run's `decision.recorded` event, binds it.)",
+                               "council.stored_record"),
     "adr-council-routes": B("adr0029:Decision:7", "`GET /api/runs/{run_id}/decision` and `GET /api/runs/{run_id}/board` give a council run's decision and Board,", "council_views.decision"),
     "adr-council-routes-503": B("adr0029:Decision:7", "and answer 503 when what they read after the run and its meeting does not decode or fails a check made in reading it "
                                                        "(`api/council_views.py`).", "council_views.board"),
@@ -549,18 +612,20 @@ DOCUMENT_BEHAVIOURS = {
                                         "`test_an_exception_in_decide_stops_only_its_own_run_and_keeps_its_contributions`).", "council._decide"),
     # README.md and docs/OPERATIONS.md
     "doc-readme": B("readme", "and Council-Quick, the first council meeting that runs, behind `ROUND_ROBIN_COUNCIL=1`: three sealed openings, by the simulated "
-                              "advisers in a simulated meeting or the configured HTTP adapters in a live one, and a decision computed and published from them",
+                              "advisers in a simulated meeting or the configured HTTP adapters in a live one, and a decision computed and published from them,",
                     "tasks.council_claim"),
+    "doc-readme-clerk": B("readme", "with minutes that a clerk chooses from the record's own sentences", "council._minutes"),
     "doc-operations-setting": B("operations:setting", "| `ROUND_ROBIN_COUNCIL` | `0`; only `1` lets preflight and Start take protocol `council-v1` at depth "
                                                       "`quick`, the Council-Quick meeting", "configuration.Settings"),
     "doc-operations-tables": B("operations:tables", "in which a council meeting stores its rows", "council_store.record_frame"),
     "doc-operations-protocol-refused": B("operations:protocol", "A council meeting pins that version too and is refused at its next step "
                                                                 "(`discussion_policy_incompatible`) when the running code lacks it,", "admission.check_eligible"),
-    "doc-operations-protocol-runs": B("operations:protocol", "but it runs the stage and quorum of the protocol spec it pins and opens no obligations;",
+    "doc-operations-protocol-runs": B("operations:protocol", "but it runs the stages and quorum of the protocol spec it pins and opens no obligations;",
                                       "council.advance"),
     "doc-operations-protocol-ends": B("operations:protocol", "so refused, it ends as `orchestration/council.py` `finalize` ends a council run", "council.finalize"),
-    "doc-operations-effort": B("operations:effort", "A council opening's request takes its effort and cap from its pinned stage instead, low and 16,000 tokens in "
-                                                    "council-quick-v1, which `stage_efforts` does not change", "council_steps.opening_request"),
+    "doc-operations-effort": B("operations:effort", "The requests of a council's openings and clerk take their effort and cap from their pinned stages instead, in "
+                                                    "council-quick-v2 low and 16,000 tokens for an opening and low and 8,000 for the clerk, which `stage_efforts` "
+                                                    "does not change", "council_steps.minutes_request"),
     # The amendments of ADRs 0007 to 0028
     "doc-adr0007": B("adr0007", "a council opening is not a stage of `STAGE_REQUESTS`; its request takes the effort and output cap of its pinned stage, "
                                 "and a timeout of at most that stage's time ceiling.)", "council_steps.opening_request"),
@@ -590,7 +655,7 @@ DOCUMENT_TITLES = [
     ("adr0029:Known limits:7", "IMPROVEMENT_PLAN 4.6's one retry of such a call is rd-11's."), ("adr0029:Known limits:8", "the labelled partial memo is rd-25's."),
     ("adr0029:Known limits:9", "rd-34 builds the council's exports and rd-9 its attestations."),
     ("adr0029:Not chosen:1", "**Writing cells and quotes in the receipt (T2).**"),
-    ("readme", "([ADR 0029](docs/adr/0029-council-quick-is-the-first-runnable-council.md))"),
+    ("readme", "([ADR 0029](docs/adr/0029-council-quick-is-the-first-runnable-council.md)"), ("adr0029:Decision:6", AMENDED_0030),
     *((key, OPERATIONS_LINK) for key in ("operations:setting", "operations:tables", "operations:protocol", "operations:effort")),
     *((key, AMENDED) for key in ("adr0007", "adr0012:read", "adr0013", "adr0018", "adr0024:scope", "adr0024:consequence", "adr0025", "adr0026", "adr0027",
                                  "adr0028")),
@@ -762,6 +827,20 @@ def test_a_waiting_meeting_queues_an_execution_again_only_for_a_pending_opening_
                    for step in session.scalars(select(Step).where(Step.run_id == run_id))}
     assert pending == {"A": 1, "B": 0, "C": 1}
     assert council.SETTLED == frozenset({"succeeded", "failed", "skipped"})
+    # A clerk's step that waits is queued again only when its intention is lost, and a second advance adds no second clerk.
+    with factory.begin() as session:
+        session.get(Run, run_id).status = "failed"
+    asked = seed(factory, {**council_run_configuration(), **WITH_CLERK.pin}, suffix="asked")
+    clerk, found = to_clerk(factory, asked, registry(scripts("BBA"))), []
+    for lost in (False, True):
+        if lost:
+            with factory.begin() as session:
+                session.scalar(select(Outbox).where(Outbox.step_id == clerk, Outbox.status == "pending")).status = "done"
+        advanced(factory, asked)
+        with factory() as session:
+            found.append((list(session.scalars(select(Step.id).where(Step.run_id == asked, Step.stage == "minutes"))),
+                          list(session.scalars(select(Outbox.status).where(Outbox.step_id == clerk).order_by(Outbox.status)))))
+    assert found == [([clerk], ["pending"]), ([clerk], ["done", "pending"])]
 
 
 @pins("frame-refused", "refusal-none", "refusal-stage", "refusal-pause", "refusal-repair", "refusal-cap", "refusal-ceiling", "refusal-type", "adr-refusal",
@@ -784,12 +863,21 @@ def test_refusal_names_each_value_this_executor_does_not_apply_and_a_refused_spe
     assert council.refusal(spec(ceiling_seconds=240)) is None and council.refusal(spec(ceiling_seconds=241)) == "an output cap or a time ceiling above the worker's"
     owner = ProtocolSpec(json.dumps({**document, "spec_id": "council-quick-v904", "gates": {"quorum": 2, "owner_pauses": 1}}, sort_keys=True, separators=(",", ":")))
     assert council.refusal(owner) == "owner pauses"
-    # A minutes stage after an opening that refusal accepts.
-    from round_robin.deliberation.schemas import SCHEMA_SHA256
-    minutes = {"stage": "minutes", "contract": "rr_minutes_v1", "contract_sha256": SCHEMA_SHA256["rr_minutes_v1"], "calls": 1, "effort": "low",
-               "max_output_tokens": 4000, "ceiling_seconds": 60, "repairs": 0, "failovers": 0}
-    two = ProtocolSpec(json.dumps({**document, "spec_id": "council-quick-v905", "stages": [document["stages"][0], minutes]}, sort_keys=True, separators=(",", ":")))
-    assert council.refusal(two) == "the minutes stage"
+    # A minutes stage is applied, with a repair or without one, and refused with a failover or a cap or ceiling above the worker's.
+    minutes = json.loads(WITH_CLERK.document)["stages"][1]
+
+    def clerked(**stage):
+        return ProtocolSpec(spec_document({**document, "spec_id": "council-quick-v905", "stages": [document["stages"][0], {**minutes, **stage}]}))
+
+    assert council.refusal(WITH_CLERK) is None and WITH_CLERK.stage("minutes").repairs == 1 and council.refusal(clerked(repairs=0)) is None
+    assert council.refusal(clerked(failovers=1)) == "repairs and failovers"
+    assert council.refusal(clerked(max_output_tokens=24_577)) == council.refusal(clerked(ceiling_seconds=241)) == "an output cap or a time ceiling above the worker's"
+    # No spec holds another stage yet (deliberation/spec.py STAGES), so this one is made without the constructors that refuse it.
+    unknown = object.__new__(ProtocolSpec)
+    for item in dataclasses.fields(ProtocolSpec):
+        object.__setattr__(unknown, item.name, getattr(QUICK, item.name))
+    object.__setattr__(unknown, "stages", (opening, SimpleNamespace(stage="exchange")))
+    assert council.refusal(unknown) == "the exchange stage"
     for value in (None, QUICK.document, dataclasses.replace, object.__new__(ProtocolSpec).__class__, type("Sub", (ProtocolSpec,), {})(QUICK.document)):
         with pytest.raises(CouncilStateError):
             council.refusal(value)
@@ -806,7 +894,7 @@ def test_refusal_names_each_value_this_executor_does_not_apply_and_a_refused_spe
     assert run_events(factory, run_id)[-1] == ("run.stopped", {"status": "failed", "stop_reason": "protocol_spec_unsupported"})
 
 
-@pins("next-action-frame", "next-action-wait", "next-action-decide", "next-action-publish", "next-action-type")
+@pins("next-action-frame", "next-action-wait", "next-action-decide", "next-action-minutes", "next-action-publish", "next-action-type")
 def test_next_action_takes_the_first_action_its_state_needs(app):
     factory = app.state.session_factory
     run_id = seed(factory, council_run_configuration())
@@ -826,6 +914,18 @@ def test_next_action_takes_the_first_action_its_state_needs(app):
     assert council.next_action(framed) == "decide"
     assert council.next_action(dataclasses.replace(framed, decided=True)) == "publish"
     assert council.next_action(dataclasses.replace(state, framed=True, decided=True)) == "publish"
+    # With a clerk's steps: wait while one has not settled, minutes after one answer not kept, and publish after a second one,
+    # after any other end, and where the stage has no repair.
+    asked = dataclasses.replace(framed, decided=True, spec=WITH_CLERK)
+    document = json.loads(WITH_CLERK.document)
+    no_repair = ProtocolSpec(spec_document({**document, "spec_id": "council-quick-v906", "stages": [document["stages"][0], {**document["stages"][1], "repairs": 0}]}))
+    not_kept, timed_out = SimpleNamespace(status="failed", error_code="answer_not_kept"), SimpleNamespace(status="failed", error_code="timeout")
+    rows = {"waiting": ((SimpleNamespace(status="pending", error_code=None),), "wait"), "its repair waiting": ((not_kept, SimpleNamespace(status="authorized", error_code=None)), "wait"),
+            "not kept": ((not_kept,), "minutes"), "not kept twice": ((not_kept, not_kept), "publish"), "timed out": ((timed_out,), "publish"),
+            "not kept, then timed out": ((not_kept, timed_out), "publish"), "kept": ((SimpleNamespace(status="succeeded", error_code=None),), "publish"),
+            "skipped": ((SimpleNamespace(status="skipped", error_code="answer_not_kept"),), "publish")}
+    assert {name: council.next_action(dataclasses.replace(asked, minutes=minutes)) for name, (minutes, _) in rows.items()} == {name: action for name, (_, action) in rows.items()}
+    assert council.next_action(dataclasses.replace(asked, spec=no_repair, minutes=(not_kept,))) == "publish"
     for value in (None, SimpleNamespace(**{item.name: getattr(state, item.name) for item in dataclasses.fields(state)})):
         with pytest.raises(CouncilStateError):
             council.next_action(value)
@@ -840,8 +940,8 @@ def test_a_cells_evidence_and_party_follow_its_quotes_its_calculations_and_its_s
     fact = "Fictional scenario: both purchased systems meet the stated workflow need."
     lines = state.pack.item("E1").text.splitlines()[0]
 
-    def cell(*quotes, calculations=()):
-        return Cell(option="O1", criterion="K3", quotes=tuple(Quote(evidence=handle, text=text) for handle, text in quotes), calculations=calculations,
+    def cell(*quotes, calculations=(), criterion="K3"):
+        return Cell(option="O1", criterion=criterion, quotes=tuple(Quote(evidence=handle, text=text) for handle, text in quotes), calculations=calculations,
                     reason="The quoted terms meet this criterion.", verdict="pass", decisive=False)
 
     rival_line = state.pack.item("E2").text.splitlines()[0]
@@ -858,22 +958,33 @@ def test_a_cells_evidence_and_party_follow_its_quotes_its_calculations_and_its_s
     parties = [council._cell_evidence(state, cell(*quotes), False)[:2] for quotes in ((("E2", rival_line), ("E3", third)), (("E3", third), ("E2", rival_line)),
                                                                                       (("E2", rival_line), ("E7", fact), ("E3", third)))]
     assert parties == [("verified", "O2"), ("verified", "O3"), ("verified", "owner")]
-    assert council._cell_evidence(state, cell(("E7", "A sentence the item does not hold."), calculations=("C1",)), False)[:3] == ("calculation", "neutral", ("C1",))
-    assert council._cell_evidence(state, cell(("E7", "A sentence the item does not hold.")), False)[:3] == ("unverified", "unbound", ("E7",))
-    assert council._cell_evidence(state, cell(("E7", fact), calculations=("C1",)), True)[:3] == ("unverified", "unbound", ("C1", "E7"))
+    # What makes a verdict count, over every combination (docs/adr/0030): marked by salvage or not; no quote, one that fails or one
+    # that is found; no calculation, the option's (C1) or the rival's (C2); on a must-have (K3) or a preference (K4). Of the 18
+    # that salvage did not mark, eight count: the six with a found quote, and on the preference the two that quote nothing and
+    # name a calculation. Each other row is unverified and keeps every handle it gave.
+    assert "K3" in state.frame.must_haves and "K4" not in state.frame.must_haves
+    given = {"none": (), "fails": (("E7", "A sentence the item does not hold."),), "found": (("E7", fact),)}
+    rows = list(itertools.product((False, True), given, ((), ("C1",), ("C2",)), ("K3", "K4")))
+    counts = {**{(False, "found", named, criterion): ("verified", "owner", ("E7",)) for named in ((), ("C1",), ("C2",)) for criterion in ("K3", "K4")},
+              (False, "none", ("C1",), "K4"): ("calculation", "neutral", ("C1",)), (False, "none", ("C2",), "K4"): ("calculation", "neutral", ("C2",))}
+    assert len(rows) == 36 and len(counts) == 8
+    assert {row: council._cell_evidence(state, cell(*given[row[1]], calculations=row[2], criterion=row[3]), row[0])[:3] for row in rows} == {
+        row: counts.get(row, ("unverified", "unbound", (*row[2], *(handle for handle, _ in given[row[1]])))) for row in rows}
     outcomes = [outcome for _, outcome in council._cell_evidence(state, cell(("E7", fact), ("E7", "short")), False)[3]]
     assert outcomes == ["verified", "too_short"]
     # A verified cell keeps the handles of the items its verified quotes are in, and not those of a quote that does not verify.
     mixed = council._cell_evidence(state, cell(("E1", lines), ("E2", "A sentence the item does not hold.")), False)
     assert mixed[:3] == ("verified", "O1", council._cell_evidence(state, cell(("E1", lines)), False)[2]) and "E2" not in mixed[2]
     # A claim whose number only a cited calculation states verifies with that calculation's text and not another's: Option
-    # B's lowest possible cost is C2's (1,840.00 USD), not C1's; citing both, it verifies; citing none, it does not.
-    def costed(calculations):
-        return Cell(option="O2", criterion="K1", quotes=(Quote(evidence="E7", text=fact),), calculations=calculations,
+    # B's lowest possible cost is C2's (1,840.00 USD), not C1's; citing both, it verifies; citing none, it does not. A quote that
+    # fails for its number alone counts as little as any other that fails, on the budget (K1) and on a preference (K4) alike.
+    def costed(calculations, criterion):
+        return Cell(option="O2", criterion=criterion, quotes=(Quote(evidence="E7", text=fact),), calculations=calculations,
                     reason="Option B's lowest possible cost is 1,840.00 USD.", verdict="pass", decisive=False)
 
-    assert [council._cell_evidence(state, costed(calculations), False)[:3] for calculations in (("C2",), ("C1",), ("C1", "C2"), ())] == [
-        ("verified", "owner", ("E7",)), ("calculation", "neutral", ("C1",)), ("verified", "owner", ("E7",)), ("unverified", "unbound", ("E7",))]
+    for criterion in ("K1", "K4"):
+        assert [council._cell_evidence(state, costed(calculations, criterion), False)[:3] for calculations in (("C2",), ("C1",), ("C1", "C2"), ())] == [
+            ("verified", "owner", ("E7",)), ("unverified", "unbound", ("C1", "E7")), ("verified", "owner", ("E7",)), ("unverified", "unbound", ("E7",))], criterion
 
 
 @pins("publish-store", "publish-end", "publish-completed", "publish-limited", "publish-failed", "kind", "finalize-decides", "finalize-release",
@@ -1119,13 +1230,13 @@ def test_the_run_state_holds_typed_fields_and_reads_the_configuration_through_it
     run_id = seed(factory, council_run_configuration())
     run, state = loaded(factory, run_id)
     assert state.spec == QUICK and state.frame == frame_and_pack(run.input_snapshot)[0] and type(state.pack) is EvidencePack and state.simulated
-    assert (state.run_id, state.framed, state.decided, state.steps) == (run_id, False, False, ())
+    assert (state.run_id, state.framed, state.decided, state.steps, state.minutes) == (run_id, False, False, (), ())
     assert state.seat("B").vendor == "anthropic" and [state.seat(letter).letter for letter in "ABC"] == ["A", "B", "C"]
     for letter in ("D", "", None, ["B"], type("Text", (str,), {})("B")):
         with pytest.raises(CouncilStateError):
             state.seat(letter)
     for name, value in (("run_id", 1), ("spec", None), ("frame", None), ("pack", ()), ("valuation_date", datetime.now()), ("simulated", 1), ("seats", [state.seats[0]]),
-                        ("seats", ("A",)), ("steps", []), ("framed", None), ("decided", 0)):
+                        ("seats", ("A",)), ("steps", []), ("framed", None), ("decided", 0), ("minutes", [])):
         with pytest.raises(CouncilStateError):
             dataclasses.replace(state, **{name: value})
     # A seat that is not a SeatPlan, at each place, is refused.
@@ -1396,11 +1507,13 @@ def test_the_council_routes_read_a_verified_decision_and_board_and_refuse_the_re
 # --- the hostile sweep ------------------------------------------------------------------------------------------------------
 
 
-def calls(session, saved: Run) -> dict:
+def calls(session, saved: Run, asked: tuple = (None, None, None)) -> dict:
     """Each call the sweep runs: each public call of the three orchestration modules, PreflightRequest, the preflight
     helpers and api/events.py council_validity, with valid arguments, the arguments the sweep replaces, and the errors it
-    refuses with. ``saved`` is a council run's row in ``session``."""
+    refuses with. ``saved`` is a council run's row in ``session``, and ``asked`` the state, the run's row and the clerk's
+    waiting step of a meeting that asks its clerk."""
     frame, pack = frame_and_pack()
+    clerks = clerk_request(frame, pack, *scripted(frame, pack, scripts("BBA")))
     request = CouncilRequest("run_x", "step_x", "opening", "A", frame, pack, 16_000, 60)
     result = ProviderResult(None, Decimal("0"), {}, True, "openai", "model", None, "{}")
     seats = tuple(SeatPlan(letter, NEUTRAL, vendor, "m") for letter, vendor in zip("ABC", PROVIDERS))
@@ -1434,6 +1547,10 @@ def calls(session, saved: Run) -> dict:
         "opening_request": (council_steps.opening_request, {"state": state, "run": run, "step": step, "margin": 25, "floor": 60},
                             ("state", "run", "step", "margin", "floor"), (CouncilStateError,)),
         "kept_opening": (council_steps.kept_opening, {"request": request, "result": result}, ("request", "result"), (CouncilStateError,)),
+        "minutes_request": (lambda state, run, step, margin, floor: council_steps.minutes_request(session, state, run, step, margin=margin, floor=floor),
+                            {"state": asked[0], "run": asked[1], "step": asked[2], "margin": 25, "floor": 60}, ("state", "run", "step", "margin", "floor"), (CouncilStateError,)),
+        "kept_minutes": (council_steps.kept_minutes, {"request": clerks, "result": result}, ("request", "result"), (CouncilStateError,)),
+        "clerk_vendor": (council_store.clerk_vendor, {"state": asked[0]}, ("state",), (CouncilStateError,)),
         "simulated_advisers": (council_steps.simulated_advisers, {"provider": "openai"}, ("provider",), (ValueError,)),
         "PreflightRequest": (preflight_request, {"protocol": "council-v1", "depth": "quick"}, ("protocol", "depth"), (ValidationError,)),
         "council_configuration": (lambda mode, depth: preflight_module.council_configuration(settings, mode, depth), {"mode": "simulated", "depth": "quick"},
@@ -1459,15 +1576,21 @@ def test_refusing_raises_the_councils_error_in_place_of_any_other_and_keeps_its_
 
 
 @pins("refusing", "council-configuration-refused", "configuration-for-refused", "pinned-depth-stale", "checked-row-refuses", "seat-plans-type",
-      "council-validity-refused")
+      "council-validity-refused", "kept-minutes-type", "minutes-request-type", "clerk-vendor-type")
 def test_each_public_call_refuses_each_hostile_value_with_its_own_error(app):
     hostile = hostile_values()
     assert {"an unbuilt Run", "an unbuilt Step"} <= set(hostile)
     factory = app.state.session_factory
     run_id = seed(factory, council_run_configuration())
+    asked = seed(factory, {**council_run_configuration(), **WITH_CLERK.pin}, suffix="asked")
+    with factory.begin() as session:
+        # One meeting runs at a time (orchestration/admission.py): the other one waits while this one asks its clerk.
+        session.get(Run, run_id).status = "awaiting_input"
+    clerk = to_clerk(factory, asked, registry(scripts("BBA")))
     failures, checked = [], 0
     with factory() as session:
-        for name, (call, arguments, swept, errors) in calls(session, session.get(Run, run_id)).items():
+        meeting = (CouncilRunState.load(session, session.get(Run, asked)), session.get(Run, asked), session.get(Step, clerk))
+        for name, (call, arguments, swept, errors) in calls(session, session.get(Run, run_id), meeting).items():
             call(**arguments)
             for argument in swept:
                 for label, value in hostile.items():
@@ -1490,7 +1613,8 @@ def test_the_sweep_covers_each_public_call_of_the_three_modules():
     public = {name for module in (council, council_store, council_steps) for name in module.__all__
               if callable(getattr(module, name)) and not inspect.isclass(getattr(module, name)) or name in ("SeatPlan", "CouncilRunState")}
     on_rows = {"advance": "test_quick_e2e.py and the advance test above", "finalize": "the finalize test above", "board_view": "the board test above",
-               "compile_board": "the board test above", "record_frame": "the first-advance test above", "stored_rows": "the frame rows test above",
+               "compile_board": "the board test above", "stored_record": "test_decision_record.py's damage table",
+               "clerk_repair": "test_clerk_contract.py's clerk table and repair test", "record_frame": "the first-advance test above", "stored_rows": "the frame rows test above",
                "refusing": "each call it wraps above"}
     swept = set(calls(None, None))
     assert public <= swept | set(on_rows) and public & set(on_rows) == set(on_rows)

@@ -36,12 +36,12 @@ import round_robin
 ROOT = Path(round_robin.__file__).resolve().parents[1]
 PACKAGES = ("domain", "deliberation", "decision")
 #: The modules each package must hold (rd-2-decide-rule's scope, rd-3-evidence-quotes' agenda and quotes,
-#: rd-4-stage-contracts' schemas, salvage, diagnostics and packets, rd-5-scripted-seats' scripts and simulator, and
-#: rd-6-council-tables-spec's spec).
+#: rd-4-stage-contracts' schemas, salvage, diagnostics and packets, rd-5-scripted-seats' scripts and simulator,
+#: rd-6-council-tables-spec's spec, and rd-8-record-minutes-replays' minutes, record and build).
 EXPECTED = {"domain": {"__init__", "calculator", "frame", "money"},
-            "deliberation": {"__init__", "agenda", "board", "decide", "diagnostics", "eliminate", "packets", "quotes", "salvage", "schemas", "scripts",
-                             "simulator", "spec", "vote"},
-            "decision": {"__init__", "readiness"}}
+            "deliberation": {"__init__", "agenda", "board", "decide", "diagnostics", "eliminate", "minutes", "packets", "quotes", "salvage", "schemas",
+                             "scripts", "simulator", "spec", "vote"},
+            "decision": {"__init__", "build", "readiness", "record"}}
 FORBIDDEN = ("sqlalchemy", "fastapi", "httpx", "celery", "round_robin.database")
 MAX_COMPLEXITY, MAX_FUNCTION_LINES, MAX_FILE_LINES = 15, 60, 600
 #: The product modules decision/readiness.py may import: the domain layer and the core it re-exports.
@@ -62,7 +62,8 @@ FOOTPRINT = ("contribution_footprint", "MAX_CONTRIBUTION_FOOTPRINT", "MAX_INITIA
 #: The modules of the Council-Quick executor outside the three packages, and the functions this item adds to legacy
 #: modules, with run_view, by their path under round_robin/ and qualified name (rd-7-quick-executor; IMPROVEMENT_PLAN 6 A1.7).
 COUNCIL_MODULES = ("orchestration/council.py", "orchestration/council_store.py", "orchestration/council_steps.py", "api/council_views.py")
-COUNCIL_FUNCTIONS = {"worker/tasks.py": ("council_claim", "council_receipt", "_fail_council_opening"), "reports/read_adapters.py": ("read_council_report",),
+COUNCIL_FUNCTIONS = {"worker/tasks.py": ("council_claim", "_council_adapter", "_opening_claim", "_clerk_claim", "council_receipt", "_fail_council_opening"),
+                     "reports/read_adapters.py": ("read_council_report",),
                      "api/events.py": ("council_run", "council_validity", "_certified", "_report_readiness", "current_report_row", "run_view"),
                      "api/preflight.py": ("council_configuration", "configuration_for", "pinned_depth", "council_input_error"),
                      "providers/http.py": ("HTTPProvider._council_payload", "HTTPProvider._body"), "schemas/application.py": ("PreflightRequest.council_pair",)}

@@ -15,7 +15,7 @@ other allowed:
   contract's pinned SHA-256, its ``calls`` (one for each seat at the opening, one at the minutes), its ``effort`` (low,
   medium or high), ``max_output_tokens`` (1 to 1,000,000), ``ceiling_seconds`` (1 to 3,600), and its ``repairs`` and
   ``failovers`` for each contribution (0 or 1);
-- ``active_seconds``: 1 to 86,400, and at least the sum of the stages' ceilings.
+- ``active_seconds``: 1 to 86,400, and at least each stage's ceiling.
 
 Every number is a JSON whole number checked by one function, ``_whole``. ProtocolSpec, its parts (SpecSeat, Gates and
 Stage), card_sha256, spec_document, registry_with, current_spec, pinned_spec and ProtocolSpec.stage raise SpecError for
@@ -207,8 +207,8 @@ def _check(spec: ProtocolSpec) -> None:
     for stage in spec.stages:
         if stage.calls != (len(spec.seats) if stage.stage == "opening" else 1):
             raise SpecError(f"The {stage.stage} stage makes one call for {'each seat' if stage.stage == 'opening' else 'the clerk'}")
-    if spec.active_seconds < sum(stage.ceiling_seconds for stage in spec.stages):
-        raise SpecError("A spec's active_seconds hold its stages' ceilings")
+    if spec.active_seconds < max(stage.ceiling_seconds for stage in spec.stages):
+        raise SpecError("A spec's active_seconds hold each of its stages' ceilings")
 
 
 @dataclass(frozen=True)
@@ -302,10 +302,18 @@ _COUNCIL_QUICK_V1 = {
                 "calls": 3, "effort": "low", "max_output_tokens": 16_000, "ceiling_seconds": 240, "repairs": 0, "failovers": 0}],
     "active_seconds": 300,
 }
+#: council-quick-v2's document (docs/adr/0030): council-quick-v1's with a minutes stage, one call of the clerk with one
+#: repair and no failover, at the clerk's effort and output cap (IMPROVEMENT_PLAN 4.3: low, 8,000) and ceiling (4.5: 180 s).
+_COUNCIL_QUICK_V2 = {
+    **_COUNCIL_QUICK_V1, "spec_id": "council-quick-v2",
+    "stages": [*_COUNCIL_QUICK_V1["stages"],
+               {"stage": "minutes", "contract": "rr_minutes_v1", "contract_sha256": "6871ea797475fe9ac04893428c05f52754f0b3f8ea53ca7fba482e72c23294db",
+                "calls": 1, "effort": "low", "max_output_tokens": 8_000, "ceiling_seconds": 180, "repairs": 1, "failovers": 0}],
+}
 #: The released specs, by id. Never edit or remove one: a council run is to execute the spec it pinned.
-SPECS = registry_with({}, ProtocolSpec(spec_document(_COUNCIL_QUICK_V1)))
+SPECS = registry_with({}, ProtocolSpec(spec_document(_COUNCIL_QUICK_V1)), ProtocolSpec(spec_document(_COUNCIL_QUICK_V2)))
 #: The spec a new council run of each depth is to pin.
-CURRENT_SPECS = MappingProxyType({"quick": "council-quick-v1"})
+CURRENT_SPECS = MappingProxyType({"quick": "council-quick-v2"})
 
 
 @_refusing

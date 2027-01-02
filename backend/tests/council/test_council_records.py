@@ -27,7 +27,7 @@ from sqlalchemy import event, func, inspect as sa_inspect, select
 
 from backend.tests.council.documented import pins
 from backend.tests.council.meeting_support import (Answers, advanced, answers, application, attempts, brief, council_run_configuration, drain,
-                                                   frame_and_pack, over_budget_brief, registry, scripts, seed, start, steps)
+                                                   frame_and_pack, on_v1, over_budget_brief, registry, scripts, seed, start, steps)  # noqa: F401
 from round_robin.database.council_models import (CouncilCell, CouncilDecision, CouncilFrame, CouncilFrameCriterion, CouncilFrameOption, CouncilPosition,
                                                  CouncilQuote, CouncilSeat, ProtocolSpecRow)
 from round_robin.database.models import BudgetOperation, Event, Outbox, ReportVersion, Run, Step
@@ -38,14 +38,17 @@ from round_robin.deliberation.quotes import VERIFIED, verify
 from round_robin.deliberation.salvage import salvage
 from round_robin.deliberation.schemas import Opening, dump
 from round_robin.deliberation.simulator import Script, ScriptedSeat, Truth
-from round_robin.deliberation.spec import current_spec
+from round_robin.deliberation.spec import SPECS
 from round_robin.domain.frame import Unknown
 from round_robin.orchestration import council, council_steps, council_store
 from round_robin.orchestration.council_store import CouncilRunState, CouncilStateError
 from round_robin.providers.base import PROVIDERS, ProviderResult
 from round_robin.providers.scripted_council import CouncilRequest, ScriptedCouncilProvider
 
-QUICK = current_spec("quick")
+#: The meetings of this module run council-quick-v1, whose records they compare whole; the clerk's are in test_clerk_contract.py
+#: and the decision record's sentences in test_decision_record.py.
+pytestmark = pytest.mark.usefixtures("on_v1")
+QUICK = SPECS["council-quick-v1"]
 LABELS = {"O1": "Option A · lower upfront", "O2": "Option B · lower recurring", "O3": "Keep handwritten labels"}
 
 
@@ -315,21 +318,26 @@ def test_an_unknown_names_its_option_and_criterion_and_a_step_edited_after_the_d
     assert decided["board_sha256"] == decided["decision_board_sha256"] == edited["decision_board_sha256"] != edited["board_sha256"]
 
 
-@pins("cell-calculation")
-def test_a_cell_resting_on_a_calculation_alone_is_stored_as_a_neutral_calculation(app):
-    frame, pack = frame_and_pack()
-    texts = {letter: ScriptedSeat(letter, script, index).opening(frame, pack, NEUTRAL) for index, (letter, script) in enumerate(sorted(scripts("BBA").items()))}
-    answer = json.loads(texts["A"])
-    place = next(index for index, cell in enumerate(answer["cells"]) if (cell["option"], cell["criterion"]) == ("O1", "K1"))
-    answer["cells"][place] = {**answer["cells"][place], "quotes": [], "calculations": ["C1"], "verdict": "pass"}
-    texts["A"] = json.dumps(answer)
+@pins("cell-calculation", "cell-unverified")
+def test_cells_that_name_calculations_and_quote_nothing_count_on_a_preference_and_never_on_a_must_have(app):
+    # Seats A and B pass O1 on the budget (K1), the deadline (K2) and the preference for the lower cost (K4): each of these
+    # cells quotes nothing and names both calculations. K1 and K2 are must-haves, so those verdicts settle neither.
+    texts = scripted(*frame_and_pack())
+    for letter in "AB":
+        for criterion in ("K1", "K2", "K4"):
+            texts[letter]["cells"][place(texts[letter], "O1", criterion)].update(verdict="pass", quotes=[], calculations=["C1", "C2"])
     factory = app.state.session_factory
     run_id = seed(factory, council_run_configuration())
-    drain(factory, answers(texts))
+    drain(factory, answers({letter: json.dumps(answer) for letter, answer in texts.items()}))
     with factory() as session:
-        cell = session.get(CouncilCell, (run_id, "A", 1, "O1", "K1"))
-        assert (cell.evidence, cell.party, list(cell.handles), cell.verdict) == ("calculation", "neutral", ["C1"], "pass")
+        cells = {(letter, criterion): session.get(CouncilCell, (run_id, letter, 1, "O1", criterion)) for letter in "AB" for criterion in ("K1", "K2", "K4")}
+        decided = json.loads(session.get(CouncilDecision, (run_id, 1)).record)["decision"]
         assert session.get(Run, run_id).status == "completed"
+    unsupported = ("unverified", "unbound", ["C1", "C2"], "pass")
+    assert {key: (cell.evidence, cell.party, list(cell.handles), cell.verdict) for key, cell in cells.items()} == {
+        (letter, criterion): ("calculation", "neutral", ["C1", "C2"], "pass") if criterion == "K4" else unsupported for letter, criterion in cells}
+    assert {item["criterion"]: (item["value"], item["basis"]) for item in decided["matrix"] if item["option"] == "O1" and item["criterion"] in ("K1", "K2", "K4")} == {
+        "K1": ("unknown", "none"), "K2": ("unknown", "none"), "K4": ("pass", "agreement")}
 
 
 # --- each item of each collection an opening holds ------------------------------------------------------------------------
@@ -409,7 +417,7 @@ def oracle_cell(frame, pack, cell, marked: bool) -> tuple:
     """The evidence, party and handles to store for a kept cell, and its quotes' outcomes (deliberation/quotes.py verify):
     the evidence and party by the rule of orchestration/council.py's module docstring, and the handles (EvidencePack
     cell_handles) of the quotes that verify for verified evidence, of the calculations for a calculation, and otherwise of
-    each quote's item, with each calculation too when ``marked``."""
+    each quote's item and each calculation."""
     texts = tuple(pack.item(handle).text for handle in cell.calculations)
     outcomes = [verify(quote.text, pack.item(quote.evidence).text, cell.reason, texts) for quote in cell.quotes]
     verified = [quote for quote, outcome in zip(cell.quotes, outcomes) if outcome == VERIFIED]
@@ -418,9 +426,9 @@ def oracle_cell(frame, pack, cell, marked: bool) -> tuple:
     if verified:
         bound = [quote for quote in verified if pack.item(quote.evidence).binds(cell.option)]
         return ("verified", pack.item((bound or verified)[0].evidence).party, pack.cell_handles(frame, tuple(quote.evidence for quote in verified))), outcomes
-    if cell.calculations:
+    if cell.calculations and not cell.quotes and cell.criterion not in frame.must_haves:
         return ("calculation", "neutral", pack.cell_handles(frame, cell.calculations)), outcomes
-    return ("unverified", "unbound", pack.cell_handles(frame, tuple(quote.evidence for quote in cell.quotes))), outcomes
+    return ("unverified", "unbound", pack.cell_handles(frame, tuple(quote.evidence for quote in cell.quotes) + cell.calculations)), outcomes
 
 
 @pins("decide-verify", "decide-store", "cell-marked", "cell-verified", "cell-party", "cell-calculation", "cell-unverified", "kept-records", "board-compile-rows",
@@ -481,7 +489,7 @@ def test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_sh
     assert cells[("A", "O1", "K1")][1:4] == ("verified", "O1", list(pack.cell_handles(frame, ("E1", "E7"))))
     assert cells[("A", "O2", "K1")][1:3] == ("unverified", "unbound")
     assert (cells[("B", "O2", "K3")][1:3], cells[("B", "O1", "K3")][1:4]) == (("verified", "O2"), ("unverified", "unbound", ["E7", "E9"]))
-    assert cells[("B", "O1", "K1")][1:4] == ("calculation", "neutral", ["C1", "C2"])
+    assert cells[("B", "O1", "K1")][1:4] == ("unverified", "unbound", ["C1", "C2", "E7"])
     assert {key for key in cells if key[0] == "B"} == {("B", option, criterion) for option in ("O1", "O2", "O3") for criterion in ("K1", "K2", "K3", "K4", "K5")} - \
            {("B", "O1", "K4"), ("B", "O2", "K5"), ("B", "O3", "K4")}
     assert cells[("C", "O1", "K1")][1:3] == ("verified", "owner")
@@ -601,7 +609,7 @@ def test_stored_rows_and_load_order_each_read_by_its_keys(app):
     """The ORDER BY of each read that stored_rows and CouncilRunState.load make: cells by seat, round, option and
     criterion, positions by seat, round and rank, and quotes by ID (stored_rows); frame options by ordinal and frame
     criteria by rank, the order in which frame_rows lists the Frame load builds (domain/frame.py frame_from_brief) and
-    compares them with; and opening steps by letter (load)."""
+    compares them with; and opening steps by letter and the clerk's by round (load)."""
     factory = app.state.session_factory
     run_id = seed(factory, council_run_configuration())
     drain(factory, registry(scripts("BBA")))
@@ -624,7 +632,8 @@ def test_stored_rows_and_load_order_each_read_by_its_keys(app):
 
     assert {table: order(table) for table in ("cells", "positions", "quotes", "frame_options", "frame_criteria", "steps")} == {
         "cells": ["cells.seat_id, cells.round, cells.option_id, cells.criterion_id"], "positions": ["positions.seat_id, positions.round, positions.rank"],
-        "quotes": ["quotes.id"], "frame_options": ["frame_options.ordinal"], "frame_criteria": ["frame_criteria.rank"], "steps": ["steps.role_slot_id"]}
+        "quotes": ["quotes.id"], "frame_options": ["frame_options.ordinal"], "frame_criteria": ["frame_criteria.rank"],
+        "steps": ["steps.role_slot_id, steps.round"]}
 
 
 # --- the decision and its publication -------------------------------------------------------------------------------------
@@ -642,8 +651,13 @@ def test_the_decision_record_is_these_bytes_and_its_events_and_row_name_what_it_
         row = session.get(CouncilDecision, (run_id, 1))
         quotes = {item.outcome for item in session.scalars(select(CouncilQuote).where(CouncilQuote.run_id == run_id))}
     decision = decide(state.frame, board, valuation_date=state.valuation_date)
-    expected = json.dumps({"computed_from_step_ids": ids, "decision": to_json(decision), "spec": dict(QUICK.pin)}, sort_keys=True, separators=(",", ":"),
-                          ensure_ascii=False)
+    # The sections, one for each that decision/build.py builds, are pinned by test_decision_record.py.
+    sections = json.loads(row.record)["sections"]
+    assert set(sections) == {"headline", "positions", "lean", "minority", "eliminated", "conditions", "cruxes", "set_aside", "reasons", "what_would_change", "next_actions",
+                             "questions", "sources"} and None not in sections.values()
+    expected = json.dumps({"record_schema": "decision-record-v1", "spec": dict(QUICK.pin), "valuation_date": state.valuation_date.isoformat(),
+                           "valuation_timezone": "America/Phoenix", "decision": to_json(decision), "board_sha256": board_sha256(board), "computed_from_step_ids": ids,
+                           "sections": sections, "degraded": []}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     assert row.record == expected and hashlib.sha256(expected.encode("utf-8")).hexdigest() == row.record_sha256
     record = json.loads(row.record)["decision"]
     assert (record["status"], record["recommended"], record["agreement"], record["borda"]) == ("majority", "O2", "2-1", [["O1", 4], ["O2", 5], ["DEFER", 0]])
@@ -653,7 +667,8 @@ def test_the_decision_record_is_these_bytes_and_its_events_and_row_name_what_it_
                                                   board_sha256(board), ids)
     assert quotes == {"verified"}
     assert run_events(factory, run_id)[-3:-1] == [("stage.settled", {"stage": "opening", "succeeded": 3, "scheduled": 3}),
-                                                  ("decision.recorded", {"status": "majority", "recommended": "O2", "board_sha256": board_sha256(board)})]
+                                                  ("decision.recorded", {"status": "majority", "recommended": "O2", "board_sha256": board_sha256(board),
+                                                                         "record_sha256": row.record_sha256})]
 
 
 def test_the_records_json_form_is_the_decisions_fields_with_fractions_decimals_and_dates_as_text():
@@ -677,7 +692,7 @@ def headline_meeting(app, suffix: str, adapters, payload=None):
     return run_id, content
 
 
-@pins("publish-store", "publish-validity", "publish-end", "kind", "adr-no-usage")
+@pins("publish-store", "publish-validity", "publish-minutes", "publish-end", "kind", "recorded-no-clerk", "adr-no-usage")
 def test_the_published_content_is_this_record_and_each_status_has_its_headline(app):
     factory = app.state.session_factory
     run_id, content = headline_meeting(app, "majority", registry(scripts("BBA")))
@@ -693,11 +708,20 @@ def test_the_published_content_is_this_record_and_each_status_has_its_headline(a
     ids = sorted(step.id for step in steps(factory, run_id).values())
     seats = [{"seat": letter, "lens": "neutral", "vendor": vendor, "model": f"simulated-{vendor}-v1", "status": "succeeded", "error_code": None, "voted": True}
              for letter, vendor in zip("ABC", PROVIDERS)]
+    record = json.loads(decided.record)
+    sections = record["sections"]
     assert content == {"kind": "council-decision-v1", "id": row.id, "run_id": run_id, "version": 1, "event_cutoff": published.sequence, "simulated": True,
                        "valuation_date": valued.isoformat(), "valuation_timezone": "America/Phoenix", "execution_status": "completed", "stop_reason": "protocol_complete", "spec": dict(QUICK.pin),
-                       "decision": json.loads(decided.record)["decision"], "record_sha256": decided.record_sha256, "board_sha256": decided.board_sha256,
+                       "record_schema": "decision-record-v1", "decision": record["decision"], "sections": sections, "degraded": [],
+                       "record_sha256": decided.record_sha256, "board_sha256": decided.board_sha256,
                        "computed_from_step_ids": ids, "seats": seats, "single_position": None,
-                       "minutes": {"template": True, "headline": "Majority 2-1 for O2: Option B · lower recurring"}}
+                       # council-quick-v1 asks no clerk: the minutes are the first sentences of each of the record's lists.
+                       "minutes": {"template": True, "why": "no_clerk_call", "headline": "Majority 2-1 for O2: Option B · lower recurring", "readiness": "conditional",
+                                   "because": record["decision"]["conditions"][0], "record_sha256": decided.record_sha256, "clerk": None,
+                                   "reasons": sections["reasons"][:3], "what_would_change": sections["what_would_change"][:3], "next_steps": sections["next_actions"][:3],
+                                   "questions_for_owner": sections["questions"][:2],
+                                   "template_lists": ["reasons", "what_would_change", "next_steps", "questions_for_owner"]}}
+    assert [len(sections[name]) for name in ("reasons", "what_would_change", "next_actions", "questions")] == [5, 4, 5, 2]
     assert (row.version, row.event_cutoff, row.content_sha256) == (1, published.sequence, published.payload["content_sha256"])
     assert re.fullmatch(r"report_[0-9a-f]{32}", row.id)
     assert published.payload == {"report_id": row.id, "version": 1, "kind": "council-decision-v1", "execution_status": "completed", "status": "majority",

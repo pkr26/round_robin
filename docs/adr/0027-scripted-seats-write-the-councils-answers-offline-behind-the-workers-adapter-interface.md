@@ -22,7 +22,7 @@ The audit found that the legacy simulator (`providers/simulated.py`) gives every
 ## Consequences
 
 - A council meeting's registry can hold `ScriptedCouncilProvider` for each provider, with `raw_text` salvaged against `request.scope` where the worker handles the answer.
-- Since `deliberation/` has no packet for the clerk yet, a minutes request's `packet()` holds only its stage, its contract and the decision's rule version, status and recommended option.
+- Since `deliberation/` has no packet for the clerk yet, a minutes request's `packet()` holds only its stage, its contract and the decision's rule version, status and recommended option. (Amended 2027-01-01 by [ADR 0030](0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md): the clerk has a packet, `deliberation/minutes.py` `clerk_packet`, which the worker's minutes requests carry and send; only a test's request without one still holds those.)
 
 ## Known limits
 
@@ -37,4 +37,4 @@ The audit found that the legacy simulator (`providers/simulated.py`) gives every
 - **Python's `random` module.** Python documents that "most of the random module's algorithms and seeding functions are subject to change across Python versions" (docs.python.org/3.12/library/random.html, "Notes on Reproducibility", read 2026-12-19).
 - **Validating or salvaging inside the adapter.** IMPROVEMENT_PLAN 4.4: scripted, simulated and real outputs are to meet one contract, checked in the worker.
 - **Text in scripts.** A script carries none, so the texts of an answer come only from the simulator's own sentences and from the Frame, the pack and the decision it writes from.
-- **Reading the packet's text to answer.** A scripted seat reads the Frame and the pack its request carries; parsing the rendered text would tie the simulator to the packet's wording.
+- **Reading the packet's text to answer.** A scripted seat reads the Frame and the pack its request carries; parsing the rendered text would tie the simulator to the packet's wording. (Amended 2027-01-01 by [ADR 0030](0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first.md): given the clerk's packet, the scripted clerk copies from the decision record the packet holds, and does not parse its text either.)
