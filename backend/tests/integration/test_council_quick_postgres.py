@@ -1,13 +1,15 @@
 """Council-Quick on PostgreSQL 17 (rd-7-quick-executor), in a disposable schema of the explicit loopback test profile: a
 council-v1 meeting started through the real preflight and Start routes, run by the real worker, T3 advance and publication
 with scripted seats and a scripted clerk beside a legacy meeting, its rows and its sealed decision read back; a clerk refused
-once and asked again; a seat failing; and an exception in decide() stopping only its own run."""
+once and asked again; a seat failing; an exception in decide() stopping only its own run; and two attestations sent at once."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
 import os
+import threading
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -15,7 +17,8 @@ import pytest
 from sqlalchemy import create_engine, func, select, text
 
 from backend.tests.council.documented import pins
-from backend.tests.council.meeting_support import answers, brief, copied, drain, frame_and_pack, registry, scripts, start, steps
+from backend.tests.council.meeting_support import answers, brief, command, copied, drain, frame_and_pack, registry, scripts, start, steps
+from backend.tests.hang_guard import HANG_GUARD_SECONDS
 from round_robin.app import create_app
 from round_robin.configuration import Settings
 from round_robin.database.council_models import CouncilCell, CouncilDecision, CouncilPosition, CouncilQuote, CouncilSeat
@@ -119,3 +122,32 @@ def test_a_seat_failing_and_an_exception_in_decide_on_postgresql(app, monkeypatc
         assert (stopped.status, stopped.stop_reason) == ("failed", "report_publication_blocked")
         assert (done.status, done.stop_reason) == ("completed_with_limitations", "openings_incomplete")
     assert steps(factory, broken["id"])["A"].result_json["contribution"]
+
+
+def test_of_two_attestations_sent_at_once_one_is_taken_and_the_other_told_of_the_new_version_on_postgresql(app):
+    """The owner gives opposite verdicts on one cell from two windows, each on the version of the run it shows (docs/adr/0031)."""
+    factory = app.state.session_factory
+    with TestClient(app) as client:
+        path = f"/api/runs/{start(client)['id']}"
+        drain(factory, registry(scripts("BBA")))
+        page = client.get(f"{path}/assessments").json()
+    target = next(item for item in page["targets"] if (item["option_id"], item["requirement_id"]) == ("O2", "K3"))
+    barrier = threading.Barrier(2)
+
+    def send(result: str):
+        body = command(expected_run_version=page["run_version"], **{name: target[name] for name in ("target_type", "option_id", "requirement_id", "target_hash")},
+                       reference_ids=[], result=result, attestation="I asked the supplier about this myself.")
+        with TestClient(app) as client:
+            barrier.wait(timeout=HANG_GUARD_SECONDS)
+            return client.post(f"{path}/assessments", json=body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        sent = [pool.submit(send, result) for result in ("pass", "fail")]
+        taken, refused = sorted((item.result(timeout=HANG_GUARD_SECONDS) for item in sent), key=lambda answer: answer.status_code)
+    assert (taken.status_code, refused.status_code, refused.json()["error"]["code"]) == (201, 409, "run_version_conflict"), (taken.text, refused.text)
+    with TestClient(app) as client:
+        board, decision = client.get(f"{path}/board").json(), client.get(f"{path}/decision").json()
+    with factory() as session:
+        stored = [session.scalar(select(func.count()).select_from(model)) for model in (CouncilDecision, ReportVersion)]
+    assert stored == [2, 2] and decision["version"] == 2 and board["decision_board_sha256"] == board["board_sha256"] == decision["board_sha256"]
+    assert [(item["criterion"], item["verdict"]) for item in board["board"]["attestations"]] == [("K3", taken.json()["items"][0]["result"])]

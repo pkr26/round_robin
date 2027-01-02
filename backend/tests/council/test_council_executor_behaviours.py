@@ -128,18 +128,21 @@ BEHAVIOURS = {
     "next-action-publish": B("council.next_action", "and otherwise publish.", "council.next_action"),
     "next-action-type": B("council.next_action", "CouncilStateError when ``state`` is not of exactly the type CouncilRunState.", "council.next_action"),
     "board-compile-rows": B("council.compile_board", "The Board of the run's stored cells and positions,", "council.compile_board"),
-    "board-compile-openings": B("council.compile_board", "with each succeeded opening's statement and known unknowns.", "council._unknowns"),
+    "board-compile-openings": B("council.compile_board", "with each succeeded opening's statement and known unknowns", "council._unknowns"),
+    "board-compile-attestations": B("council.compile_board", "and the owner's standing attestations (orchestration/council_store.py ``standing``),", "council._attestations"),
+    "board-compile-costs": B("council.compile_board", "one that an option's costs are complete as a pass on its budget.", "council._attestations"),
     "board-checks-packet": B("council.compile_board", "Each succeeded opening is first checked against its seat's packet (CouncilStateError)",
                              "council._opening_steps"),
     "board-checks-seal": B("council.compile_board", "and its contribution's seal (reports/integrity.py IntegrityFailure);", "council._opening_steps"),
     "board-type": B("council.compile_board", "CouncilStateError when ``state`` is not of exactly the type CouncilRunState.", "council.compile_board"),
-    "board-view": B("council.board_view", "The run's Board as JSON (``compile_board``), its hash, and whether a decision is stored and the Board hash it "
-                                          "recorded;", "council.board_view"),
+    "board-view": B("council.board_view", "The run's Board as JSON (``compile_board``), its hash, and whether a decision is stored and the Board hash the newest "
+                                          "one recorded;", "council.board_view"),
     "board-view-type": B("council.board_view", "CouncilStateError when ``state`` is not of exactly the type CouncilRunState.", "council.board_view"),
-    "stored-record": B("council.stored_record", "The run's stored decision record.", "council.stored_record"),
+    "stored-record": B("council.stored_record", "The run's newest stored decision record.", "council.stored_record"),
     "stored-record-text": B("council.stored_record", "CouncilStateError unless the stored text is a decision record,", "council.stored_record"),
     "stored-record-columns": B("council.stored_record", "its row's other columns are those the record gives, its hash among them,", "council._columns"),
-    "stored-record-journal": B("council.stored_record", "and that hash is the one in the run's only ``decision.recorded`` event.", "council.stored_record"),
+    "stored-record-journal": B("council.stored_record", "and the hashes of the run's stored decisions, by version, are those of its ``decision.recorded`` events, in "
+                                                        "order.", "council.stored_record"),
     "clerk-repair": B("council.clerk_repair", "The repair text that the clerk's request of round ``number`` carries: none in the first, and in the next what was "
                                               "refused in the answer of the round before,", "council.clerk_repair"),
     "clerk-repair-empty": B("council.clerk_repair", "or nothing when checking that answer raised an error.", "council.clerk_repair"),
@@ -247,6 +250,19 @@ BEHAVIOURS = {
                                                   "quotes by ID;", "council_store.stored_rows"),
     "stored-rows-undecodable": B("council_store.stored_rows", "CouncilStateError when one of those stored rows does not decode (UNDECODABLE).",
                                  "council_store._decoded"),
+    "decision-rows": B("council_store.decision_rows", "The run's newest stored decision, or None while it has none, and the record hash of each of its decisions by "
+                                                      "version;", "council_store.decision_rows"),
+    "decision-rows-undecodable": B("council_store.decision_rows", "CouncilStateError when one of those stored values does not decode (UNDECODABLE).",
+                                   "council_store._decoded"),
+    "owner-attestations": B("council_store.owner_attestations", "The receipts of the run's attestations, in the order its journal holds them;",
+                            "council_store.owner_attestations"),
+    "owner-attestations-refused": B("council_store.owner_attestations", "CouncilStateError when one of those events does not decode, holds no receipt, or holds another "
+                                                                        "run's.", "council_store.owner_attestations"),
+    "standing": B("council_store.standing", "The attestation that stands on each cell of ``frame``, in the Frame's order: the newest of ``receipts`` on that cell, unless "
+                                            "it takes the verdict back (``unknown``).", "council_store.standing"),
+    "standing-costs": B("council_store.standing", "One of an option's costs is on its budget.", "council_store._cell"),
+    "standing-no-cell": B("council_store.standing", "CouncilStateError when a receipt names no cell of the Frame.", "council_store.standing"),
+    "attested-event": B("council_store.ATTESTED", "The journal event of an owner's attestation, which holds its receipt.", "council_store.ATTESTED"),
     "undecodable": B("council_store.UNDECODABLE", "The errors that this module's reads of the council tables refuse as a stored value that does not decode "
                                                   "(CouncilStateError): ValueError, TypeError and RecursionError,", "council_store.UNDECODABLE"),
     "undecodable-cases": B("council_store.UNDECODABLE", "as a read raises them for text that is not JSON in a JSON column, a number in a date-and-time "
@@ -455,7 +471,7 @@ ONLY = {"tasks": {"tasks.SKIPPED_STAGES", "tasks.OPTIONAL_STAGES", "tasks.counci
         "http": {"http.HTTPProvider._council_payload", "http.HTTPProvider._body"}}
 TEST_MODULES = (Path(__file__), HERE / "test_quick_e2e.py", HERE / "test_council_spec_use.py", HERE / "test_council_state.py", HERE / "test_council_contract.py",
                 HERE / "test_council_paths.py", HERE / "test_council_records.py", HERE / "test_council_readers.py", HERE / "test_clerk_contract.py",
-                HERE / "test_decision_record.py",
+                HERE / "test_decision_record.py", HERE / "test_owner_attestations.py",
                 HERE.parent / "integration" / "test_council_quick_postgres.py")
 
 # --- the documents: ADR 0029 and each sentence of another doc that links it -----------------------------------------------
@@ -516,6 +532,7 @@ DOCUMENTS = {**markdown_texts(ADR_0029, "adr0029", SECTIONS), **quoted_texts(ROO
 AMENDED = "(Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md):"
 AMENDED_0030 = ("(Amended 2027-01-01 by [ADR 0030](0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first"
                 ".md):")
+AMENDED_0031 = "(Amended 2027-01-01 by [ADR 0031](0031-the-owners-attestation-decides-its-cell-and-the-decision-is-computed-again.md):"
 OPERATIONS_LINK = "([ADR 0029](adr/0029-council-quick-is-the-first-runnable-council.md))"
 #: The modules whose code, and none of whose texts, a row of DOCUMENT_BEHAVIOURS names.
 CODE = {"controller": "round_robin.orchestration.controller", "budget": "round_robin.orchestration.budget", "service": "round_robin.dispatcher.service",
@@ -598,10 +615,9 @@ DOCUMENT_BEHAVIOURS = {
     "adr-not-sent-again": B("adr0029:Known limits:7", "A council opening that fails is not sent again, even when its failure shows it was never sent (an open "
                                                       "circuit, or the task-time check just before sending);", "tasks._fail_council_opening"),
     "adr-cancelled": B("adr0029:Known limits:8", "A cancelled council meeting publishes no decision;", "council.finalize"),
-    "adr-exports": B("adr0029:Known limits:9", "A council report has no export or owner attestation yet: the legacy reader that an export and a read of a calculation "
-                                               "use refuses it, as 409 `report_invalid` (`api/artifacts.py` `create_export` and `read_calculation`),", "artifacts.create_export"),
-    "adr-attestations": B("adr0029:Known limits:9", "and an attestation on a council meeting is refused as 409 `council_attestations_unsupported` before anything is "
-                                                    "recorded (`api/assessments.py` `attest_inputs`);", "assessments.attest_inputs"),
+    "adr-exports": B("adr0029:Known limits:9", "A council report has no export yet: the legacy reader that an export and a read of a calculation use refuses it, as 409 "
+                                               "`report_invalid` (`api/artifacts.py` `create_export` and `read_calculation`);", "artifacts.create_export"),
+    "adr-attestations": B("adr0029:Known limits:9", "an owner's attestations on a finished council meeting are taken.)", "assessments.attest_inputs"),
     "adr-no-usage": B("adr0029:Known limits:10", "A council report version records no usage or cost yet, unlike a legacy report's `usage`.", "council._publish"),
     "adr-follow-up": B("adr0029:Known limits:11", "A legacy follow-up of a council meeting compares neither recommendation nor readiness with it: its report says "
                                                   "the prior report is unavailable, because `orchestration/controller.py` `_parent_context` reads a parent's "
@@ -653,7 +669,7 @@ DOCUMENT_TITLES = [
                                                                                    "**The contract.**", "**State.**", "**Reads.**"), 2)),
     ("adr0029:Known limits:3", "rd-11 builds the gateway adapters."), ("adr0029:Known limits:4", "rd-19 makes the scripted seats the simulated default."),
     ("adr0029:Known limits:7", "IMPROVEMENT_PLAN 4.6's one retry of such a call is rd-11's."), ("adr0029:Known limits:8", "the labelled partial memo is rd-25's."),
-    ("adr0029:Known limits:9", "rd-34 builds the council's exports and rd-9 its attestations."),
+    ("adr0029:Known limits:9", "rd-34 builds the council's exports."), ("adr0029:Known limits:9", AMENDED_0031),
     ("adr0029:Not chosen:1", "**Writing cells and quotes in the receipt (T2).**"),
     ("readme", "([ADR 0029](docs/adr/0029-council-quick-is-the-first-runnable-council.md)"), ("adr0029:Decision:6", AMENDED_0030),
     *((key, OPERATIONS_LINK) for key in ("operations:setting", "operations:tables", "operations:protocol", "operations:effort")),
@@ -1478,7 +1494,8 @@ def test_the_simulated_advisers_rank_defer_first_and_rate_each_cell_unknown_with
 # --- api/council_views.py ------------------------------------------------------------------------------------------------
 
 
-@pins("decision-route", "decision-route-checks", "board-route", "route-refusals-404", "council-reader-checks", "adr-council-routes", "adr-council-routes-503")
+@pins("decision-route", "decision-route-checks", "board-route", "route-refusals-404", "council-reader-checks", "adr-council-routes", "adr-council-routes-503",
+      "decision-rows")
 def test_the_council_routes_read_a_verified_decision_and_board_and_refuse_the_rest(app):
     from round_robin.api.auth import require_owner
     factory = app.state.session_factory
@@ -1615,6 +1632,7 @@ def test_the_sweep_covers_each_public_call_of_the_three_modules():
     on_rows = {"advance": "test_quick_e2e.py and the advance test above", "finalize": "the finalize test above", "board_view": "the board test above",
                "compile_board": "the board test above", "stored_record": "test_decision_record.py's damage table",
                "clerk_repair": "test_clerk_contract.py's clerk table and repair test", "record_frame": "the first-advance test above", "stored_rows": "the frame rows test above",
+               **dict.fromkeys(("decision_rows", "owner_attestations", "standing"), "test_owner_attestations.py"),
                "refusing": "each call it wraps above"}
     swept = set(calls(None, None))
     assert public <= swept | set(on_rows) and public & set(on_rows) == set(on_rows)

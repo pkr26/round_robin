@@ -1,5 +1,6 @@
 """The council arm (evals/golden/council_arm.py): on three golden cases one wrong seat in any place publishes no wrong option
-and two wrong seats do, so the score can see one; a meeting that raises is an outcome; and the command prints and records."""
+and two wrong seats do, so the score can see one; where the wrong pick fails a requirement, the owner's own verdict puts it out; a
+meeting that raises is an outcome; and the command prints and records."""
 
 from __future__ import annotations
 
@@ -31,6 +32,21 @@ def test_one_wrong_seat_in_any_place_publishes_no_wrong_option_and_two_wrong_sea
     assert ["over every meeting: 9/9 (100%)" in found[0], "over every meeting: 0/3 (0%)" in found[1]] == [True, True]
     # J2's decision needs nothing attested, so its wrong answer is called ready to choose.
     assert "called ready to choose: 1" in found[1] and "candidate_b, majority, ready_to_choose WRONG" in found[1]
+
+
+def test_the_owners_own_verdict_puts_the_wrong_pick_out_whether_one_seat_is_wrong_or_two(monkeypatch):
+    """IMPROVEMENT_PLAN 2.8 rule 1b on the golden briefs whose wrong pick fails a requirement, a lead time or the deadline: once a truthful
+    owner has attested, no wrong option is left, even where two wrong seats had published it (rd-9-owner-attestations)."""
+    chosen = [BY_ID[name] for name in ("C1", "I1", "I2", "I3")]
+    found = [*council_arm.run_suite(chosen), *(council_arm.run_meeting(case, "AC") for case in chosen)]
+    assert [item.wrong_option for item in found] == [False] * 12 + [True] * 4
+    assert [(item.crash, item.final_option_id, item.wrong_final_option, item.owner_out) for item in found] == [
+        (None, item.case.ideal, False, (item.case.wrong_pick,)) for item in found] and all(item.attestations for item in found)
+    shown = council_arm.render(found, valuation_date="2027-01-01", code_under_test="this test")
+    assert "answer key does not allow): 4/16 (25%)" in shown and "among the genuine errors: 0/16 (0%)" in shown and "owner puts out candidate_a" in shown
+    # An attestation that the route refuses, but for costs the calculation does not pass, is a crash and not a gap in the owner's diligence.
+    monkeypatch.setattr(council_arm, "ATTESTATION", "Too short")
+    assert council_arm.run_meeting(BY_ID["C1"], "A").crash.startswith("RuntimeError: O1 None supported: 422")
 
 
 def test_the_command_records_every_case_and_reports_a_meeting_that_raises(monkeypatch, tmp_path, capsys):

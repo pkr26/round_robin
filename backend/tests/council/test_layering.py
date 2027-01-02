@@ -59,12 +59,15 @@ RULES = {
 }
 #: The legacy byte limits on contributions and packets (providers/base.py), which the Council replaces with token budgets.
 FOOTPRINT = ("contribution_footprint", "MAX_CONTRIBUTION_FOOTPRINT", "MAX_INITIAL_PACKET_BYTES", "MAX_PACKET_BYTES")
-#: The modules of the Council-Quick executor outside the three packages, and the functions this item adds to legacy
-#: modules, with run_view, by their path under round_robin/ and qualified name (rd-7-quick-executor; IMPROVEMENT_PLAN 6 A1.7).
-COUNCIL_MODULES = ("orchestration/council.py", "orchestration/council_store.py", "orchestration/council_steps.py", "api/council_views.py")
+#: The modules of the Council-Quick executor outside the three packages, and the functions added for it to legacy modules,
+#: with run_view, by their path under round_robin/ and qualified name (rd-7-quick-executor, rd-9-owner-attestations;
+#: IMPROVEMENT_PLAN 6 A1.7).
+COUNCIL_MODULES = ("orchestration/council.py", "orchestration/council_store.py", "orchestration/council_steps.py", "orchestration/council_attestations.py",
+                   "api/council_views.py")
 COUNCIL_FUNCTIONS = {"worker/tasks.py": ("council_claim", "_council_adapter", "_opening_claim", "_clerk_claim", "council_receipt", "_fail_council_opening"),
                      "reports/read_adapters.py": ("read_council_report",),
                      "api/events.py": ("council_run", "council_validity", "_certified", "_report_readiness", "current_report_row", "run_view"),
+                     "api/assessments.py": ("_readable_run", "_council_page", "_attest_council"),
                      "api/preflight.py": ("council_configuration", "configuration_for", "pinned_depth", "council_input_error"),
                      "providers/http.py": ("HTTPProvider._council_payload", "HTTPProvider._body"), "schemas/application.py": ("PreflightRequest.council_pair",)}
 

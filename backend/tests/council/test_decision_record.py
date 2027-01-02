@@ -71,6 +71,14 @@ def meeting(tops: str, cells=(), *, criteria=(LABELS, SOFTWARE), a=(), b=(), unk
     return frame, board([seat(letter, RANKINGS.get(top)) for letter, top in zip("ABCDE", tops)], cells, **board_parts)
 
 
+def overturned():
+    """Every seat fails Amber on K1 and calls that decisive, and the owner attests that Amber passes; Cobalt, the choice, is open on each of three
+    must-haves."""
+    frame, made = meeting("BBB", agree("ABC", O1, "K1", "fail", handles=("E1",)), criteria=(LABELS, criterion("K2", 2, "Prints in the cold"), criterion("K3", 3, "Ships this month")),
+                          attestations=[attest(O1, "K1")])
+    return frame, board([seat(item.letter, item.position.ranking, decisive=((O1, "K1"),)) for item in made.seats], made.cells, attestations=made.attestations)
+
+
 def sections(frame, made, quotes=()) -> dict:
     return recorded(frame, made, quotes, pack=build_pack(frame, DOCUMENTS, valuation_date=VALUATION)).body()["sections"]
 
@@ -191,6 +199,12 @@ SENTENCES = {
                              "An uninvolved verification of the cited passages: Cobalt Systems: whether it meets “Prints 4-inch labels” is contested: seat A read it as "
                              "met and seat C as failed, each on evidence that counts."],
             "questions": ["Can you confirm whether Cobalt Systems meets “Prints 4-inch labels”?"]}),
+    "a decisive reading that the owner overturned, ahead of three open must-haves": (overturned(), (), {
+        "next_actions": ["Reconvene the advisers with the owner's attestation: The owner's attestation on Amber Supply, “Prints 4-inch labels”, overturns the reading seats A, B "
+                         "and C cited as decisive for their ranking.",
+                         *(f"A document from its own party or a neutral source, or the owner's attestation: Cobalt Systems: no reading that counts settles whether it meets “{label}”."
+                           for label in ("Prints 4-inch labels", "Prints in the cold", "Ships this month"))],
+        "questions": [f"Can you confirm whether Cobalt Systems meets “{label}”?" for label in ("Prints 4-inch labels", "Prints in the cold", "Ships this month")]}),
     "unknowns: the owner's, one that two seats share and that tries to close its quotation marks, and one that repeats the owner's": (
         meeting("BBB", unknowns=[Unknown("U1", "Will the lease be signed before March?", True), Unknown("U2", "Is the counter wide enough?", False, O2)],
                 attestations=[attest(O2, "K1")]),
@@ -229,6 +243,7 @@ def test_each_sentence_cites_what_it_rests_on_and_the_record_names_each_cited_so
     given = sections(frame, board(made.seats, attestations=made.attestations, unknowns=SHARED))
     # Each text once, with the handles of every seat and cell it concerns.
     assert [item["cites"] for item in given["next_actions"]] == [[], [O2, "B", O1], ["A", O2, "C", "K2"], ["B"]]
+    assert sections(*overturned())["next_actions"][0]["cites"] == [O1, "K1"]
 
 
 #: A change to the three seats' readings of Cobalt on K1 or to seat A's quote of it, and the quote the sentence then shows.
@@ -283,6 +298,24 @@ def test_the_other_sections_hold_what_the_board_and_the_decision_hold():
                                   {"seat": "C", "option": O2, "criterion": "K3", "claim": "pass", "words": "C reads O2/K3 as pass", "quotes": [],
                                    "why": "a budget is settled only by the calculation or the owner's attestation"}]
     assert [(item["option"], item["rule"]) for item in given["eliminated"]] == [(O1, "1a")] and given["minority"] == given["cruxes"] == []
+    assert given["attestations"] == []
+    # Each verdict of the owner, in the Frame's order: a counted reading on the other side is kept beside it, one that does not count stays
+    # set aside, and an unknown about its cell is listed there and asked no more. One that names no option is asked until every option is attested.
+    asked = [KnownUnknown("A-U1", "How wide Amber prints.", "A", O1, "K1"), KnownUnknown("B-U1", "Who checks the labels.", "B", None, "K1")]
+    frame, made = meeting("BBA", (reading("A", O1, "K1", "pass", handles=("E1",)), reading("B", O1, "K1", "pass", evidence="unverified"), reading("C", O1, "K1", "fail", handles=("E1",))),
+                          attestations=[attest(O2, "K1", valid_until=VALUATION), attest(O1, "K1", "fail")], unknowns=[Unknown("U1", "Is the head wide enough?", False, O1, "K1")])
+    given = sections(frame, board(made.seats, made.cells, attestations=made.attestations, unknowns=asked), [quote("A", O1, "K1", "E1", "labels up to 3 inches wide")])
+    head, width = {"seat": None, "text": "Is the head wide enough?"}, {"seat": "A", "text": "How wide Amber prints."}
+    checks = {"seat": "B", "text": "Who checks the labels."}
+    claim = {"seat": "A", "option": O1, "criterion": "K1", "claim": "pass", "words": "A reads O1/K1 as pass",
+             "quotes": [{"handle": "E1", "text": "labels up to 3 inches wide", "outcome": "verified"}]}
+    assert given["attestations"] == [
+        {"option": O1, "criterion": "K1", "verdict": "fail", "statement": "Owner: O1 fail K1", "valid_until": None, "against": [claim], "answers": [head, width]},
+        {"option": O2, "criterion": "K1", "verdict": "pass", "statement": "Owner: O2 pass K1", "valid_until": VALUATION.isoformat(), "against": [], "answers": []}]
+    assert [(item["seat"], item["why"]) for item in given["set_aside"]] == [("B", "raised without evidence")]
+    assert texts(given, "next_actions") == ["Find out what seat B could not: “Who checks the labels.”"]
+    given = sections(frame, board(made.seats, made.cells, attestations=[*made.attestations, attest(O3, "K1")], unknowns=asked))
+    assert [item["answers"] for item in given["attestations"]] == [[head, width, checks], [checks], [checks]] and given["next_actions"] == []
     frame, made = meeting("BBA-")
     given = sections(frame, board([*made.seats[:2], seat("C", RANKINGS["A"], statement=words), made.seats[3]]))
     assert given["minority"] == [{"seat": "C", "lens": "Fit & alternatives", "top": O1, "statement": words}]
@@ -337,7 +370,7 @@ def test_a_section_that_fails_is_null_and_named_and_a_record_past_its_limit_lose
     whole = record.body()
     sizes = {name: len(json.dumps(section, ensure_ascii=False)) for name, section in whole["sections"].items()}
     order = sorted(sizes, key=lambda name: -sizes[name])
-    assert missing == {} and list(whole["sections"]) == sorted(SECTIONS) and len(SECTIONS) == 13
+    assert missing == {} and list(whole["sections"]) == sorted(SECTIONS) and len(SECTIONS) == 14
     cut, missing, _ = built(frame, made, quotes, limit=len(record.document) - 1)
     assert missing == {order[0]: "too large"} and cut.body()["sections"] == {**whole["sections"], order[0]: None} and cut.body()["degraded"] == [order[0]]
     bare, missing, _ = built(frame, made, quotes, limit=len(json.dumps(whole["decision"], ensure_ascii=False)) + 1_000)

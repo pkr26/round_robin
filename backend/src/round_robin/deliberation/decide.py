@@ -17,7 +17,8 @@ order change nothing but the Board's hash. It applies the plan's rules in order:
    the calculation to settle the budget as passed, while the owner's "not applicable" takes the option out of the
    budget), none of its must-haves is contested or rests on one seat's reading, no owner attestation overturns a
    reading a voting seat cited as decisive, the criteria cross-check agrees, no known unknown that bears on the choice
-   remains, and every dated input it rests on is current; readiness never changes the vote;
+   remains (one about a criterion on which the owner has attested the option no longer does), and every dated input it
+   rests on is current; readiness never changes the vote;
 7. the lean, for display only (deliberation/board.py ``lean_ranges``);
 8. what would change: each open must-have cell (contested, one seat's reading, or unknown) of an option still in the
    running, and each must-have budget of such an option on which the owner's attestation is "pass" while the calculator
@@ -54,13 +55,13 @@ cell in the matrix is not open or, settled as met, would leave the owner's ranke
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
 
-from round_robin.decision.readiness import (QuoteLine, council_freshness, council_readiness, expired_sources, frame_quote_lines)
+from round_robin.decision.readiness import (QuoteLine, answered, council_freshness, council_readiness, expired_sources, frame_quote_lines)
 from round_robin.deliberation.board import (EXPIRED_SET_ASIDE, Aggregate, Board, InvalidBoard, aggregate, board_sha256, canonical, check_board,
                                             lean_ranges, satisfied, seats_phrase, set_aside)
 from round_robin.deliberation.eliminate import (CostCheck, Elimination, amount, cost_checks, eliminations, excerpt, sentence,
@@ -328,11 +329,22 @@ def _cruxes(frame: Frame, board: Board, basis: _Basis, vote: Vote,
 CELL_KINDS = ("contested", "single", "unknown")
 
 
+def _attested(board: Board) -> frozenset[tuple[str, str]]:
+    """The cells of the owner's verdicts, each an option and a criterion."""
+    return frozenset((item.option, item.criterion) for item in board.attestations)
+
+
+def _open_unknowns(frame: Frame, board: Board, unknowns: Iterable) -> list:
+    """``unknowns`` without those the owner has answered (decision/readiness.py ``answered``)."""
+    attested = _attested(board)
+    return [item for item in unknowns if not answered(attested, frame, item.option, item.criterion)]
+
+
 def _first_question(frame: Frame, board: Board, cruxes: tuple[Crux, ...]) -> str | None:
     """The question a needs_evidence status leads with: the first decisive Frame unknown, else the seats' first known
-    unknown by ID, else the first cell crux."""
-    owner = [item.text for item in frame.unknowns if item.decisive]
-    seats = [item.text for item in sorted(board.unknowns, key=lambda item: item.id)]
+    unknown by ID, each that the owner has not answered (``_open_unknowns``), else the first cell crux."""
+    owner = [item.text for item in _open_unknowns(frame, board, frame.unknowns) if item.decisive]
+    seats = [item.text for item in sorted(_open_unknowns(frame, board, board.unknowns), key=lambda item: item.id)]
     cells = [crux.text for crux in cruxes if crux.kind in CELL_KINDS]
     return next(iter([*owner, *seats, *cells]), None)
 
@@ -379,12 +391,17 @@ def _gate(frame: Frame, basis: _Basis, chosen: str, cruxes: tuple[Crux, ...]) ->
 
 
 def _known_unknowns(frame: Frame, board: Board, chosen: str) -> list[str]:
-    """The decisive Frame unknowns and the seats' known unknowns on the chosen option or on no option: each is a condition,
-    never a further round. A seat's known unknown counts whichever seat raised it, an assigned advocate or a seat without a
-    final position included: it is information, never a vote (deliberation/board.py)."""
-    owner = [f"Unknown {item.id}: {item.text}" for item in frame.unknowns if item.decisive and item.option in (None, chosen)]
-    seats = [f"Known unknown ({seats_phrase([item.raised_by])}): {item.text}" for item in sorted(board.unknowns, key=lambda item: item.id)
-             if item.option in (None, chosen)]
+    """The decisive Frame unknowns and the seats' known unknowns on the chosen option or on no option, but for one about a
+    criterion on which the owner has attested the chosen option, even while it is still asked for another option
+    (``_open_unknowns``): each is a condition, never a further round. A seat's known unknown counts whichever seat raised it, an
+    assigned advocate or a seat without a final position included: it is information, never a vote (deliberation/board.py)."""
+    attested = _attested(board)
+
+    def bears(item) -> bool:
+        return item.option in (None, chosen) and (chosen, item.criterion) not in attested
+
+    owner = [f"Unknown {item.id}: {item.text}" for item in frame.unknowns if item.decisive and bears(item)]
+    seats = [f"Known unknown ({seats_phrase([item.raised_by])}): {item.text}" for item in sorted(board.unknowns, key=lambda item: item.id) if bears(item)]
     return [*owner, *seats]
 
 
@@ -495,10 +512,11 @@ def _readiness(frame: Frame, board: Board, basis: _Basis, vote: Vote, cruxes: tu
 
 
 def _next_evidence(frame: Frame, board: Board, cruxes: tuple[Crux, ...]) -> tuple[str, ...]:
-    """The next evidence: for each cell crux what would settle it, then every Frame unknown and every seat's known
-    unknown."""
+    """The next evidence: for each cell crux what would settle it, then every Frame unknown and every seat's known unknown
+    that the owner has not answered (``_open_unknowns``)."""
     cells = [f"{sentence(crux.settle)}: {crux.text}" for crux in cruxes if crux.kind in CELL_KINDS]
-    return (*cells, *(item.text for item in frame.unknowns), *(item.text for item in sorted(board.unknowns, key=lambda item: item.id)))
+    seats = sorted(_open_unknowns(frame, board, board.unknowns), key=lambda item: item.id)
+    return (*cells, *(item.text for item in _open_unknowns(frame, board, frame.unknowns)), *(item.text for item in seats))
 
 
 def _minority(board: Board, vote: Vote) -> tuple[Dissent, ...]:

@@ -444,7 +444,7 @@ def test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_sh
         frame, pack = state.frame, state.pack
         texts, records = many_answers(frame, pack)
         drain(factory, answers(texts))
-        view = client.get(f"/api/runs/{run_id}/board").json()
+        view, set_aside = client.get(f"/api/runs/{run_id}/board").json(), client.get(f"/api/runs/{run_id}/decision").json()["sections"]["set_aside"]
     by = steps(factory, run_id)
     assert {letter: step.status for letter, step in by.items()} == {letter: "succeeded" for letter in "ABC"}
     # Each seat's salvage record is the one deliberation/salvage.py gives its text; each unsupported path and each
@@ -502,6 +502,9 @@ def test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_sh
             for item in view["board"]["cells"]] == [(*key, value[0], value[4], value[3], value[1], value[2]) for key, value in sorted(cells.items())]
     assert [(item["seat"], item["option"], item["criterion"], item["handle"], item["text"], item["outcome"]) for item in view["quotes"]] == \
            [quotes[key] for key in sorted(quotes)]
+    # The decision record tells each reading that does not count with the quotes its opening gave, in their order.
+    told = {(item["seat"], item["option"], item["criterion"]): [(quote["handle"], quote["text"], quote["outcome"]) for quote in item["quotes"]] for item in set_aside}
+    assert told == {key: [quote[3:] for quote in quotes.values() if quote[:3] == key] for key in told} and len(told[("B", "O1", "K3")]) > 1
     # stored_rows reads only this run's rows, in the orders its docstring names.
     assert [(row.seat_id, row.round, row.option_id, row.criterion_id) for row in rows] == [(key[0], 1, key[1], key[2]) for key in sorted(cells)]
     assert [(row.seat_id, row.round, row.rank, row.alternative) for row in positions] == \
@@ -653,8 +656,8 @@ def test_the_decision_record_is_these_bytes_and_its_events_and_row_name_what_it_
     decision = decide(state.frame, board, valuation_date=state.valuation_date)
     # The sections, one for each that decision/build.py builds, are pinned by test_decision_record.py.
     sections = json.loads(row.record)["sections"]
-    assert set(sections) == {"headline", "positions", "lean", "minority", "eliminated", "conditions", "cruxes", "set_aside", "reasons", "what_would_change", "next_actions",
-                             "questions", "sources"} and None not in sections.values()
+    assert set(sections) == {"headline", "positions", "lean", "minority", "eliminated", "conditions", "cruxes", "set_aside", "attestations", "reasons", "what_would_change",
+                             "next_actions", "questions", "sources"} and None not in sections.values()
     expected = json.dumps({"record_schema": "decision-record-v1", "spec": dict(QUICK.pin), "valuation_date": state.valuation_date.isoformat(),
                            "valuation_timezone": "America/Phoenix", "decision": to_json(decision), "board_sha256": board_sha256(board), "computed_from_step_ids": ids,
                            "sections": sections, "degraded": []}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)

@@ -767,6 +767,49 @@ def test_a_known_unknown_counts_whichever_seat_raised_it_and_never_votes():
     assert (decision.outcome, decision.readiness, decision.next_evidence) == (("consensus", O1), "ready_to_choose", (question,))
 
 
+#: An unknown by the option and the criterion it names, and what is left of it once the owner has attested these options on K2: whether
+#: it is a condition of choosing O1, and whether it is still next evidence.
+ANSWERED = {
+    (O1, "K2"): {(): (True, True), (O1,): (False, False), (O2,): (True, True)},
+    (O2, "K2"): {(): (False, True), (O1,): (False, True), (O2,): (False, False)},
+    (None, "K2"): {(): (True, True), (O1,): (False, True), (O2,): (True, True), (O1, O2): (False, True), (O1, O2, O3): (False, False)},
+    (O1, None): {(): (True, True), (O1,): (True, True), (O2,): (True, True), (O1, O2, O3): (True, True)}}
+
+
+def test_an_unknown_is_answered_once_the_owner_attests_what_it_is_about():
+    """A seat's unknown or the owner's own, and any verdict: the owner's word on the chosen option's criterion lifts the condition, and
+    the question is no longer asked once each option it is about is attested: the one it names or, when it names none, every option,
+    the baseline included. One that names no criterion is answered by no attestation."""
+    text, criteria = "Whether it works with our software", (TWO[0], criterion("K2", 2, "Works with our shipping software", must=False))
+    seats, found = [seat(letter, (O1, O2, DEFER, O3)) for letter in "ABC"], {}
+    for about, rows in ANSWERED.items():
+        for attested in rows:
+            for verdict in ("pass", "not_applicable", "fail") if attested else (None,):
+                given = [attest(O1, "K1"), *(attest(option_id, "K2", verdict) for option_id in attested)]
+                seen = [decide(make_frame(three_options(), criteria), board(seats, attestations=given, unknowns=[KnownUnknown("A-U1", text, "A", *about)]), valuation_date=VALUATION),
+                        decide(make_frame(three_options(), criteria, unknowns=[Unknown("U1", text, True, *about)]), board(seats, attestations=given), valuation_date=VALUATION)]
+                found[(about, attested, verdict)] = [(any(text in item for item in decision.conditions), any(text in item for item in decision.reasons),
+                                                      text in decision.next_evidence) for decision in seen]
+                if (about, attested, verdict) == ((O1, "K2"), (O1,), "pass"):
+                    assert [(decision.readiness, decision.reasons) for decision in seen] == [("ready_to_choose", (READY_REASON,))] * 2
+    assert found == {key: [(condition, condition, evidence)] * 2 for key in found for condition, evidence in [ANSWERED[key[0]][key[1]]]} and len(found) == 37
+
+
+def test_a_meeting_that_needs_evidence_leads_with_the_first_question_the_owner_has_not_answered():
+    amber, cobalt = "Does Amber print 4-inch labels?", "Does Cobalt work with our software?"
+    each, lease = "Which of them work with our software?", "When does the lease end?"
+    frame = make_frame(three_options(), TWO, unknowns=[Unknown("U1", amber, True, O1, "K1")])
+    seats = [seat("A", (DEFER, O1, O2, O3)), seat("B", (DEFER, O2, O1, O3)), seat("C", (O1, DEFER, O2, O3))]
+    unknowns = [KnownUnknown("A-U1", cobalt, "A", O2, "K2"), KnownUnknown("A-U2", each, "A", None, "K2"), KnownUnknown("B-U1", lease, "B")]
+    given, leads = [], []
+    for attested in ((), (O1, "K1"), (O2, "K2"), (O1, "K2"), (O3, "K2")):
+        given += [attest(*attested)] if attested else []
+        decision = decide(frame, board(seats, attestations=given, unknowns=unknowns), valuation_date=VALUATION)
+        assert decision.status == "needs_evidence"
+        leads.append(decision.reasons[0].partition(" The question to settle first: ")[2])
+    assert leads == [amber, cobalt, each, each, lease]
+
+
 def test_an_incomplete_quote_whose_highest_total_equals_the_budget_passes_it():
     """Amber's USD 3,000 upfront line, with a loyalty discount still open: its highest possible total is exactly the
     USD 3,000 budget, which it is within."""

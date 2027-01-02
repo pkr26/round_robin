@@ -279,6 +279,9 @@ def test_the_backfill_leaves_unsealed_only_what_it_cannot_decode(factory, tmp_pa
         assert _answer(answers[name]) == (503, "saved_result_unavailable"), (name, answers[name].text[:300])
     for name in sorted({"export", "calculation"} - loaded):
         assert _answer(answers[name]) == (409, "report_invalid"), (name, answers[name].text[:300])
+    if kind == "cited_passage" and "assessments" not in loaded:
+        # The page of the owner's attestations refuses a passage it cannot decode as the report's own reader refuses the report.
+        assert _answer(answers["assessments"]) == (503, "saved_result_unavailable"), answers["assessments"].text[:300]
     if "run" not in loaded:
         # The run stays readable, without a readiness taken from the report it can no longer trust.
         assert answers["run"].status_code == 200 and answers["run"].json()["readiness"] is None, answers["run"].text[:300]

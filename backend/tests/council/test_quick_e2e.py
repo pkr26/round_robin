@@ -457,7 +457,7 @@ def test_start_refuses_a_council_preflight_once_the_setting_is_off_or_its_pin_is
     assert (stale.status_code, stale.json()["error"]["code"]) == (409, "preflight_stale")
 
 
-@pins("council-run-view", "adr-exports", "adr-attestations", "adr-report-routes-409")
+@pins("council-run-view", "adr-exports", "adr-report-routes-409")
 def test_the_legacy_readers_keep_off_a_council_report_and_the_council_reader_off_a_legacy_one(app, client):
     from round_robin.reports.read_adapters import UnreadableReport, read_council_report
     factory = app.state.session_factory
@@ -469,18 +469,18 @@ def test_the_legacy_readers_keep_off_a_council_report_and_the_council_reader_off
         report_id = session.scalar(select(ReportVersion.id).where(ReportVersion.run_id == run["id"]))
     exported = client.post(f"/api/runs/{run['id']}/exports", json={"command_id": "bf0c7f7e-6d8d-4f6b-9d10-2b4b2a1a1a1a", "report_id": report_id, "format": "json"})
     assert exported.status_code == 409 and exported.json()["error"]["code"] == "report_invalid"
-    attested = client.post(f"/api/runs/{run['id']}/assessments", json={"command_id": "cf0c7f7e-6d8d-4f6b-9d10-2b4b2a1a1a1a", "expected_run_version": 1,
-                                                                     "target_type": "option_costs", "option_id": "option_a", "target_hash": "0" * 64,
-                                                                     "reference_ids": ["evidence_x"], "result": "supported",
-                                                                     "attestation": "I confirm these quote lines are current."})
-    assert attested.status_code == 409 and attested.json()["error"]["code"] == "council_attestations_unsupported"
-    # The refusal is a council run's: a legacy run's attestation is answered by the legacy checks.
-    legacy_attested = client.post(f"/api/runs/{legacy['id']}/assessments", json={"command_id": "df0c7f7e-6d8d-4f6b-9d10-2b4b2a1a1a1a",
-                                                                               "expected_run_version": client.get(f"/api/runs/{legacy['id']}").json()["version"],
-                                                                               "target_type": "option_costs", "option_id": "option_a", "target_hash": "0" * 64,
-                                                                               "reference_ids": ["evidence_x"], "result": "supported",
-                                                                               "attestation": "I confirm these quote lines are current."})
-    assert legacy_attested.status_code != 201 and legacy_attested.json()["error"]["code"] != "council_attestations_unsupported"
+    # The brief's own option IDs name a legacy run's targets, and a Frame's handles a council run's (orchestration/council_attestations.py).
+    def attested(run_id: str, number: int, **changes) -> tuple:
+        answer = client.post(f"/api/runs/{run_id}/assessments", json={"command_id": f"{number}f0c7f7e-6d8d-4f6b-9d10-2b4b2a1a1a1a",
+                                                                      "expected_run_version": client.get(f"/api/runs/{run_id}").json()["version"],
+                                                                      "target_type": "option_costs", "option_id": "option_a", "target_hash": "0" * 64,
+                                                                      "reference_ids": ["evidence_x"], "result": "supported",
+                                                                      "attestation": "I confirm these quote lines are current.", **changes})
+        return answer.status_code, answer.json()["error"]["code"]
+
+    handles = {"option_id": "O1", "reference_ids": []}
+    assert [attested(run["id"], 1), attested(run["id"], 2, **handles), attested(legacy["id"], 3), attested(legacy["id"], 4, **handles)] == [
+        (409, "assessment_scope_invalid"), (409, "assessment_target_changed"), (409, "assessment_target_changed"), (409, "assessment_scope_invalid")]
     with factory() as session:
         assert "evidence_assessments" not in session.get(Run, run["id"]).configuration
     with factory() as session:

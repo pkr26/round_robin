@@ -708,8 +708,8 @@ def council_decision(app, brief: dict, day: date, readings: tuple = ()) -> tuple
 
 
 def a_ready_council_decision_expires_and_its_deadline_is_checked(app, monkeypatch) -> None:
-    """prior-audit-recheck-a-1 on the council path. The deadline is a must-have that no council route lets the owner attest
-    yet, so that decision is conditional on each of the three days, and only the day after names a passed deadline."""
+    """prior-audit-recheck-a-1 on the council path. The owner attests nothing on the deadline, a must-have, so that decision is
+    conditional on each of the three days, and only the day after names a passed deadline."""
     start = date(2026, 11, 29)
     run_id, ready = council_decision(app, attested_brief(hard_requirements=[]), start)
     assert (ready["recommended"], ready["readiness"]) == ("O1", "ready_to_choose")

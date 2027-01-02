@@ -14,9 +14,9 @@
   sorted and unique when the cell is built, so their order changes neither the Decision nor ``board_sha256``.
 - A **verification** is an uninvolved verifier's ruling on one reading of a cell (IMPROVEMENT_PLAN 2.4, R4).
 - An **owner attestation** is the owner's verdict on a cell. It is authoritative within its scope (2.10).
-- A **known unknown** is something a seat marked as unknown; it becomes a next-evidence item, and a condition of a
-  choice it bears on, never a round (2.7, ``condition``). It counts whichever seat raised it, an assigned advocate or a
-  seat without a final position included: it is information, never a vote.
+- A **known unknown** is something a seat marked as unknown: next evidence, and a condition of a choice it bears on, never
+  a round (2.7, ``condition``), each until the owner's attestations end it (deliberation/decide.py). It counts whichever
+  seat raised it, an assigned advocate or a seat without a final position included: it is information, never a vote.
 - **Text**: each part takes its text, names, letters, handles and words only as a str whose type is str itself, not a
   subclass of str such as a str enumeration, and refuses a NUL character or a surrogate code point (domain/frame.py
   ``storable``) in its free text and in the options, criteria, parties and alternatives it names.

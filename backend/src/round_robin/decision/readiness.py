@@ -36,8 +36,8 @@ binds an expired quote to its own option, so renewing it changes only that optio
   valuation date exactly when a lapse is a condition.
 
 ``council_readiness`` maps the decision's choice, the conditions decide() gathers and the freshness notes to a readiness
-value and its reasons. This module imports the domain layer and the core it re-exports, and never the deliberation
-layer (backend/tests/council/test_layering.py).
+value and its reasons. ``answered`` says when the owner's attestations have answered an unknown. This module imports the
+domain layer and the core it re-exports, and never the deliberation layer (backend/tests/council/test_layering.py).
 """
 
 from __future__ import annotations
@@ -216,6 +216,15 @@ def council_freshness(*, valuation_date: date, recorded_on: date, deadline: date
 def decision_valid_through(dates: Iterable[date]) -> date | None:
     """The earliest of the dates the decision rests on, or None when nothing bounds it."""
     return min(dates, default=None)
+
+
+def answered(attested: Collection[tuple[str, str]], frame: Frame, option: str | None, criterion: str | None) -> bool:
+    """Whether the owner has answered an unknown that names ``option`` and ``criterion``; ``attested`` holds the cells (option,
+    criterion) of the owner's verdicts. The unknown is about the option it names or, when it names none, about every option
+    of the Frame, one that is out included, and it is answered once each of them is attested on its criterion, with any
+    verdict. One that names no criterion is about none, so no attestation answers it. deliberation/decide.py and
+    decision/build.py both read the rule here, so that a decision and its record ask the same questions."""
+    return all((item, criterion) in attested for item in (frame.option_ids if option is None else (option,)))
 
 
 def council_readiness(*, chosen: str | None, no_feasible: bool, lead: Sequence[str], conditions: Sequence[str],

@@ -2997,9 +2997,9 @@
       "severity": "high",
       "class": "b",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_decisions.py::test_an_owner_attested_fail_removes_the_recommendation",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_owner_attestations.py::test_an_owners_fail_eliminates_the_recommended_option_though_every_seat_said_pass",
+      "legacy_check": "backend/tests/register/test_register_decisions.py::test_an_owner_attested_fail_removes_the_recommendation",
       "probes": [
         "probes/audit/verify/calculation-readiness-3/probe_asymmetry.out",
         "probes/audit/verify/calculation-readiness-3/probe_asymmetry.py",
@@ -3013,10 +3013,10 @@
       "location": "backend/src/round_robin/orchestration/reporting.py:193",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base a003990: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: 'The owner's 'fail' attestation is published as unknown/disputed and the failing option stays recommended'. Superseded by the council path of rd-9-owner-attestations (docs/adr/0031-the-owners-attestation-decides-its-cell-and-the-decision-is-computed-again.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. The owner's verdict settles its cell there, whatever the advisers read, and a 'fail' on a must-have eliminates the option (board-decision-v2 rule 1b). The linked check decides golden case C1 with three seats that all read Shopline's Square connection as met: after the owner's 'fail' through the real route, version 2 eliminates Shopline and recommends StockSync 3-0, the record keeps each seat's claim, words and quote beside the owner's verdict, and version 1 stays as published. The legacy code is not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-9-owner-attestations",
-      "closed_by": null,
+      "closed_by": "rd-9-owner-attestations",
       "notes": null
     },
     {
@@ -3554,9 +3554,9 @@
       "severity": "high",
       "class": "b (class assigned by Claude; confirm)",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_decisions.py::test_an_owner_attested_pass_beats_a_model_fail",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_owner_attestations.py::test_an_owners_pass_clears_an_option_every_seat_failed_and_its_rival_is_not_called_ready",
+      "legacy_check": "backend/tests/register/test_register_decisions.py::test_an_owner_attested_pass_beats_a_model_fail",
       "probes": [
         "probes/audit/gaps2/decision-quality/aggregate.out",
         "probes/audit/gaps2/decision-quality/aggregate.py",
@@ -3577,11 +3577,11 @@
       "location": "backend/src/round_robin/orchestration/reporting.py:193",
       "audit_status": "gap-round (verified by its own probes)",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base a003990: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: 'The dearer rival is certified ready_to_choose although the owner attested that the cheaper option passes'. Superseded by the council path of rd-9-owner-attestations (docs/adr/0031-the-owners-attestation-decides-its-cell-and-the-decision-is-computed-again.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. An owner's verdict that overturns a reading an adviser marked decisive keeps every choice from being ready there, and the first next step is to reconvene the advisers. The linked check decides golden case C3 with three seats that all fail Shopline on two shops, marked decisive; seat B also asks about Shopline on two shops, and seat C about every option. After the owner's 'pass', Shopline passes and is back in the running, StockSync stays the choice but is conditional although the owner attested all of it, and seat B's question is not asked again. Seat C's leaves the next steps once the owner has attested every option, and both return when the verdict on Shopline is taken back. The legacy code is not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-9-owner-attestations",
-      "closed_by": null,
-      "notes": null
+      "closed_by": "rd-9-owner-attestations",
+      "notes": "The overturn is a crux only when the adviser marked its reading decisive, as the redesign note's second clarification says. An overturned failure that no seat marked raises none, although it had put the option out; a sounder rule is left to a later version of board-decision (docs/adr/0031, Known limits)."
     },
     {
       "id": "gap-decision-quality-5",
@@ -7807,8 +7807,8 @@
       "severity": "medium",
       "class": "b",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_owner_attestations.py::test_an_attestation_on_a_fenced_or_damaged_meeting_is_refused_and_saves_nothing",
       "legacy_check": null,
       "probes": [
         "probes/audit/side/units/reuse-lineage-assessments/probes/probe2_attest_bypasses_integrity_fence.py",
@@ -7819,10 +7819,10 @@
       "location": "backend/src/round_robin/api/assessments.py:124",
       "audit_status": "confirmed",
       "theme": "T7 Product surface: UI, exports, onboarding, follow-ups",
-      "evidence": null,
+      "evidence": "Reproduced at the item's base a003990: python .rr-probes/run_kit_probe.py <kit>/probes/audit/side/units/reuse-lineage-assessments/probes/probe2_attest_bypasses_integrity_fence.py, which runs the kit probe unchanged on a harness module rebuilt from the repository's own parts, prints '[A] POST attestation -> 201' for a run fenced as invalid_frozen_inputs, whose new report then has three comparison rows and a readiness, and '[B] POST attestation -> 500 Internal Server Error' for one fenced as discussion_integrity_failed. Superseded by the council path of rd-9-owner-attestations (docs/adr/0031-the-owners-attestation-decides-its-cell-and-the-decision-is-computed-again.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. An attestation there verifies what is stored as a publication does, and refuses with 409 and command_outcome not_committed: council_run_fenced when a flag, the ledger or the published stop reason fences the run, and council_state_unverified when stored state does not decode or fit together. The linked check damages one finished meeting in 25 ways and ends another on a changed packet; each attestation is refused with its typed answer and saves nothing. The legacy route still behaves as the probe found.",
       "live_check": null,
       "item_key": "rd-9-owner-attestations",
-      "closed_by": null,
+      "closed_by": "rd-9-owner-attestations",
       "notes": null
     },
     {
@@ -7908,8 +7908,8 @@
       "severity": "medium",
       "class": "b",
       "fix_order": null,
-      "status": "needs-port",
-      "test": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_owner_attestations.py::test_a_mistaken_costs_complete_is_withdrawn_or_replaced_the_same_day",
       "legacy_check": null,
       "probes": [
         "probes/audit/side/units/reuse-lineage-assessments/probes/probe5_cost_attestation_withdrawal.out",
@@ -7920,10 +7920,10 @@
       "location": "backend/src/round_robin/api/assessments.py:97",
       "audit_status": "confirmed",
       "theme": "T7 Product surface: UI, exports, onboarding, follow-ups",
-      "evidence": null,
+      "evidence": "Reproduced at the item's base a003990: python .rr-probes/run_kit_probe.py <kit>/probes/audit/side/units/reuse-lineage-assessments/probes/probe5_cost_attestation_withdrawal.py, which runs the kit probe unchanged on a harness module rebuilt from the repository's own parts, prints 'withdraw with result='unknown' -> 409 assessment_cost_incomplete', and the same for 'fail' and 'not_applicable'. Superseded by the council path of rd-9-owner-attestations (docs/adr/0031-the-owners-attestation-decides-its-cell-and-the-decision-is-computed-again.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. 'Costs complete' is the owner's pass on the budget there, and the newest verdict on a cell stands: 'unknown' takes it back, and a verdict on the budget criterion replaces it. The linked check withdraws and replaces it on the same day: each time the recomputed decision counts the costs as the owner's newest word leaves them, and the history keeps each receipt with the one it follows. The legacy route still behaves as the probe found.",
       "live_check": null,
       "item_key": "rd-9-owner-attestations",
-      "closed_by": null,
+      "closed_by": "rd-9-owner-attestations",
       "notes": null
     },
     {

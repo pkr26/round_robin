@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "entry": "reuse-lineage-assessments-7",
+  "status": "superseded-by-redesign",
+  "test": "backend/tests/council/test_owner_attestations.py::test_a_mistaken_costs_complete_is_withdrawn_or_replaced_the_same_day",
+  "legacy_check": null,
+  "closed_by": "rd-9-owner-attestations",
+  "inputs": {
+    "sha256": "4cd6496a6ca93b4732e0024d04427895ae1d954027712aa1c536fba051074378",
+    "files": 1408
+  },
+  "recorded_at": "2027-01-02T06:27:22+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/council/test_owner_attestations.py::test_a_mistaken_costs_complete_is_withdrawn_or_replaced_the_same_day"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-02T06:27:18+00:00",
+      "seconds": 2.243,
+      "nodes": {
+        "backend/tests/council/test_owner_attestations.py::test_a_mistaken_costs_complete_is_withdrawn_or_replaced_the_same_day": "passed"
+      },
+      "files": {},
+      "output_sha256": "67c44024bac0e04a123c378e0b9066fb56c7891356921e4e2df2c23cef79b228",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (36 expected-failure, 1 requires-live-conformance, 227 needs-port, 55 needs-reproduction, 32 passing, 18 superseded-by-redesign); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 9\n1 passed, 2 warnings in 1.92s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "withdraw with result='unknown' -> 409 assessment_cost_incomplete",
+        "<kit>/probes/audit/side/units/reuse-lineage-assessments/probes/probe5_cost_attestation_withdrawal.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-02T06:27:21+00:00",
+      "seconds": 1.648,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "0bb07441cd48051ac61f8e9a09edd78c2a28a2f439cbe9db4e70e8f8f58b1025",
+        "<kit>/probes/audit/side/units/reuse-lineage-assessments/probes/probe5_cost_attestation_withdrawal.py": "8db7155db71a5f2f90c7dcd760f25528d27aa2b50620ccf455370d2743baf3cd"
+      },
+      "output_sha256": "e66efc245642ab8e8aaecd3af7f2d6d0835eb98e5ddf8f1305127186f6086236",
+      "output_tail": "<repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\n<repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\nrun_kit_probe: the probe itself exited 0\nattest costs complete -> 201 | report (version, option A cost dependency, scoped_cost_support): {'report_version': 2, 'current_option_a_cost_receipts': [('supported', None, 'I checked every Option A cost ')]}\nwithdraw with result='unknown' -> 409 assessment_cost_incomplete\nwithdraw with result='fail' -> 409 assessment_cost_incomplete\nwithdraw with result='not_applicable' -> 409 assessment_cost_incomplete\nsupersede with an already-expired validity -> 409 assessment_expired\nonly accepted 'correction' (still result=supported, valid through today) -> 201 | report: {'report_version': 3, 'current_option_a_cost_receipts': [('supported', '2027-01-01', 'I found a missing installation')]}"
+    }
+  ]
+}

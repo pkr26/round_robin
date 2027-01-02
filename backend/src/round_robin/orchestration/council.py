@@ -48,7 +48,7 @@ from round_robin.database.models import Attempt, BudgetOperation, Event, Meeting
 from round_robin.database.services import append_event, enqueue, new_id
 from round_robin.decision.build import build_record
 from round_robin.decision.record import DecisionRecord
-from round_robin.deliberation.board import Board, Cell, KnownUnknown, Position, Seat, board_sha256
+from round_robin.deliberation.board import Board, Cell, KnownUnknown, OwnerAttestation, Position, Seat, board_sha256
 from round_robin.deliberation.decide import Decision, decide
 from round_robin.deliberation.minutes import clerk_packet, published
 from round_robin.deliberation.packets import opening_packet
@@ -63,7 +63,8 @@ from round_robin.reports import integrity
 
 from .admission import ADMISSION_RETRY, PAUSES, TERMINAL, admit_run
 from .budget import BudgetDenied, checked_finish_hold, freeze_active, release_unused_finish, validate_run_ledger
-from .council_store import MINUTES, OPENING, CouncilRunState, CouncilStateError, clerk_vendor, record_frame, refusing, stored_rows
+from .council_store import (MINUTES, OPENING, CouncilRunState, CouncilStateError, clerk_vendor, decision_rows, owner_attestations, record_frame, refusing,
+                            standing, stored_rows)
 from .saved_state import read_saved_steps
 
 __all__ = ["KIND", "NOT_KEPT", "SETTLED", "advance", "board_view", "clerk_repair", "compile_board", "finalize", "next_action", "refusal", "stored_record"]
@@ -221,6 +222,10 @@ def _record_opening(session, state: CouncilRunState, step, opening: Opening) -> 
     session.flush()
 
 
+def _used(state: CouncilRunState) -> list[str]:
+    return sorted(step.id for step in state.steps if step.status == "succeeded")
+
+
 def _opening_steps(session, state: CouncilRunState) -> list:
     found = []
     for step in state.steps:
@@ -248,10 +253,17 @@ def _unknowns(openings: dict) -> tuple:
                  for letter, opening in sorted(openings.items()) for index, item in enumerate(opening.unknowns, 1))
 
 
+def _attestations(session, state: CouncilRunState) -> tuple:
+    held = standing(state.frame, owner_attestations(session, state.run_id))
+    return tuple(OwnerAttestation(*cell, "pass" if item.result == "supported" else item.result, item.attestation, item.valid_until) for cell, item in held.items())
+
+
 def compile_board(session, state: CouncilRunState) -> Board:
-    """The Board of the run's stored cells and positions, with each succeeded opening's statement and known unknowns. Each
-    succeeded opening is first checked against its seat's packet (CouncilStateError) and its contribution's seal
-    (reports/integrity.py IntegrityFailure); CouncilStateError when ``state`` is not of exactly the type CouncilRunState."""
+    """The Board of the run's stored cells and positions, with each succeeded opening's statement and known unknowns and the
+    owner's standing attestations (orchestration/council_store.py ``standing``), one that an option's costs are complete as a
+    pass on its budget. Each succeeded opening is first checked against its seat's packet (CouncilStateError) and its
+    contribution's seal (reports/integrity.py IntegrityFailure); CouncilStateError when ``state`` is not of exactly the type
+    CouncilRunState."""
     if type(state) is not CouncilRunState:
         raise CouncilStateError("compile_board() takes a CouncilRunState")
     cells, positions, _ = stored_rows(session, state.run_id)
@@ -260,7 +272,7 @@ def compile_board(session, state: CouncilRunState) -> Board:
                   for plan in state.seats)
     board_cells = tuple(Cell(row.seat_id, row.option_id, row.criterion_id, row.verdict, row.reason, tuple(row.handles), row.evidence, row.party)
                         for row in cells)
-    return Board(seats, board_cells, unknowns=_unknowns(openings))
+    return Board(seats, board_cells, attestations=_attestations(session, state), unknowns=_unknowns(openings))
 
 
 def _quotes(session, state: CouncilRunState) -> list[dict]:
@@ -270,10 +282,10 @@ def _quotes(session, state: CouncilRunState) -> list[dict]:
 
 
 def board_view(session, state: CouncilRunState) -> dict:
-    """The run's Board as JSON (``compile_board``), its hash, and whether a decision is stored and the Board hash it
-    recorded; CouncilStateError when ``state`` is not of exactly the type CouncilRunState."""
+    """The run's Board as JSON (``compile_board``), its hash, and whether a decision is stored and the Board hash the newest
+    one recorded; CouncilStateError when ``state`` is not of exactly the type CouncilRunState."""
     board = compile_board(session, state)
-    recorded = session.get(CouncilDecision, (state.run_id, 1))
+    recorded, _ = decision_rows(session, state.run_id)
     return {"run_id": state.run_id, "spec": state.spec.pin, "board_sha256": board_sha256(board), "decided": recorded is not None,
             "decision_board_sha256": recorded.board_sha256 if recorded is not None else None, "board": _plain(board), "quotes": _quotes(session, state)}
 
@@ -293,10 +305,18 @@ def _plain(value: object) -> object:
     return value
 
 
-def _record(session, run, state: CouncilRunState, board: Board, decision: Decision, used: list[str]) -> DecisionRecord:
-    quotes = [{**item, "binds": item["option"] is not None and state.pack.item(item["handle"]).binds(item["option"])} for item in _quotes(session, state)]
-    record, missing = build_record(state.frame, decision=_plain(decision), board=_plain(board), quotes=quotes, items=_plain(state.pack.items),
-                                   spec=state.spec.pin, computed_from_step_ids=used, valuation_date=state.valuation_date, limit=MAX_RECORD)
+# The quotes that each succeeded opening gave for its cells, each checked in its item again. They come from the sealed openings and
+# not from the quotes table, which nothing seals, because a later version of the record shows them again.
+def _opening_quotes(state: CouncilRunState) -> list[dict]:
+    return [{"seat": step.role_slot_id, "option": cell.option, "criterion": cell.criterion, "handle": quote.evidence, "text": quote.text, "outcome": outcome,
+             "binds": state.pack.item(quote.evidence).binds(cell.option)}
+            for step in state.steps if step.status == "succeeded" for cell in _contribution(step).cells
+            for quote, outcome in _cell_evidence(state, cell, False)[-1]]
+
+
+def _record(run, state: CouncilRunState, board: Board, decision: Decision, day: date) -> DecisionRecord:
+    record, missing = build_record(state.frame, decision=_plain(decision), board=_plain(board), quotes=_opening_quotes(state), items=_plain(state.pack.items),
+                                   spec=state.spec.pin, computed_from_step_ids=_used(state), valuation_date=day, limit=MAX_RECORD)
     for name, why in missing.items():
         logger.warning("Council run %s: the decision record has no section %s (%s)", run.id, name, why)
     return record
@@ -312,15 +332,15 @@ def _columns(record: DecisionRecord) -> dict:
 
 
 def stored_record(session, state: CouncilRunState) -> DecisionRecord:
-    """The run's stored decision record. CouncilStateError unless the stored text is a decision record, its row's other
-    columns are those the record gives, its hash among them, and that hash is the one in the run's only
-    ``decision.recorded`` event."""
-    row = session.get(CouncilDecision, (state.run_id, 1))
-    journal = list(session.scalars(select(Event).where(Event.run_id == state.run_id, Event.event_type == RECORDED)))
+    """The run's newest stored decision record. CouncilStateError unless the stored text is a decision record, its row's other
+    columns are those the record gives, its hash among them, and the hashes of the run's stored decisions, by version, are
+    those of its ``decision.recorded`` events, in order."""
+    row, hashes = decision_rows(session, state.run_id)
+    journal = list(session.scalars(select(Event).where(Event.run_id == state.run_id, Event.event_type == RECORDED).order_by(Event.sequence)))
     try:
         record = DecisionRecord(row.record)
         same = (all(getattr(row, name) == value for name, value in _columns(record).items())
-                and [event.payload["record_sha256"] for event in journal] == [record.record_sha256])
+                and [event.payload["record_sha256"] for event in journal] == hashes)
     except (AttributeError, KeyError, TypeError, ValueError):
         same = False
     if not same:
@@ -328,20 +348,25 @@ def stored_record(session, state: CouncilRunState) -> DecisionRecord:
     return record
 
 
+# Decide ``board`` as of ``day``, for a meeting that started on ``recorded_on``, and store the record as decision ``version``.
+def _store_decision(session, run, state: CouncilRunState, board: Board, *, version: int, day: date, recorded_on: date) -> DecisionRecord:
+    decision = decide(state.frame, board, valuation_date=day, recorded_on=recorded_on)
+    if decision.rule_version != state.spec.decision_rule or (len(board.voters) < state.spec.gates.quorum) != (decision.status == "insufficient_openings"):
+        raise CouncilStateError("The decision does not follow the pinned spec's rule and quorum")
+    record = _record(run, state, board, decision, day)
+    session.add(CouncilDecision(run_id=run.id, version=version, **_columns(record)))
+    session.flush()
+    append_event(session, run, RECORDED, {"status": decision.status, "recommended": decision.recommended, "board_sha256": decision.board_sha256,
+                                          "record_sha256": record.record_sha256})
+    return record
+
+
 def _decide(session, run, state: CouncilRunState) -> None:
     steps = _opening_steps(session, state)
     for step in steps:
         _record_opening(session, state, step, _contribution(step))
-    board = compile_board(session, state)
-    decision = decide(state.frame, board, valuation_date=state.valuation_date)
-    if decision.rule_version != state.spec.decision_rule or (len(board.voters) < state.spec.gates.quorum) != (decision.status == "insufficient_openings"):
-        raise CouncilStateError("The decision does not follow the pinned spec's rule and quorum")
-    record = _record(session, run, state, board, decision, sorted(step.id for step in steps))
-    session.add(CouncilDecision(run_id=run.id, version=1, **_columns(record)))
-    session.flush()
     append_event(session, run, "stage.settled", {"stage": OPENING, "succeeded": len(steps), "scheduled": len(state.steps)})
-    append_event(session, run, RECORDED, {"status": decision.status, "recommended": decision.recommended, "board_sha256": decision.board_sha256,
-                                          "record_sha256": record.record_sha256})
+    _store_decision(session, run, state, compile_board(session, state), version=1, day=state.valuation_date, recorded_on=state.valuation_date)
 
 
 # --- the clerk ------------------------------------------------------------------------------------------------------------
@@ -423,30 +448,42 @@ def _outcome(decided: str, board: Board, seats: int, reason: str | None) -> tupl
     return ("completed", "protocol_complete") if voters == seats else ("completed_with_limitations", "openings_incomplete")
 
 
-def _publish(session, run, state: CouncilRunState, *, reason: str | None = None) -> None:
+# The stored record and the Board it was computed from, compiled again.
+def _verified(session, state: CouncilRunState) -> tuple[DecisionRecord, Board]:
     record, board = stored_record(session, state), compile_board(session, state)
-    body, used = record.body(), sorted(step.id for step in state.steps if step.status == "succeeded")
-    if board_sha256(board) != body["board_sha256"] or used != body["computed_from_step_ids"]:
+    body = record.body()
+    if board_sha256(board) != body["board_sha256"] or _used(state) != body["computed_from_step_ids"]:
         raise CouncilStateError("The stored decision was not computed from the run's stored openings")
-    clerk = _kept_minutes(session, state, record)
-    if state.minutes:
-        append_event(session, run, "stage.settled", {"stage": MINUTES, "succeeded": 0 if clerk is None else 1, "scheduled": len(state.minutes)})
+    return record, board
+
+
+# Store ``record`` as report version ``version`` with ``facts``, what it says of the run and its seats, sealed on ``event``, whose
+# payload also holds ``more``.
+def _store_report(session, run, record: DecisionRecord, *, version: int, facts: dict, minutes: dict, event: str, more: dict) -> None:
+    body, report_id = record.body(), new_id("report")
     decided = body["decision"]
-    status, stop = _outcome(decided["status"], board, len(state.seats), reason)
-    _end(run, status, stop)
-    report_id, version = new_id("report"), run.report_version + 1
-    content = {**body, "kind": KIND, "id": report_id, "run_id": run.id, "version": version, "event_cutoff": run.event_sequence + 1,
-               "simulated": state.simulated, "execution_status": status, "stop_reason": stop, "record_sha256": record.record_sha256,
-               "seats": _seats(state, board), "single_position": _single(board), "minutes": _minutes(state, record, clerk)}
+    content = {**body, "kind": KIND, "id": report_id, "run_id": run.id, "version": version, "event_cutoff": run.event_sequence + 1, **facts,
+               "record_sha256": record.record_sha256, "minutes": minutes}
     digest = integrity.digest(content)
     report = ReportVersion(id=report_id, run_id=run.id, version=version, event_cutoff=run.event_sequence + 1, content=content, content_sha256=digest,
                            created_at=utcnow())
     session.add(report)
     run.report_version = version
-    event = append_event(session, run, "report.published", {"report_id": report_id, "version": version, "kind": KIND, "execution_status": status,
-                                                            "status": decided["status"], "readiness": decided["readiness"],
-                                                            "simulated": state.simulated, "content_sha256": digest})
-    integrity.seal_report_version(session, report, event=event)
+    sealed_on = append_event(session, run, event, {"report_id": report_id, "version": version, "kind": KIND, "execution_status": facts["execution_status"],
+                                                   "status": decided["status"], "readiness": decided["readiness"], "simulated": facts["simulated"],
+                                                   "content_sha256": digest, **more})
+    integrity.seal_report_version(session, report, event=sealed_on)
+
+
+def _publish(session, run, state: CouncilRunState, *, reason: str | None = None) -> None:
+    record, board = _verified(session, state)
+    clerk = _kept_minutes(session, state, record)
+    if state.minutes:
+        append_event(session, run, "stage.settled", {"stage": MINUTES, "succeeded": 0 if clerk is None else 1, "scheduled": len(state.minutes)})
+    status, stop = _outcome(record.body()["decision"]["status"], board, len(state.seats), reason)
+    _end(run, status, stop)
+    facts = {"simulated": state.simulated, "execution_status": status, "stop_reason": stop, "seats": _seats(state, board), "single_position": _single(board)}
+    _store_report(session, run, record, version=run.report_version + 1, facts=facts, minutes=_minutes(state, record, clerk), event="report.published", more={})
 
 
 # --- ending a run -------------------------------------------------------------------------------------------------------

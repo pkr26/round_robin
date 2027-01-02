@@ -21,6 +21,17 @@ def test_terminal_retry_abandonment_blocks_an_otherwise_eligible_step(factory, s
         assert retryable_steps(session, run) == []
 
 
+@pytest.mark.parametrize("fence", ["invalid_frozen_inputs", "discussion_integrity_failed", "ledger_integrity_failed", "saved_state_unavailable", "report_publication_blocked"])
+def test_each_fence_of_a_run_keeps_an_otherwise_eligible_step_from_being_retried(factory, fence):
+    """The names of orchestration/policies.py FENCES, which an owner's attestation on a council meeting reads too (docs/adr/0031)."""
+    run_id = retained_terminal_run(factory, expires_at=utcnow() + timedelta(hours=1))
+    with factory.begin() as session:
+        run = session.get(Run, run_id)
+        assert len(retryable_steps(session, run)) == 1
+        run.configuration = {**run.configuration, fence: True}
+        assert retryable_steps(session, run) == []
+
+
 def test_live_retry_expires_at_the_exact_frozen_deadline(factory, monkeypatch):
     now = utcnow()
     run_id = retained_terminal_run(factory, expires_at=now + timedelta(hours=1))

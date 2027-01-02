@@ -15,7 +15,7 @@ import warnings
 
 from hypothesis import HealthCheck, event, given, settings, strategies as st
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SAWarning
 
 from backend.tests.register.register_support import (OWNER, api_client, attestation_meeting, drain, factory, make_factory,  # noqa: F401
@@ -118,6 +118,34 @@ def test_another_options_passage_is_refused_for_either_target_and_nothing_is_sav
         assert response.json()["error"]["command_outcome"] == "not_committed"
         assert outcome(attest(client, meeting.run_id, option_id="option_a", references=references, target_type=target_type, command_id=command_id)) == REFUSED
     assert saved_state(factory, meeting.run_id) == before
+
+
+def test_a_brief_option_needs_a_citation_and_an_undecodable_passage_answers_503_and_saves_nothing(factory, tmp_path):
+    """An attestation on a brief's option cites at least one passage, and the 422 names the field. A passage whose saved JSON does not
+    decode makes both routes answer 503 saved_result_unavailable, never a bare 500 (rd-9-owner-attestations)."""
+    meeting = attestation_meeting(factory)
+    own, _ = option_passages(factory, meeting.run_id)
+    path = f"/api/runs/{meeting.run_id}/assessments"
+    with api_client(factory, tmp_path) as client:
+        page = client.get(path).json()
+        target = next(item for item in page["targets"] if item["target_type"] == "requirement" and item["option_id"] == "option_a")
+        body = {"command_id": str(uuid4()), "expected_run_version": page["run_version"], "target_type": "requirement", "option_id": "option_a",
+                "requirement_id": target["requirement_id"], "target_hash": target["target_hash"], "reference_ids": sorted(own["option_a"])[:1], "result": "pass",
+                "attestation": "I checked the cited passage myself for exactly this option.", "valid_until": None}
+        bare = client.post(path, json={**body, "reference_ids": []})
+        assert bare.status_code == 422 and [field["location"] for field in bare.json()["error"]["fields"]] == [["body", "reference_ids"]], bare.text
+        with factory.begin() as session:
+            session.execute(text("UPDATE evidence SET content = '{' WHERE id = :id"), {"id": body["reference_ids"][0]})
+
+        def counts():
+            with factory() as session:
+                run = session.get(Run, meeting.run_id)
+                return (run.version, run.report_version, run.event_sequence, len(run.configuration.get("evidence_assessments", [])),
+                        *(session.scalar(select(func.count()).select_from(model)) for model in (Command, ReportVersion, Event)))
+
+        before = counts()
+        answers = (client.get(path), client.post(path, json=body))
+        assert [outcome(answer) for answer in answers] == [(503, "saved_result_unavailable")] * 2 and counts() == before
 
 
 # --- accepted: the option's own passages and passages tied to no option ------------------------------------------------

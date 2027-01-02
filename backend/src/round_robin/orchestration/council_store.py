@@ -21,7 +21,7 @@ from sqlalchemy import inspect, select
 
 from round_robin.database.council_models import (CouncilCell, CouncilDecision, CouncilFrame, CouncilFrameCriterion, CouncilFrameOption,
                                                  CouncilPosition, CouncilQuote, CouncilSeat)
-from round_robin.database.models import Run, Step
+from round_robin.database.models import Event, Run, Step
 from round_robin.deliberation.agenda import EvidencePack, build_pack
 from round_robin.deliberation.packets import SeatCard
 from round_robin.deliberation.scripts import SEATS
@@ -29,15 +29,18 @@ from round_robin.deliberation.spec import CARDS, ProtocolSpec, card_sha256, pinn
 from round_robin.domain.frame import Budget, Deadline, Frame, LeadTime, frame_from_brief, storable
 from round_robin.providers.base import PROVIDERS
 from round_robin.schemas.briefs import DraftBrief
+from round_robin.schemas.discussion import ScopedAssessment
 
 from .budget import aware
 from .saved_state import read_saved_steps
 
-__all__ = ["MINUTES", "OPENING", "CouncilRunState", "CouncilStateError", "SeatPlan", "checked_row", "clerk_vendor", "frame_rows", "is_council",
-           "record_frame", "refusing", "stored_rows", "valuation_date"]
+__all__ = ["ATTESTED", "MINUTES", "OPENING", "CouncilRunState", "CouncilStateError", "SeatPlan", "checked_row", "clerk_vendor", "decision_rows", "frame_rows",
+           "is_council", "owner_attestations", "record_frame", "refusing", "standing", "stored_rows", "valuation_date"]
 
 #: The stages of the openings and of the clerk's minutes, as their steps name them.
 OPENING, MINUTES = "opening", "minutes"
+#: The journal event of an owner's attestation, which holds its receipt.
+ATTESTED = "evidence.attestation_recorded"
 #: The configuration key that makes a run a council run.
 PIN_KEY = "protocol_version"
 #: The longest model name a seat holds: the seats table's (database/council_models.py CouncilSeat.model).
@@ -291,3 +294,43 @@ def stored_rows(session, run_id: str) -> tuple[list, list, list]:
                                                       .order_by(CouncilPosition.seat_id, CouncilPosition.round, CouncilPosition.rank))))
     quotes = _decoded(lambda: list(session.scalars(select(CouncilQuote).where(CouncilQuote.run_id == run_id).order_by(CouncilQuote.id))))
     return cells, positions, quotes
+
+
+def decision_rows(session, run_id: str) -> tuple[CouncilDecision | None, list[str]]:
+    """The run's newest stored decision, or None while it has none, and the record hash of each of its decisions by version;
+    CouncilStateError when one of those stored values does not decode (UNDECODABLE)."""
+    rows = _decoded(lambda: session.execute(select(CouncilDecision.version, CouncilDecision.record_sha256).where(CouncilDecision.run_id == run_id)
+                                            .order_by(CouncilDecision.version)).all())
+    newest = _decoded(lambda: session.get(CouncilDecision, (run_id, rows[-1].version))) if rows else None
+    return newest, [row.record_sha256 for row in rows]
+
+
+def owner_attestations(session, run_id: str) -> list[ScopedAssessment]:
+    """The receipts of the run's attestations, in the order its journal holds them; CouncilStateError when one of those events
+    does not decode, holds no receipt, or holds another run's."""
+    payloads = _decoded(lambda: list(session.scalars(select(Event.payload).where(Event.run_id == run_id, Event.event_type == ATTESTED)
+                                                     .order_by(Event.sequence))))
+    try:
+        receipts = [ScopedAssessment.model_validate(payload["assessment"]) for payload in payloads]
+    except (KeyError, *UNDECODABLE):
+        raise CouncilStateError("An attestation event of a council run holds no receipt") from None
+    if any(receipt.run_id != run_id for receipt in receipts):
+        raise CouncilStateError("An attestation event of a council run holds another run's receipt")
+    return receipts
+
+
+# The cell that a receipt, or a command that asks for one, is about: an option's costs are its budget.
+def _cell(frame: Frame, attestation) -> tuple[str, str | None]:
+    budget = frame.budget.id if frame.budget is not None else None
+    return attestation.option_id, budget if attestation.target_type == "option_costs" else attestation.requirement_id
+
+
+def standing(frame: Frame, receipts: list[ScopedAssessment]) -> dict[tuple[str, str], ScopedAssessment]:
+    """The attestation that stands on each cell of ``frame``, in the Frame's order: the newest of ``receipts`` on that cell,
+    unless it takes the verdict back (``unknown``). One of an option's costs is on its budget. CouncilStateError when a receipt
+    names no cell of the Frame."""
+    newest = {_cell(frame, receipt): receipt for receipt in receipts}
+    cells = [(option, criterion) for option in frame.option_ids for criterion in frame.criterion_ids]
+    if not newest.keys() <= set(cells):
+        raise CouncilStateError("An attestation names no cell of the council run's Frame")
+    return {cell: newest[cell] for cell in cells if cell in newest and newest[cell].result != "unknown"}

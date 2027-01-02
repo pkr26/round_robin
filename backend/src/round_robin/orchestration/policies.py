@@ -14,18 +14,23 @@ from .circuits import POLICY as CIRCUIT_POLICY
 MANUAL_RETRY_CODES = {"connection_failure", "timeout", "rate_limit", "transient", "transport_failure", "response_limit", "schema_invalid", "invalid_reference", "missing_audit_result", "malformed_response", "truncated", "empty", "worker_lost_after_authorization", "lease_expired"}
 #: The roles that move to a fallback provider when theirs is unavailable; any other role (a proposal) never switches.
 MODERATOR_STAGES = frozenset({"intake", "synthesis", "audit"})
+#: The fences of a run: each says that something its result rests on failed a check, or that its own transition raised
+#: (report_publication_blocked, controller.quarantine_run). A fenced run is not reopened by a Retry, and a council meeting's
+#: decision is not computed again on it (docs/adr/0031). The finding reuse-lineage-assessments-3 arose where two such lists
+#: differed, so there is one.
+FENCES = ("invalid_frozen_inputs", "discussion_integrity_failed", "ledger_integrity_failed", "saved_state_unavailable", "report_publication_blocked")
+
+
+def fenced(run):
+    """Whether one of FENCES is set in the run's configuration."""
+    return any(run.configuration.get(name) is True for name in FENCES)
 
 
 def retryable_steps(session, run, *, steps=None):
     """One eligibility policy for visible Retry and retained finish money."""
     if run.status not in {"failed", "completed_with_limitations"}:
         return []
-    if (run.configuration.get("invalid_frozen_inputs") is True
-            or run.configuration.get("discussion_integrity_failed") is True
-            or run.configuration.get("ledger_integrity_failed") is True
-            or run.configuration.get("saved_state_unavailable") is True
-            # A quarantined run (controller.quarantine_run) is never reopened: its transition already raised once.
-            or run.configuration.get("report_publication_blocked") is True):
+    if fenced(run):
         return []
     from .configuration import verify_frozen_briefs, verify_saved_discussion
     try:

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "entry": "reuse-lineage-assessments-3",
+  "status": "superseded-by-redesign",
+  "test": "backend/tests/council/test_owner_attestations.py::test_an_attestation_on_a_fenced_or_damaged_meeting_is_refused_and_saves_nothing",
+  "legacy_check": null,
+  "closed_by": "rd-9-owner-attestations",
+  "inputs": {
+    "sha256": "4cd6496a6ca93b4732e0024d04427895ae1d954027712aa1c536fba051074378",
+    "files": 1408
+  },
+  "recorded_at": "2027-01-02T06:27:18+00:00",
+  "profile": {
+    "python": "3.12.16",
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "runs": [
+    {
+      "role": "test",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "round_robin_receipt_plugin",
+        "backend/tests/council/test_owner_attestations.py::test_an_attestation_on_a_fenced_or_damaged_meeting_is_refused_and_saves_nothing"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-02T06:27:14+00:00",
+      "seconds": 2.378,
+      "nodes": {
+        "backend/tests/council/test_owner_attestations.py::test_an_attestation_on_a_fenced_or_damaged_meeting_is_refused_and_saves_nothing": "passed"
+      },
+      "files": {},
+      "output_sha256": "9b3e1a895ebd14a01b71a40c731055a7e8c7af29059aa8586111262310d5cd03",
+      "output_tail": ".                                                                        [100%]\n=============================== warnings summary ===============================\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  <repo>/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5\n  <repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n    from ._compat import httpx2\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\naudit register: 369 entries (36 expected-failure, 1 requires-live-conformance, 227 needs-port, 55 needs-reproduction, 32 passing, 18 superseded-by-redesign); rules in docs/audits/2026-11-29/REGISTER.md\naudit register sections (not findings): milestones 8 (7 open, 1 reached), gates 0, live_checks 8 (8 requires-live-conformance); legacy checks 9\n1 passed, 2 warnings in 2.05s"
+    },
+    {
+      "role": "probe",
+      "command": [
+        "python",
+        ".rr-probes/run_kit_probe.py",
+        "--require",
+        "[A] POST attestation -> 201",
+        "--require",
+        "[B] POST attestation -> 500",
+        "<kit>/probes/audit/side/units/reuse-lineage-assessments/probes/probe2_attest_bypasses_integrity_fence.py"
+      ],
+      "expect": "exit 0",
+      "exit_status": 0,
+      "started_at": "2027-01-02T06:27:16+00:00",
+      "seconds": 1.773,
+      "nodes": {},
+      "files": {
+        "<repo>/.rr-probes/run_kit_probe.py": "0bb07441cd48051ac61f8e9a09edd78c2a28a2f439cbe9db4e70e8f8f58b1025",
+        "<kit>/probes/audit/side/units/reuse-lineage-assessments/probes/probe2_attest_bypasses_integrity_fence.py": "7273e5c7c64b66579dc477ad36378fba8f229f3db87298398598532d63563117"
+      },
+      "output_sha256": "510b124464b82f0fc6964d53aea47a0f24ec29cb639aeee54656ae185f661daf",
+      "output_tail": ".12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\n<repo>/.venv/lib/python3.12/site-packages/authlib/integrations/httpx_client/assertion_client.py:5: AuthlibDeprecationWarning: The httpx module is deprecated; please use httpx2 instead.\n  from ._compat import httpx2\nrun_kit_probe: the probe itself exited 0\n[A] finalize fence flags={'invalid_frozen_inputs': True} published: {'v': 1, 'status': 'failed', 'stop': 'invalid_frozen_inputs', 'readiness': None, 'comparison_rows': 0, 'recommendation': None}\n[A] GET /report before attestation -> 200\n[A] GET /assessments -> 200\n[A] POST attestation -> 201 {\"items\":[{\"id\":\"assessment_c8d0ee269dca44319813b3fd88a22f91\",\"target_type\":\"requirement\",\"option_id\":\"option_a\",\"requirement_id\":\"requirement_goal\",\"target_has\n[A] new latest saved report: {'v': 2, 'status': 'failed', 'stop': 'invalid_frozen_inputs', 'readiness': 'insufficient_evidence', 'comparison_rows': 3, 'recommendation': None}\n[A] GET /report after attestation -> 200 {'v': 2, 'status': 'failed', 'stop': 'invalid_frozen_inputs', 'readiness': 'insufficient_evidence', 'comparison_rows': 3, 'recommendation': None}\n[B] saved obligations before corruption: 0\n[B] finalize fence flags={'discussion_integrity_failed': True} published: {'v': 1, 'status': 'failed', 'stop': 'discussion_integrity_failed', 'readiness': None, 'comparison_rows': 0, 'recommendation': None}\n[B] GET /report before attestation -> 200\n[B] GET /assessments -> 200\n[B] POST attestation -> 500 Internal Server Error\n[B] new latest saved report: {'v': 1, 'status': 'failed', 'stop': 'discussion_integrity_failed', 'readiness': None, 'comparison_rows': 0, 'recommendation': None}\n[B] GET /report after attestation -> 200 {'v': 1, 'status': 'failed', 'stop': 'discussion_integrity_failed', 'readiness': None, 'comparison_rows': 0, 'recommendation': None}"
+    }
+  ]
+}

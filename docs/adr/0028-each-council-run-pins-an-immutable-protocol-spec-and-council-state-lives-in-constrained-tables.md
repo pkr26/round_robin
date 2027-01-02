@@ -1,6 +1,6 @@
 # ADR 0028: Each council run pins an immutable protocol spec, and council state lives in constrained tables
 
-- Status: accepted, 2026-12-20 (work item rd-6-council-tables-spec; IMPROVEMENT_PLAN 3.3 and 3.5). It closes no finding: no meeting stores rows in these tables or reads a spec yet (redesign note, rule 1). (Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md): a Council-Quick meeting now does both.)
+- Status: accepted, 2026-12-20 (work item rd-6-council-tables-spec; IMPROVEMENT_PLAN 3.3 and 3.5). It closes no finding: no meeting stores rows in these tables or reads a spec yet (redesign note, rule 1). (Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-runnable-council.md): a Council-Quick meeting now does both.) (Amended 2027-01-01 by [ADR 0031](0031-the-owners-attestation-decides-its-cell-and-the-decision-is-computed-again.md): an owner's attestations are events of the run's journal, not rows of a council table.)
 - Scope: `deliberation/spec.py`; `database/columns.py`, `database/council_models.py` and the three council columns of `Step` in `database/models.py`; migration `b2bdcb365cfd`; the council rows that `api/drafts.py` `delete_meeting` and `operations/recovery.py` `purge_record` delete, and the packet digests they clear; and the tests `backend/tests/council/test_spec_registry.py`, `test_council_schema.py`, `test_council_migration.py` and `test_council_behaviours.py` (with `schema_support.py` and `domains.py`) and `backend/tests/integration/test_council_tables_postgres.py`.
 
 ## Context

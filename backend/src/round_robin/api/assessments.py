@@ -1,5 +1,6 @@
 """Explicit owner attestation of exact saved inputs; never source-wide verification."""
 from copy import deepcopy
+import logging
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Request
@@ -9,6 +10,9 @@ from sqlalchemy.orm import Session
 from round_robin.database.claim_models import ReuseRecord
 from round_robin.database.models import EvidenceRecord, ReportVersion, Run, Step, utcnow
 from round_robin.database.services import append_event, new_id
+from round_robin.orchestration.council_attestations import AttestationRefused, attest, page
+from round_robin.orchestration.council_store import UNDECODABLE
+from round_robin.orchestration.policies import fenced
 from round_robin.orchestration.reporting import build_report
 from round_robin.reports import integrity
 from round_robin.reports.read_adapters import UnreadableReport, read_runtime_report, read_stored_evidence
@@ -16,20 +20,37 @@ from round_robin.research.claims import ClaimRejected
 from round_robin.research.discussion import assessment_expiry, assessment_target, current_assessments, expired_quote_refs
 from round_robin.research.reuse import claim_packet
 from round_robin.schemas.briefs import quote_facts
-from round_robin.schemas.discussion import AssessmentPage, ScopedAssessment, ScopedAssessmentCommand
+from round_robin.schemas.discussion import MAX_ASSESSMENTS, AssessmentPage, ScopedAssessment, ScopedAssessmentCommand
 from .auth import get_db, require_owner
 from .commands import command_begin, command_commit, fail
-from .events import owned_run, latest_report
+from .council_views import UNREADABLE
+from .events import council_run, latest_report, ledger_unavailable, owned_run
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 SCOPE_NOTICE = ("Owner attestations bind exact inputs and cited passages; they do not establish independent supplier verification or "
                 "model accuracy. An attestation for an option may cite only that option's own passages and passages tied to no option.")
 
 
+def _readable_run(session, run_id, owner, *, lock=False):
+    """The owner's run (events.py owned_run); UnreadableReport, which answers 503 saved_result_unavailable, when its row does not
+    decode or its configuration is not a mapping."""
+    try:
+        run = owned_run(session, run_id, owner, lock=lock)
+    except UNDECODABLE:
+        raise UnreadableReport("The run's saved row could not be decoded") from None
+    if not isinstance(run.configuration, dict):
+        raise UnreadableReport("The run's saved configuration is not a mapping")
+    return run
+
+
 def _evidence(session, run):
-    return {row.id: read_stored_evidence(row, run_id=run.id, owner_id=run.owner_id, meeting_id=run.meeting_id)
-        for row in session.scalars(select(EvidenceRecord).where(EvidenceRecord.run_id == run.id))}
+    try:
+        rows = list(session.scalars(select(EvidenceRecord).where(EvidenceRecord.run_id == run.id)))
+    except UNDECODABLE:
+        raise UnreadableReport("A saved passage of the run could not be decoded") from None
+    return {row.id: read_stored_evidence(row, run_id=run.id, owner_id=run.owner_id, meeting_id=run.meeting_id) for row in rows}
 
 
 def _cost_sources(option):
@@ -126,10 +147,32 @@ def assessment_view(session, run, *, now=None):
         "targets": targets, "run_version": run.version, "scope_notice": SCOPE_NOTICE}
 
 
+# A council meeting's attestations are orchestration/council_attestations.py's (docs/adr/0031).
+def _council_page(session, run, now):
+    try:
+        return page(session, run, now=now)
+    except UNREADABLE:
+        raise UnreadableReport("The run's stored attestations could not be read") from None
+
+
+# Every refusal is a 4xx that says nothing was committed, so the workspace can clear its pending command.
+def _attest_council(session, run, body, now):
+    try:
+        if fenced(run) or ledger_unavailable(session, run):
+            raise AttestationRefused("council_run_fenced")
+        attest(session, run, body, now=now)
+        return {**page(session, run, now=now), "report_version": run.report_version}
+    except AttestationRefused as refused:
+        fail(refused.code, refused.message, 422 if refused.code == "attestation_reference_out_of_scope" else 409)
+    except UNREADABLE as error:
+        logger.warning("Run %s: an attestation is refused, because the meeting's stored state does not verify (%s)", run.id, type(error).__name__)
+        fail("council_state_unverified", "This meeting's stored state could not be verified, so its decision is not computed again")
+
+
 @router.get("/api/runs/{run_id}/assessments", response_model=AssessmentPage)
 def read_assessments(run_id: str, owner=Depends(require_owner), session: Session = Depends(get_db)):
-    run = owned_run(session, run_id, owner)
-    return assessment_view(session, run)
+    run = _readable_run(session, run_id, owner)
+    return _council_page(session, run, utcnow()) if council_run(run) else assessment_view(session, run)
 
 
 @router.post("/api/runs/{run_id}/assessments", status_code=201, response_model=AssessmentPage)
@@ -138,16 +181,15 @@ def attest_inputs(run_id: str, body: ScopedAssessmentCommand, request: Request, 
         prior = command_begin(session, request, owner, body.command_id, "attest_inputs", {"run_id": run_id, **body.model_dump(mode="json")})
         if prior:
             return prior.result
-        run = owned_run(session, run_id, owner, lock=True)
-        from .events import council_run
-        if council_run(run):
-            # A council meeting's owner attestations recompute its decision, which is a later step's (rd-9).
-            fail("council_attestations_unsupported", "Owner attestations are not taken for a council meeting yet", 409)
+        run = _readable_run(session, run_id, owner, lock=True)
         if run.version != body.expected_run_version:
             fail("run_version_conflict", "Reopen the current run before recording an attestation")
         if run.status not in {"completed", "completed_with_limitations", "failed", "cancelled"}:
             fail("assessment_run_active", "Wait until discussion stops before attesting its exact saved inputs")
-        from .events import ledger_unavailable
+        if council_run(run):
+            result = _attest_council(session, run, body, utcnow())
+            command_commit(session, request, owner, body.command_id, "attest_inputs", result, resource_id=run.id, meeting_id=run.meeting_id, status_code=201)
+            return result
         if run.configuration.get("saved_state_unavailable") is True:
             fail("saved_state_integrity_failed", "Saved state could not be verified; no new assessment report can be created.", 503, "read")
         if ledger_unavailable(session, run):
@@ -185,7 +227,7 @@ def attest_inputs(run_id: str, body: ScopedAssessmentCommand, request: Request, 
         if expired:
             fail("assessment_quote_expired", "Create a follow-up with current quotes before attesting their terms")
         records = deepcopy(run.configuration.get("evidence_assessments", []))
-        if len(records) >= 300:
+        if len(records) >= MAX_ASSESSMENTS:
             fail("assessment_limit", "This run reached its immutable assessment limit; use a linked follow-up")
         previous = next((item for item in reversed(records) if (item["target_type"], item["option_id"], item.get("requirement_id")) == (body.target_type, body.option_id, body.requirement_id)), None)
         value = ScopedAssessment.model_validate({**body.model_dump(mode="json", exclude={"command_id", "expected_run_version"}),

@@ -15,6 +15,9 @@ decision's order, the Frame's or the seats' letters, never a row's ID, so the sa
   with what would settle it;
 - ``set_aside``: each reading that does not count: who claimed what, in which words and with which quotes, and why it does not
   count;
+- ``attestations``: each verdict of the owner that stands, in the Frame's order, with its statement and valid-through date; the
+  readings it went ``against``, each told as in ``set_aside``; and the unknowns it ``answers``, one that names no option together
+  with the verdicts on the other options, which the next actions no longer ask (decision/readiness.py ``answered``);
 - ``reasons``, ``what_would_change``, ``next_actions`` and ``questions``: the sentences a clerk may choose from, each with the
   handles it rests on;
 - ``sources``: the title, origin and party of each item those sentences cite.
@@ -35,7 +38,7 @@ from decimal import Decimal
 from functools import cached_property
 import json
 
-from round_robin.decision.readiness import _excerpt
+from round_robin.decision.readiness import _excerpt, answered
 from round_robin.decision.record import RECORD_SCHEMA, DecisionRecord, InvalidRecord
 from round_robin.domain.frame import DEFER, Frame
 
@@ -108,6 +111,11 @@ class _Case:
         chosen = self.decision["recommended"]
         return [chosen] if chosen is not None else list(self.decision["strongest"])
 
+    @cached_property
+    def given(self) -> dict:
+        """Each standing verdict of the owner, by the cell it decides."""
+        return {(item["option"], item["criterion"]): item for item in self.board["attestations"]}
+
     def name(self, option: str) -> str:
         return _excerpt(self.frame.option(option).label)
 
@@ -167,13 +175,29 @@ def _lean(case: _Case) -> list[dict]:
              "highest": highest} for alternative, lowest, highest in case.decision["lean"]]
 
 
+def _claim(case: _Case, seat: str, option: str, criterion: str) -> dict:
+    """One seat's reading of one cell: what it claimed, in which words and with which quotes."""
+    reading = case.readings[(seat, option, criterion)]
+    quotes = [{"handle": quote["handle"], "text": quote["text"], "outcome": quote["outcome"]} for quote in case.quoted(seat, option, criterion)]
+    return {"seat": seat, "option": option, "criterion": criterion, "claim": reading["verdict"], "words": reading["reason"], "quotes": quotes}
+
+
 def _set_aside(case: _Case) -> list[dict]:
-    found = []
-    for seat, option, criterion, why in case.decision["set_aside"]:
-        reading = case.readings[(seat, option, criterion)]
-        quotes = [{"handle": quote["handle"], "text": quote["text"], "outcome": quote["outcome"]} for quote in case.quoted(seat, option, criterion)]
-        found.append({"seat": seat, "option": option, "criterion": criterion, "claim": reading["verdict"], "words": reading["reason"], "quotes": quotes,
-                      "why": why})
+    return [{**_claim(case, seat, option, criterion), "why": why} for seat, option, criterion, why in case.decision["set_aside"]]
+
+
+def _attestations(case: _Case) -> list[dict]:
+    """Each verdict of the owner (see the module's docstring). A counted reading is against it when one of the two is a fail and
+    the other is not; an unknown's seat is None for one that the owner listed."""
+    unknowns = [*((None, item.text, item.option, item.criterion) for item in case.frame.unknowns),
+                *((item["raised_by"], item["text"], item["option"], item["criterion"]) for item in case.board["unknowns"])]
+    found, closed = [], [item for item in unknowns if answered(case.given, case.frame, *item[2:])]
+    for cell in (key for key in case.matrix if key in case.given):
+        item, readings = case.given[cell], case.matrix[cell]
+        seats = readings["met_by"] if item["verdict"] == "fail" else readings["failed_by"]
+        found.append({"option": cell[0], "criterion": cell[1], "verdict": item["verdict"], "statement": item["statement"], "valid_until": item["valid_until"],
+                      "against": [_claim(case, seat, *cell) for seat in seats],
+                      "answers": [{"seat": seat, "text": text} for seat, text, *about in closed if tuple(about) in (cell, (None, cell[1]))]})
     return found
 
 
@@ -269,12 +293,14 @@ def _what_would_change(case: _Case) -> list[dict]:
 
 def _unknowns(case: _Case) -> list[dict]:
     """What is not known, once for each text, with the handles of each seat and cell it concerns: the owner's listed unknowns
-    as the owner wrote them, and the seats' others in quotation marks after their letters."""
+    as the owner wrote them, and the seats' others in quotation marks after their letters. One that the owner has answered is
+    left out: ``_attestations`` lists it."""
     listed = [(_line(item.text), None, item.option, item.criterion) for item in case.frame.unknowns]
     raised = [(_line(item["text"]), item["raised_by"], item["option"], item["criterion"]) for item in case.board["unknowns"]]
     owner, about, found = {text for text, *_ in listed}, {}, []
     for text, *handles in (*listed, *raised):
-        about.setdefault(text, []).append(handles)
+        if not answered(case.given, case.frame, *handles[1:]):
+            about.setdefault(text, []).append(handles)
     for text, items in about.items():
         if text in owner:
             sentence = f"Find out: {text}"
@@ -286,9 +312,11 @@ def _unknowns(case: _Case) -> list[dict]:
 
 
 def _next_actions(case: _Case) -> list[dict]:
-    """What would settle each open must-have that could change the outcome; what is not known; and each must-have of the
-    chosen option that is settled, but not by the owner, for the owner to confirm."""
-    found = []
+    """To reconvene the advisers for each decisive reading that the owner overturned, which comes first because the template shows
+    the first few alone; what would settle each open must-have that could change the outcome; what is not known; and each
+    must-have of the chosen option that is settled, but not by the owner, for the owner to confirm."""
+    found = [_say(f"{_capital(crux['settle'])}: {crux['text']}", [crux["option"], crux["criterion"]]) for crux in case.decision["cruxes"]
+             if crux["kind"] == "owner_overturn"]
     for crux in case.decision["cruxes"]:
         if crux["kind"] in OPEN_KINDS:
             cell, budget = case.matrix[(crux["option"], crux["criterion"])], case.frame.budget
@@ -325,8 +353,8 @@ LISTS = ("reasons", "what_would_change", "next_actions", "questions")
 SECTIONS: dict[str, Callable[[_Case], object]] = {
     "headline": _headline, "positions": _positions, "lean": _lean, "minority": lambda case: case.decision["minority"],
     "eliminated": lambda case: case.decision["eliminated"], "conditions": lambda case: case.decision["conditions"],
-    "cruxes": lambda case: case.decision["cruxes"], "set_aside": _set_aside, "reasons": _reasons, "what_would_change": _what_would_change,
-    "next_actions": _next_actions, "questions": _questions, "sources": _sources,
+    "cruxes": lambda case: case.decision["cruxes"], "set_aside": _set_aside, "attestations": _attestations, "reasons": _reasons,
+    "what_would_change": _what_would_change, "next_actions": _next_actions, "questions": _questions, "sources": _sources,
 }
 
 

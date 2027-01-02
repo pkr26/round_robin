@@ -396,7 +396,7 @@ ROUTES = {
     ("get", "/api/runs/{run_id}/reports/{version}"): (get("/reports/1"), (409, "council_report"), (409, "council_report")),
     ("post", "/api/runs/{run_id}/assessments"): (post("assessments", lambda client, run, context: {"command_id": str(uuid4()),
                                                                                                      "expected_run_version": version(client, run), **ATTESTATION}),
-                                                 (409, "council_attestations_unsupported"), (409, "council_attestations_unsupported")),
+                                                 (409, "assessment_scope_invalid"), (409, "assessment_run_active")),
     ("post", "/api/runs/{run_id}/exports"): (post("exports", lambda client, run, context: {"command_id": str(uuid4()), "report_id": context["report_id"],
                                                                                            "format": "json"}), (409, "report_invalid"), (409, "report_pending")),
     ("post", "/api/runs/{run_id}/clarifications"): (post("clarifications", lambda client, run, context: {"command_id": str(uuid4()),
@@ -440,7 +440,7 @@ def differential(factory, client, monkeypatch, runs: dict) -> dict:
 
 
 @pins("report-readiness-unreadable", "report-readiness-none", "council-run-view", "current-report-ledger", "current-report-saved-state",
-      "adr-report-routes-409", "adr-exports", "adr-attestations")
+      "adr-report-routes-409", "adr-exports")
 def test_each_run_route_answers_a_council_run_as_its_table_states_and_each_shared_gate_as_for_a_legacy_run(app, monkeypatch, caplog):
     factory = app.state.session_factory
     operations = {(method, path) for path, items in app.openapi()["paths"].items() if path == "/api/runs/{run_id}" or path.startswith("/api/runs/{run_id}/")

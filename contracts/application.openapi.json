@@ -2960,8 +2960,7 @@
           "option_id": {
             "type": "string",
             "maxLength": 96,
-            "minLength": 3,
-            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "pattern": "^(?:[a-z][a-z0-9_:-]{2,}|O[1-8])$",
             "title": "Option Id"
           },
           "requirement_id": {
@@ -2969,8 +2968,7 @@
               {
                 "type": "string",
                 "maxLength": 96,
-                "minLength": 3,
-                "pattern": "^[a-z][a-z0-9_:-]+$"
+                "pattern": "^(?:[a-z][a-z0-9_:-]{2,}|K(?:[1-9]|1[0-2]))$"
               },
               {
                 "type": "null"
@@ -2992,11 +2990,10 @@
             "items": {
               "type": "string",
               "maxLength": 96,
-              "minLength": 3,
-              "pattern": "^[a-z][a-z0-9_:-]+$"
+              "pattern": "^(?:[a-z][a-z0-9_:-]{2,}|E(?:[1-9][0-9]?|1[0-4][0-9]|150))$"
             },
             "type": "array",
-            "maxItems": 24,
+            "maxItems": 150,
             "title": "Reference Ids"
           }
         },
@@ -10408,8 +10405,7 @@
           "option_id": {
             "type": "string",
             "maxLength": 96,
-            "minLength": 3,
-            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "pattern": "^(?:[a-z][a-z0-9_:-]{2,}|O[1-8])$",
             "title": "Option Id"
           },
           "requirement_id": {
@@ -10417,8 +10413,7 @@
               {
                 "type": "string",
                 "maxLength": 96,
-                "minLength": 3,
-                "pattern": "^[a-z][a-z0-9_:-]+$"
+                "pattern": "^(?:[a-z][a-z0-9_:-]{2,}|K(?:[1-9]|1[0-2]))$"
               },
               {
                 "type": "null"
@@ -10435,24 +10430,21 @@
             "items": {
               "type": "string",
               "maxLength": 96,
-              "minLength": 3,
-              "pattern": "^[a-z][a-z0-9_:-]+$"
+              "pattern": "^(?:[a-z][a-z0-9_:-]{2,}|E(?:[1-9][0-9]?|1[0-4][0-9]|150))$"
             },
             "type": "array",
             "maxItems": 24,
-            "minItems": 1,
             "title": "Reference Ids"
           },
           "evidence_hashes": {
             "patternProperties": {
-              "^[a-z][a-z0-9_:-]+$": {
+              "^(?:[a-z][a-z0-9_:-]{2,}|E(?:[1-9][0-9]?|1[0-4][0-9]|150))$": {
                 "type": "string",
                 "pattern": "^[a-f0-9]{64}$"
               }
             },
             "propertyNames": {
-              "maxLength": 96,
-              "minLength": 3
+              "maxLength": 96
             },
             "type": "object",
             "maxProperties": 24,
@@ -10578,8 +10570,7 @@
           "option_id": {
             "type": "string",
             "maxLength": 96,
-            "minLength": 3,
-            "pattern": "^[a-z][a-z0-9_:-]+$",
+            "pattern": "^(?:[a-z][a-z0-9_:-]{2,}|O[1-8])$",
             "title": "Option Id"
           },
           "requirement_id": {
@@ -10587,8 +10578,7 @@
               {
                 "type": "string",
                 "maxLength": 96,
-                "minLength": 3,
-                "pattern": "^[a-z][a-z0-9_:-]+$"
+                "pattern": "^(?:[a-z][a-z0-9_:-]{2,}|K(?:[1-9]|1[0-2]))$"
               },
               {
                 "type": "null"
@@ -10605,12 +10595,10 @@
             "items": {
               "type": "string",
               "maxLength": 96,
-              "minLength": 3,
-              "pattern": "^[a-z][a-z0-9_:-]+$"
+              "pattern": "^(?:[a-z][a-z0-9_:-]{2,}|E(?:[1-9][0-9]?|1[0-4][0-9]|150))$"
             },
             "type": "array",
             "maxItems": 24,
-            "minItems": 1,
             "title": "Reference Ids"
           },
           "result": {
