@@ -18,6 +18,8 @@ import time
 import httpx
 from pydantic import ValidationError
 
+from round_robin.deliberation.packets import unfit
+from round_robin.domain.capacity import CapacityError, configured
 from round_robin.schemas.common import Contract
 
 from .base import (MAX_CONTRIBUTION_FOOTPRINT, MAX_INITIAL_PACKET_BYTES, MAX_OUTPUT_TOKENS_CEILING, MAX_PACKET_BYTES, OUTPUT_TOKENS, REASONING_EFFORTS,
@@ -318,15 +320,30 @@ class HTTPProvider:
             generation["thinkingConfig"] = {"thinkingLevel": effort.upper()}
         return f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent", {"x-goog-api-key": self.api_key}, {"systemInstruction": {"parts": [{"text": instructions}]}, "contents": [{"role": "user", "parts": [{"text": packet}]}], "generationConfig": generation}
 
+    def _check_council_fit(self, request: CouncilRequest) -> None:
+        """Refuse a council request that the configured model cannot take, before it is sent: by the one rule that council
+        preflight and the worker's request builder apply (deliberation/packets.py unfit; docs/adr/0032), and not by the byte
+        rule of the legacy requests."""
+        try:
+            capacity = configured(self.configuration, self.provider)
+        except CapacityError:
+            raise ProviderFailure("provider_configuration_invalid", may_have_sent=False) from None
+        broken = unfit(request.pack, request.packet(), capacity, cap=request.max_output_tokens, effort=request.reasoning_effort)
+        if broken is not None:
+            raise ProviderFailure("reasoning_effort_unsupported" if broken.limit == "effort" else "context_limit", may_have_sent=False)
+
     def conservative_bound(self, request: ProviderRequest) -> Decimal:
         self._gate()
+        council = isinstance(request, CouncilRequest)
+        if council:
+            self._check_council_fit(request)
         _, _, payload = self._payload(request)
         # Byte count + protocol margin is deliberately conservative, not a
         # tokenizer estimate. Operators explicitly bound billable reasoning, and the cap sent never exceeds that bound.
         input_bound = len(json.dumps(payload, ensure_ascii=False).encode()) + 4096
         output_bound = self.output_token_limit()
         context_limit = self.configuration.get("capabilities", {}).get(self.provider, {}).get("context_window_tokens", 128000)
-        if type(context_limit) is not int or input_bound + output_bound > context_limit:
+        if not council and (type(context_limit) is not int or input_bound + output_bound > context_limit):
             raise ProviderFailure("context_limit", may_have_sent=False)
         with localcontext(Context(prec=128)):
             return (Decimal(input_bound) * _decimal(self.pricing["input_usd_per_million"]) + Decimal(output_bound) * _decimal(self.pricing["output_usd_per_million"])) / Decimal(1_000_000)

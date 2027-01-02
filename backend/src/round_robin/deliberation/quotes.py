@@ -384,6 +384,8 @@ def _keys(written: str, value: Decimal | None) -> frozenset[tuple[str, str | Dec
     return frozenset((("written", written), *((("value", value),) if value is not None else ())))
 
 
+# A file of a meeting is cut into passages where this function finds no numeral across the cut (agenda.py). So a change to
+# what it reads as one changes the packets of meetings already given files, and ends those in progress (ADR 0032).
 def numerals(text: str) -> tuple[tuple[str, Decimal | None], ...]:
     """Each numeral of ``text``, normalized and read as a claim (see the module's docstring): its written form, as
     _numerals() gives it, and its value, or None when it has none. ``text`` is checked as a claim."""

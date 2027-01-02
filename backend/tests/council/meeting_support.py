@@ -1,7 +1,8 @@
 """Council meetings for the council tests and the register's council checks (rd-7-quick-executor). Not a test module: the
 tests import it, and it imports no test module (IMPROVEMENT_PLAN 3.7, rule 4).
 
-A meeting is started through the real preflight and Start routes of an in-process application (``start``), or seeded as
+A meeting is started through the real preflight and Start routes of an in-process application (``start``), with files that are
+uploaded and selected through the real routes too (``upload``, ``saved``, ``with_files``), or seeded as
 Start leaves a run when a test needs a configuration preflight would not give (``seed``), and is drained through the real
 controller, worker, T3 advance and publication (``drain``), or advanced once (``advanced``) or until its clerk's step waits
 (``to_clerk``). It pins the current spec, or council-quick-v1, which asks no clerk, in a test that uses the fixture
@@ -19,6 +20,7 @@ import copy
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+import hashlib
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -31,7 +33,7 @@ from sqlalchemy import select
 from round_robin.api.preflight import council_configuration, run_configuration
 from round_robin.app import create_app
 from round_robin.configuration import Settings
-from round_robin.database.models import Attempt, BudgetOperation, Meeting, Owner, PreflightRecord, ReportVersion, Run, Step, utcnow
+from round_robin.database.models import Attempt, BudgetOperation, Meeting, Owner, PreflightRecord, ReportVersion, Run, Step, Upload, utcnow
 from round_robin.database.services import enqueue, lock_policies, new_id
 from round_robin.deliberation import spec as spec_module
 from round_robin.deliberation.agenda import build_pack
@@ -80,10 +82,11 @@ def over_budget_brief() -> dict:
     return payload
 
 
-def frame_and_pack(payload: dict | None = None, day: date | None = None):
-    """The Frame and the evidence pack a council run builds from ``payload`` (orchestration/council_store.py)."""
+def frame_and_pack(payload: dict | None = None, day: date | None = None, documents: tuple = ()):
+    """The Frame and the evidence pack a council run builds from ``payload`` and ``documents``, the passages of its files
+    (orchestration/council_store.py)."""
     frame = frame_from_brief(DraftBrief.model_validate(payload or brief()))
-    return frame, build_pack(frame, (), valuation_date=day or date.today())
+    return frame, build_pack(frame, documents, valuation_date=day or date.today())
 
 
 def application(directory: Path, *, council: bool = True):
@@ -106,20 +109,51 @@ def preflight(client: TestClient, meeting: dict, *, council: bool = True, **fiel
     return client.post(f"/api/meetings/{meeting['id']}/preflight", json=command(expected_draft_revision=meeting["draft_revision"], **extra, **fields))
 
 
-def start(client: TestClient, payload: dict | None = None, *, council: bool = True) -> dict:
-    """A meeting created, preflighted and started through the routes; its run's view."""
+def upload(client: TestClient, meeting: dict, text: str, name: str = "supplier-terms.txt"):
+    """The response to the upload of ``text`` to the meeting as the file ``name``."""
+    body = text.encode("utf-8")
+    return client.post(f"/api/meetings/{meeting['id']}/uploads", content=body, headers={
+        "content-type": "text/plain", "x-command-id": str(uuid4()), "x-expected-revision": str(meeting["draft_revision"]), "x-filename": name,
+        "x-content-sha256": hashlib.sha256(body).hexdigest()})
+
+
+def saved(client: TestClient, meeting: dict, **changes) -> dict:
+    """The meeting once its draft is saved with ``changes``."""
+    response = client.patch(f"/api/meetings/{meeting['id']}/draft", json=command(expected_revision=meeting["draft_revision"], brief={**meeting["draft"], **changes}))
+    assert response.status_code == 200, response.text
+    return {**meeting, "draft": response.json()["brief"], "draft_revision": response.json()["revision"]}
+
+
+def with_files(client: TestClient, meeting: dict, files) -> dict:
+    """The meeting once ``files``, (name, text) pairs, are uploaded to it and its saved draft selects them alone."""
+    stored = [upload(client, meeting, text, name) for name, text in files]
+    assert all(item.status_code == 201 for item in stored), [item.text for item in stored]
+    return saved(client, meeting, selected_attachment_ids=[item.json()["id"] for item in stored])
+
+
+def begin(client: TestClient, meeting: dict, quote: dict):
+    """The response to Start on the preflight ``quote``."""
+    return client.post(f"/api/meetings/{meeting['id']}/runs", json=command(preflight_id=quote["id"], expected_draft_revision=meeting["draft_revision"]))
+
+
+def start(client: TestClient, payload: dict | None = None, *, council: bool = True, files=()) -> dict:
+    """A meeting created, given ``files``, preflighted and started through the routes; its run's view."""
     meeting = create(client, payload)
+    if files:
+        meeting = with_files(client, meeting, files)
     quote = preflight(client, meeting, council=council)
     assert quote.status_code == 200 and quote.json()["blockers"] == [], quote.text
-    response = client.post(f"/api/meetings/{meeting['id']}/runs", json=command(preflight_id=quote.json()["id"], expected_draft_revision=meeting["draft_revision"]))
+    response = begin(client, meeting, quote.json())
     assert response.status_code == 202, response.text
     return response.json()
 
 
-def seed(factory, configuration: dict, *, payload: dict | None = None, suffix: str = "one", day: date | None = None) -> str:
+def seed(factory, configuration: dict, *, payload: dict | None = None, suffix: str = "one", day: date | None = None, files=()) -> str:
     """A queued run of ``payload`` under ``configuration``, saved as an accepted Start leaves it or, with ``day``, as one first
-    admitted at noon UTC of that day; its ID."""
-    payload = payload or brief()
+    admitted at noon UTC of that day; its ID. Its brief selects ``files``, (name, text) pairs, and its manifest names them."""
+    manifest = [{"id": f"upload_{suffix}_{index}", "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "recipients": list(PROVIDERS),
+                 "byte_size": len(text.encode("utf-8"))} for index, (_, text) in enumerate(files)]
+    payload = {**(payload or brief()), **({"selected_attachment_ids": [item["id"] for item in manifest]} if files else {})}
     with factory() as session, session.begin():
         if session.get(Owner, OWNER) is None:
             session.add(Owner(id=OWNER))
@@ -127,11 +161,14 @@ def seed(factory, configuration: dict, *, payload: dict | None = None, suffix: s
         meeting_id, run_id, preflight_id = f"meeting_{suffix}", f"run_{suffix}", f"preflight_{suffix}"
         session.add(Meeting(id=meeting_id, owner_id=OWNER, title=payload["title"]))
         session.flush()
+        for entry, (name, text) in zip(manifest, files):
+            session.add(Upload(id=entry["id"], meeting_id=meeting_id, owner_id=OWNER, status="ready", filename=name, media_type="text/plain", canonical_text=text,
+                               sha256=entry["sha256"], byte_size=entry["byte_size"]))
         session.add(PreflightRecord(id=preflight_id, meeting_id=meeting_id, owner_id=OWNER, draft_revision=payload["revision"], draft_hash="a" * 64,
                                     configuration_hash="b" * 64, payload={}, expires_at=utcnow() + timedelta(minutes=10)))
         session.flush()
         run = Run(id=run_id, meeting_id=meeting_id, owner_id=OWNER, preflight_id=preflight_id, input_snapshot=payload,
-                  configuration={**configuration, "input_manifest": [], "reuse_manifest": []}, initial_admission_expires_at=utcnow() + timedelta(minutes=30))
+                  configuration={**configuration, "input_manifest": manifest, "reuse_manifest": []}, initial_admission_expires_at=utcnow() + timedelta(minutes=30))
         if day is not None:
             run.first_admitted_at = datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc)
         session.add(run)

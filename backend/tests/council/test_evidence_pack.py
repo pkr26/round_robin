@@ -2,8 +2,9 @@
 are readable lines with no brace; a passage of one option's party is never a party-bound basis for eliminating another
 option; the rendered pack holds no owner ID, run ID or hash; each item is wrapped in labelled delimiters with the rule
 restated; a quote line's handle keeps its link to its source for the expiry rule; the items and packs that the types
-accept; and the records the stored-evidence schema admits and the product's writers make, including a follow-up run's
-copies of the owner's quote lines, become Documents or are left out."""
+accept; the records the stored-evidence schema admits and the product's writers make, including a follow-up run's
+copies of the owner's quote lines, become Documents or are left out; and a council meeting's files are cut into passages of
+whole paragraphs, or of parts that split no number, within the limits on its evidence (docs/adr/0032)."""
 
 from __future__ import annotations
 
@@ -22,12 +23,13 @@ from evals.golden.cases import cases
 from round_robin.api.preflight import run_configuration
 from round_robin.configuration import Settings
 from round_robin.database.models import EvidenceRecord, PreflightRecord, Run, Upload, utcnow
-from round_robin.deliberation.agenda import (DOCUMENT_ORIGINS, MAX_DOCUMENT, MAX_EVIDENCE, TIERS, Document, EvidenceItem, EvidencePack, InvalidPack,
-                                             build_pack, documents_from_records)
+from round_robin.deliberation.agenda import (DOCUMENT_ORIGINS, MAX_CHARACTERS, MAX_DOCUMENT, MAX_EVIDENCE, TIERS, Document, EvidenceItem, EvidencePack,
+                                             InvalidPack, build_pack, documents_from_records, evidence_excess, passages)
 from round_robin.deliberation.board import EXPIRED_SET_ASIDE, Board, Cell
 from round_robin.deliberation.decide import decide
-from round_robin.deliberation.quotes import LIMITS, MAX_PASSAGE, VERIFIED, verify
+from round_robin.deliberation.quotes import LIMITS, MAX_PASSAGE, VERIFIED, numerals, verify
 from round_robin.domain.calculator import CostComponent, ExchangeRate, TaxRate
+from round_robin.domain.capacity import Unfit
 from round_robin.domain.frame import NEUTRAL, OWNER, UNBOUND, Budget, Fact, Frame, FrameOption, frame_from_brief
 from round_robin.orchestration.controller import plan_input_evidence, validated_evidence
 from round_robin.providers.base import PROVIDERS
@@ -948,3 +950,90 @@ def test_a_pack_of_items_in_handle_order_is_made_and_rendered():
     assert [item.handle for item in pack.items] == ["E1", "E2", "C1"] and EvidencePack(()).render().startswith("The evidence pack: 0 items.")
     rendered = pack.render()
     assert rendered.count("\u27e6") == 2 * 3 + 2 and rendered.encode("utf-8")
+
+
+# --- The passages of a meeting's files ------------------------------------------------------------------------------------
+
+#: An amount as figures or as words, some of them written across a line end or with a full-width stop, and what may follow it.
+AMOUNTS = st.sampled_from(("USD 1,200.00", "USD 1\n200.00", "1 200", "USD 2\nmillion", "two hundred and\nfifty", "\uff11\uff0e\uff15", "15\n%", "450", "a week", "3 dozen"))
+AFTER = (" ", "\n", ". ", ".\n", "\uff0e", "\u3002", ", ")
+
+
+@st.composite
+def file_texts(draw) -> str:
+    """A file of up to about 14,000 characters: amounts among plain words, which stand in each part of at most 200 characters,
+    with line ends, full-width stops and, in some files, blank lines, or the same with no space at all."""
+    after = st.sampled_from(draw(st.sampled_from((AFTER, ("\n\n", "\n \n\n", *AFTER[:3])))))
+    parts = draw(st.lists(st.tuples(AMOUNTS, after), min_size=1, max_size=8))
+    spaced = draw(st.booleans())
+    part = "".join(amount + end for amount, end in parts) + ("under these terms " if spaced else "under\u3001these\u3001terms\u3001")
+    text = part * (draw(st.sampled_from((1, 4_000, 9_000, 14_000))) // len(part) + 1) + draw(st.sampled_from(("", "\n\nThe end.", "  \n")))
+    return text if spaced else re.sub(r"[^\S\n]", "", text)
+
+
+@settings(max_examples=150, deadline=None, derandomize=True, suppress_health_check=[HealthCheck.too_slow])
+@given(st.lists(file_texts(), min_size=1, max_size=2))
+def test_a_files_passages_hold_its_text_within_their_length_and_split_no_short_paragraph_and_no_number(texts):
+    found = passages([(f"file-{index}.txt", text) for index, text in enumerate(texts)])
+    assert all((item.origin, item.party) == ("upload", UNBOUND) and 1 <= len(item.text) <= 4000 and item.text == item.text.strip() for item in found)
+    assert list(dict.fromkeys(item.title for item in found)) == [f"file-{index}.txt" for index in range(len(texts))]
+    for index, text in enumerate(texts):
+        mine = [item for item in found if item.title == f"file-{index}.txt"]
+        spans = [tuple(int(number) for number in re.fullmatch(r"characters (\d+) to (\d+)", item.locator).groups()) for item in mine]
+        assert [text[low - 1:high] for low, high in spans] == [item.text for item in mine] and len(mine) <= len(text) / 2000 + 1
+        # Nothing but blank text lies before, between and after the passages.
+        edges = [0, *(edge for low, high in spans for edge in (low - 1, high)), len(text)]
+        gaps = [text[low:high] for low, high in zip(edges[::2], edges[1::2])]
+        assert all(low <= high for low, high in zip(edges, edges[1:])) and not "".join(gaps).strip()
+        for match in re.finditer(r"\S(?:(?!\n\s*\n)[\s\S])*", text):
+            if len(match.group().rstrip()) <= 4000:
+                assert any(low - 1 <= match.start() and match.start() + len(match.group().rstrip()) <= high for low, high in spans), match.group()[:80]
+        # Inside a paragraph a cut leaves the numbers of its two sides as they are read across it, here over 1,500 characters of each.
+        for (_, high), (low, _), gap in zip(spans, spans[1:], gaps[1:-1]):
+            if re.search(r"\n\s*\n", gap) is None:
+                before, after = text[max(0, high - 1500):low - 1], text[low - 1:low + 1499]
+                assert numerals(before) + numerals(after) == numerals(before + after), (before[-60:], after[:60])
+
+
+LINES = "The supplier delivers each printer with a roll of labels\n" * 69
+GOES_ON = "for each printer that the workshop takes " * 60
+#: For a file of one paragraph: its text, and how its first passage ends and its second begins. LINES ends at character 3,933.
+CUTS = {
+    "an amount across the last line end": (f"{LINES}and costs USD 1\n200.00 {GOES_ON}", "a roll of labels", "and costs USD 1\n200.00"),
+    "a scale word after the last line end": (f"{LINES}and costs USD 2\nmillion {GOES_ON}", "a roll of labels", "and costs USD 2\nmillion"),
+    "number words across the last line end": (f"{LINES}and costs two hundred and\nfifty dollars {GOES_ON}", "a roll of labels", "and costs two hundred and\nfifty"),
+    "a full-width decimal stop": (("\u7d0d\u671f\u306f\u4e8c\u9031\u9593\u3067\u3059\u3002" * 430)[:3960] + "\u4fa1\u683c\u306f\uff11\uff0e\uff15\u5104\u5186" * 60,
+                                  "\u4e8c\u9031\u9593\u3067\u3059\u3002", "\u4fa1\u683c\u306f\uff11\uff0e\uff15\u5104\u5186"),
+    "a hard-wrapped paragraph ends after a sentence": ((LINES[:2850] + "The price holds for a year.\n" + LINES) * 2, "The price holds for a year.", "The supplier delivers"),
+    "a sentence before a line end that ends none": (LINES[:2850] + "The price holds for a year. It " + LINES * 2, "The price holds for a year.", "It The supplier"),
+    # The exceptions: nothing but numbers, as the reader reads them, which a cut at character 4,000 would split too.
+    "a column of three-digit amounts": ("Price list\n" + "450\n320\n" * 900, "450\n320\n450", "320\n450\n320"),
+    "three-digit amounts on one line": ("Price list " + "450 320 " * 900, "450 320 450", "320 450 320"),
+    "more than 4,000 digits": ("7" * 5000, "7" * 4000, "7" * 1000),
+    # A blank line ends a number, so each of two paragraphs keeps its own.
+    "a number before a blank line": (f"{LINES}and costs USD 1\n\n200.00 {GOES_ON}", "and costs USD 1", "200.00 for each printer"),
+}
+
+
+@pytest.mark.parametrize("name", CUTS)
+def test_a_paragraph_is_cut_at_the_best_place_that_splits_no_number(name):
+    text, ending, beginning = CUTS[name]
+    first, second, *_ = passages([("terms.txt", text)])
+    assert first.text.endswith(ending) and second.text.startswith(beginning) and 2000 <= len(first.text) <= 4000, (first.text[-80:], second.text[:80])
+
+
+@pytest.mark.parametrize("unit", ["word ", "word\n", "7", "450\n"])
+def test_a_file_of_one_mebibyte_is_cut_into_one_passage_more_than_a_pack_takes(unit):
+    found = passages([("large.txt", (unit * 2**20)[:2**20])] * 5)
+    assert len(found) == MAX_EVIDENCE + 1 and all(2000 <= len(item.text) <= 4000 for item in found)
+
+
+def test_the_evidence_limits_count_the_characters_of_the_e_items_and_then_the_items():
+    frame = make_frame([option("O1", lines=quote("O1", "quote_o1", upfront="900")), option("O2", baseline=True)], [criterion("K1", 1, limit=Budget("2500", "USD"))])
+    own = sum(len(item.text) for item in build_pack(frame, valuation_date=VALUATION).items if item.origin != "calculation")
+    full = (Document("upload", "a.txt", "x" * 4000), Document("upload", "b.txt", "x" * (MAX_CHARACTERS - own - 4000)))
+    over, crowd = (*full, Document("upload", "c.txt", "x")), (Document("upload", "a.txt", "x"),) * MAX_EVIDENCE
+    for documents, expected in ((full, None), (over, Unfit("characters", MAX_CHARACTERS + 1, MAX_CHARACTERS))):
+        assert evidence_excess(frame, documents) == build_pack(frame, documents, valuation_date=VALUATION).excess() == expected
+    assert evidence_excess(frame, crowd[1:]) is None and evidence_excess(frame, crowd) == Unfit("passages", MAX_EVIDENCE + 1, MAX_EVIDENCE)
+    assert evidence_excess(frame, (*over, *crowd)).limit == "characters" and (MAX_CHARACTERS, MAX_EVIDENCE) == (200_000, 150)

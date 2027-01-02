@@ -10,8 +10,9 @@ names means that the run's stored state does not decode or does not fit together
 
 A later version is built only from what a seal or a checked hash covers:
 
-- the Frame and the evidence pack come from the frozen brief, which must fit the stored frame rows and give each succeeded
-  opening the packet that its step's hash names (orchestration/council.py ``compile_board``);
+- the Frame and the evidence pack come from the frozen brief and the text of the files the run was given, whose SHA-256 the
+  run's manifest holds (orchestration/council_store.py ``run_documents``); they must fit the stored frame rows and give each
+  succeeded opening the packet that its step's hash names (orchestration/council.py ``compile_board``);
 - the advisers' positions, verdicts and unknowns come from the Board, whose hash must be the newest record's, and their quotes
   from the sealed openings;
 - what the report says of the run and its seats (``CARRIED``) and the meeting's day (``recorded_on``) come from the newest
@@ -58,7 +59,8 @@ REFUSALS = {
     "assessment_scope_invalid": "Name one option of this meeting and one of its criteria; costs need a budget, an option with quote lines and no criterion",
     "assessment_target_changed": "The exact option or requirement inputs changed",
     "assessment_reference_invalid": "Cite each passage once, by its handle in this meeting's evidence",
-    "attestation_reference_out_of_scope": "Cite only this option's own passages or passages tied to no option; another option's passage cannot support it",
+    "attestation_reference_out_of_scope": "Cite this option's own passages or your own facts, or nothing: another option's passage cannot support it, and a file that "
+                                          "is not tied to an option cannot be cited yet",
     "assessment_expired": "An expired attestation cannot establish current support",
     "assessment_result_invalid": "A requirement takes pass, fail, not applicable or unknown, and complete costs take supported or unknown",
     "assessment_cost_incomplete": "Costs can be confirmed only while the calculation puts them within the budget",
@@ -67,7 +69,8 @@ REFUSALS = {
     "assessment_limit": "This run reached its immutable assessment limit; use a linked follow-up",
 }
 NOTICE = ("Your verdict settles the option on that criterion, and the decision is computed again from it without asking the advisers. It is your own word: "
-          "it does not establish independent supplier verification or model accuracy. You may cite passages of that option and passages tied to no option.")
+          "it does not establish independent supplier verification or model accuracy. You may cite passages of that option and your own facts, or nothing; a file "
+          "that is not tied to an option cannot be cited yet.")
 
 
 class AttestationRefused(Exception):

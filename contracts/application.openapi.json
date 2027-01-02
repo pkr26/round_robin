@@ -1462,6 +1462,63 @@
         }
       }
     },
+    "/api/meetings/{meeting_id}/uploads/{upload_id}": {
+      "delete": {
+        "summary": "Delete Upload",
+        "description": "Erase a file that no review was given and that the saved draft does not select.",
+        "operationId": "delete_upload_api_meetings__meeting_id__uploads__upload_id__delete",
+        "parameters": [
+          {
+            "name": "meeting_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Meeting Id"
+            }
+          },
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteUpload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runs/{run_id}/exports": {
       "post": {
         "summary": "Create Export",
@@ -4714,6 +4771,21 @@
           "command_id"
         ],
         "title": "DeleteMeeting"
+      },
+      "DeleteUpload": {
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Command Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "command_id"
+        ],
+        "title": "DeleteUpload"
       },
       "DeletionView": {
         "properties": {

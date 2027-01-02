@@ -2,8 +2,8 @@
 (decision-quality.md 2.1), in the handles of the case's Frame and evidence pack.
 
 ``golden_scripts(case, frame, pack, day)`` gives both, on the valuation day ``day``. The pack may hold the case's passages as
-uploads, as in backend/tests/council, or none, as a run's own pack does (council_arm.py): a cell whose passage the pack lacks
-is then stated with no evidence.
+uploads, as in backend/tests/council, or none, as in the council arm, which uploads no files (council_arm.py): a cell whose
+passage the pack lacks is then stated with no evidence.
 """
 
 from __future__ import annotations

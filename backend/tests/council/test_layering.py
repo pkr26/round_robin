@@ -12,6 +12,8 @@ A standard-library AST walk stands in for import-linter, ruff's C901 and a line 
 - deliberation/ does not reach round_robin.providers, and no module there names the legacy footprint and packet-size
   limits (FOOTPRINT: contribution_footprint, MAX_CONTRIBUTION_FOOTPRINT, MAX_INITIAL_PACKET_BYTES and MAX_PACKET_BYTES) as
   a name, an attribute, an imported name or a string (IMPROVEMENT_PLAN 4.2: tokens, not bytes);
+- no council code, the three packages, COUNCIL_MODULES and the functions of COUNCIL_FUNCTIONS, names one of those limits or
+  what carries the standard meeting's caps of 24 passages and 2,000 characters a passage (LEGACY_CAPS; docs/adr/0032);
 - every function in the three packages has cyclomatic complexity at most 15 and at most 60 lines, and every file there
   has at most 600 lines; so does each module of the Council-Quick executor (COUNCIL_MODULES), and each function that
   this item adds to a legacy module, with the run view it changes (COUNCIL_FUNCTIONS), each named one by one
@@ -37,8 +39,9 @@ ROOT = Path(round_robin.__file__).resolve().parents[1]
 PACKAGES = ("domain", "deliberation", "decision")
 #: The modules each package must hold (rd-2-decide-rule's scope, rd-3-evidence-quotes' agenda and quotes,
 #: rd-4-stage-contracts' schemas, salvage, diagnostics and packets, rd-5-scripted-seats' scripts and simulator,
-#: rd-6-council-tables-spec's spec, and rd-8-record-minutes-replays' minutes, record and build).
-EXPECTED = {"domain": {"__init__", "calculator", "frame", "money"},
+#: rd-6-council-tables-spec's spec, rd-8-record-minutes-replays' minutes, record and build, and rd-10-capacity-model's
+#: capacity).
+EXPECTED = {"domain": {"__init__", "calculator", "capacity", "frame", "money"},
             "deliberation": {"__init__", "agenda", "board", "decide", "diagnostics", "eliminate", "minutes", "packets", "quotes", "salvage", "schemas",
                              "scripts", "simulator", "spec", "vote"},
             "decision": {"__init__", "build", "readiness", "record"}}
@@ -59,6 +62,9 @@ RULES = {
 }
 #: The legacy byte limits on contributions and packets (providers/base.py), which the Council replaces with token budgets.
 FOOTPRINT = ("contribution_footprint", "MAX_CONTRIBUTION_FOOTPRINT", "MAX_INITIAL_PACKET_BYTES", "MAX_PACKET_BYTES")
+#: Those, and the functions and types through which the standard meeting applies its caps on evidence.
+LEGACY_CAPS = (*FOOTPRINT, "packet_ceilings", "plan_input_evidence", "input_packet_error", "validated_evidence", "StoredEvidence", "EvidencePassage",
+               "ProviderRequest")
 #: The modules of the Council-Quick executor outside the three packages, and the functions added for it to legacy modules,
 #: with run_view, by their path under round_robin/ and qualified name (rd-7-quick-executor, rd-9-owner-attestations;
 #: IMPROVEMENT_PLAN 6 A1.7).
@@ -68,8 +74,10 @@ COUNCIL_FUNCTIONS = {"worker/tasks.py": ("council_claim", "_council_adapter", "_
                      "reports/read_adapters.py": ("read_council_report",),
                      "api/events.py": ("council_run", "council_validity", "_certified", "_report_readiness", "current_report_row", "run_view"),
                      "api/assessments.py": ("_readable_run", "_council_page", "_attest_council"),
-                     "api/preflight.py": ("council_configuration", "configuration_for", "pinned_depth", "council_input_error"),
-                     "providers/http.py": ("HTTPProvider._council_payload", "HTTPProvider._body"), "schemas/application.py": ("PreflightRequest.council_pair",)}
+                     "api/preflight.py": ("council_configuration", "configuration_for", "pinned_depth", "council_seat_error", "council_input_error",
+                                          "council_preflight_error"),
+                     "providers/http.py": ("HTTPProvider._council_payload", "HTTPProvider._body", "HTTPProvider._check_council_fit"),
+                     "schemas/application.py": ("PreflightRequest.council_pair",)}
 
 
 # --- the checker ------------------------------------------------------------------------------------------------------
@@ -168,15 +176,31 @@ def complexity(function: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
     return score
 
 
-def footprint_uses(root: Path, package: str) -> list[str]:
-    """Each place a module of ``package`` names one of FOOTPRINT: a name, an attribute, an imported name (or its alias) or a
-    string constant."""
+def named(tree: ast.AST, wanted: tuple[str, ...]) -> list[str]:
+    """Each place in ``tree`` that names one of ``wanted``, as its line and the word: a name, an attribute, an imported name (or
+    its alias) or a string constant."""
     found = []
-    for name, path in modules(root, package).items():
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            words = {ast.Name: lambda item: [item.id], ast.Attribute: lambda item: [item.attr], ast.alias: lambda item: [item.name, item.asname],
-                     ast.Constant: lambda item: [item.value] if isinstance(item.value, str) else []}.get(type(node), lambda item: [])(node)
-            found.extend(f"{name}:{node.lineno if hasattr(node, 'lineno') else 0}: {word}" for word in words if word in FOOTPRINT)
+    for node in ast.walk(tree):
+        words = {ast.Name: lambda item: [item.id], ast.Attribute: lambda item: [item.attr], ast.alias: lambda item: [item.name, item.asname],
+                 ast.Constant: lambda item: [item.value] if isinstance(item.value, str) else []}.get(type(node), lambda item: [])(node)
+        found.extend(f"{node.lineno if hasattr(node, 'lineno') else 0}: {word}" for word in words if word in wanted)
+    return found
+
+
+def footprint_uses(root: Path, package: str) -> list[str]:
+    """Each place a module of ``package`` names one of FOOTPRINT (``named``)."""
+    return [f"{name}:{use}" for name, path in modules(root, package).items() for use in named(ast.parse(path.read_text(encoding="utf-8")), FOOTPRINT)]
+
+
+def cap_uses(root: Path) -> list[str]:
+    """Each place the council's code names one of LEGACY_CAPS: a module of the three packages or of COUNCIL_MODULES, or a
+    function of COUNCIL_FUNCTIONS."""
+    found = [f"{name}:{use}" for package in PACKAGES for name, path in modules(root, package).items()
+             for use in named(ast.parse(path.read_text(encoding="utf-8")), LEGACY_CAPS)]
+    found += [f"{relative}:{use}" for relative in COUNCIL_MODULES for use in named(ast.parse((root / "round_robin" / relative).read_text(encoding="utf-8")), LEGACY_CAPS)]
+    for relative, names in COUNCIL_FUNCTIONS.items():
+        functions = defined(ast.parse((root / "round_robin" / relative).read_text(encoding="utf-8")))
+        found += [f"{relative}:{name}:{use}" for name in names if name in functions for use in named(functions[name], LEGACY_CAPS)]
     return found
 
 
@@ -269,6 +293,16 @@ def test_deliberation_never_names_the_legacy_footprint_or_packet_byte_limits():
     assert footprint_uses(ROOT, "deliberation") == []
     # The names are still the legacy limits' own, so a scan for them finds them where they live.
     assert {use.rpartition(": ")[2] for use in footprint_uses(ROOT, "providers")} >= set(FOOTPRINT)
+
+
+def test_council_code_never_names_what_carries_the_standard_meetings_caps_on_evidence():
+    assert cap_uses(ROOT) == []
+    # Each name is still one of the standard meeting's, so the same scan finds it there.
+    legacy = ("providers/base.py", "orchestration/controller.py", "api/preflight.py", "schemas/views.py", "schemas/evidence.py")
+    found = {use.partition(": ")[2] for relative in legacy for use in named(ast.parse((ROOT / "round_robin" / relative).read_text(encoding="utf-8")), LEGACY_CAPS)}
+    defined_there = {node.name for relative in legacy for node in ast.walk(ast.parse((ROOT / "round_robin" / relative).read_text(encoding="utf-8")))
+                     if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+    assert set(LEGACY_CAPS) <= found | defined_there
 
 
 # --- the checker finds what it is for ---------------------------------------------------------------------------------
@@ -429,3 +463,11 @@ def test_the_council_budget_checker_flags_each_module_and_named_function_over_it
 def test_the_footprint_scan_finds_each_form_of_use(tmp_path, source, expected):
     root = write(tmp_path, {"round_robin/deliberation/packets.py": source})
     assert footprint_uses(root, "deliberation") == expected
+
+
+def test_the_scan_for_the_legacy_caps_reads_each_part_of_the_council_code_and_nothing_else_of_a_legacy_module(tmp_path):
+    files = {f"round_robin/{relative}": "" for relative in (*COUNCIL_MODULES, *COUNCIL_FUNCTIONS)}
+    files |= {"round_robin/domain/capacity.py": "from x import StoredEvidence\n", "round_robin/orchestration/council_store.py": "plan_input_evidence()\n",
+              "round_robin/api/preflight.py": "def input_packet_error():\n    packet_ceilings()\n\n\ndef council_input_error():\n    return input_packet_error()\n"}
+    assert cap_uses(write(tmp_path, files)) == ["round_robin.domain.capacity:1: StoredEvidence", "orchestration/council_store.py:1: plan_input_evidence",
+                                                "api/preflight.py:council_input_error:6: input_packet_error"]

@@ -93,8 +93,8 @@ MAX_CONTRIBUTION_FOOTPRINT = 8_000
 # contribution footprint instead of enforcing it, and uses these packet byte ceilings, so natural peer answers and
 # a full 24-passage selection fit. The adapter's conservative bound still refuses, before sending, any request
 # that does not fit the configured model's context window. The 24-passage and 2,000-character limits stay: every
-# run's stored evidence, report and views are built on them (rd-10's CapacityModel replaces both). Deleted with
-# the flag when token budgets land (A1.3).
+# legacy run's stored evidence, report and views are built on them. A council meeting has neither these ceilings nor
+# these limits (docs/adr/0032). Deleted with the flag when the Council replaces this engine.
 REAL_MODEL_V0_PACKET_BYTES = 400_000
 REAL_MODEL_V0_INITIAL_PACKET_BYTES = 200_000
 

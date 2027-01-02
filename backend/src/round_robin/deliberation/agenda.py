@@ -47,31 +47,36 @@ which may come from a document, lies between the markers with its text. ``Eviden
 quote_lines item's source from a Frame that renders the item's lines as the pack holds them.
 
 ``documents_from_records`` makes Documents from a run's evidence records, as orchestration/controller.py
-``validated_evidence`` reads them.
+``validated_evidence`` reads them, and ``passages`` cuts a council meeting's files into Documents. ``evidence_excess`` names
+the limit that a council meeting's evidence passes (docs/adr/0032): 200,000 characters in its E items' texts
+(``MAX_CHARACTERS``), or 150 E items. build_pack does not apply the first.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_FLOOR, Context, Decimal, localcontext
+from itertools import chain, islice
 import re
 
 from round_robin.deliberation.eliminate import CostCheck, cost_checks
-from round_robin.deliberation.quotes import MAX_PASSAGE
+from round_robin.deliberation.quotes import MAX_PASSAGE, numerals
 from round_robin.domain.calculator import CostComponent, ExchangeRate, TaxRate
+from round_robin.domain.capacity import Unfit
 from round_robin.domain.frame import NEUTRAL, OPTION_ID, OWNER, UNBOUND, Fact, Frame, FrameOption, storable
 from round_robin.domain.money import minor_units
 
-__all__ = ["DOCUMENT_ORIGINS", "MAX_DOCUMENT", "MAX_EVIDENCE", "TIERS", "Document", "EvidenceItem", "EvidencePack", "InvalidPack", "build_pack",
-           "documents_from_records"]
+__all__ = ["DOCUMENT_ORIGINS", "MAX_CHARACTERS", "MAX_DOCUMENT", "MAX_EVIDENCE", "TIERS", "Document", "EvidenceItem", "EvidencePack", "InvalidPack",
+           "build_pack", "documents_from_records", "evidence_excess", "passages"]
 
 #: The trust tiers, from most to least trusted.
 TIERS = ("owner", "party", "retrieved", "model")
 DOCUMENT_ORIGINS = ("upload", "retrieved", "model")
-#: The E1 to E150 handle family (IMPROVEMENT_PLAN 4.4).
-MAX_EVIDENCE = 150
+#: The E1 to E150 handle family (IMPROVEMENT_PLAN 4.4), and the most characters a council meeting reads in the texts of its
+#: E items (``evidence_excess``).
+MAX_EVIDENCE, MAX_CHARACTERS = 150, 200_000
 #: The longest text of a Document, and of an item's title and text: deliberation/quotes.py MAX_PASSAGE, the longest passage,
 #: and the longest calculation, that verify() takes. The longest title and locator of a Document: StoredEvidence's limits
 #: for a record's source_title and locator (schemas/views.py).
@@ -245,6 +250,10 @@ class EvidencePack:
                 found.add(_source(frame, item, rendered))
         return tuple(sorted(found))
 
+    def excess(self) -> Unfit | None:
+        """The limit that the pack's evidence passes, as ``evidence_excess`` names it, or None."""
+        return _excess(item.text for item in self.items if item.origin != "calculation")
+
     def render(self) -> str:
         """The pack as the seats read it (see the module's docstring)."""
         blocks = [f"The evidence pack: {len(self.items)} items. {RULE}"]
@@ -394,18 +403,36 @@ def _calculation_items(frame: Frame, valuation_date: date) -> list[tuple]:
              _owner(_calculation_text(frame, option, checks[option.id])), None) for option in frame.options if option.priced]
 
 
+def _evidence(frame: Frame, documents: tuple[Document, ...]) -> list[tuple]:
+    """The E items of the pack of ``frame`` and ``documents``, in the pack's order, once the two are checked."""
+    if not isinstance(frame, Frame):
+        raise InvalidPack("A pack takes a Frame")
+    if type(documents) is not tuple or not all(isinstance(item, Document) for item in documents):
+        raise InvalidPack("A pack takes a tuple of Documents")
+    if any(item.party not in (*frame.option_ids, NEUTRAL, UNBOUND) for item in documents):
+        raise InvalidPack("A document belongs to an option that is not in the Frame")
+    return [*(item for option in frame.options for item in _quote_items(option)), *map(_fact_item, frame.facts), *map(_document_item, documents)]
+
+
+def _excess(texts: Iterable[str]) -> Unfit | None:
+    sizes = [len(text) for text in texts]
+    if sum(sizes) > MAX_CHARACTERS:
+        return Unfit("characters", sum(sizes), MAX_CHARACTERS)
+    return Unfit("passages", len(sizes), MAX_EVIDENCE) if len(sizes) > MAX_EVIDENCE else None
+
+
+def evidence_excess(frame: Frame, documents: tuple[Document, ...] = ()) -> Unfit | None:
+    """The limit that the E items of ``frame`` and ``documents`` pass, or None: ``characters`` for more than MAX_CHARACTERS in
+    their texts, else ``passages`` for more than MAX_EVIDENCE items, for which build_pack raises."""
+    return _excess(text for _, _, _, _, text, _ in _evidence(frame, documents))
+
+
 def build_pack(frame: Frame, documents: tuple[Document, ...] = (), *, valuation_date: date) -> EvidencePack:
     """The Frame's evidence pack with ``documents``, its calculations valued on ``valuation_date`` (see the module's
     docstring)."""
-    if not isinstance(frame, Frame):
-        raise InvalidPack("build_pack() takes a Frame")
-    if type(documents) is not tuple or not all(isinstance(item, Document) for item in documents):
-        raise InvalidPack("build_pack() takes a tuple of Documents")
     if type(valuation_date) is not date:
         raise InvalidPack("build_pack() takes a calendar date")
-    if any(item.party not in (*frame.option_ids, NEUTRAL, UNBOUND) for item in documents):
-        raise InvalidPack("A document belongs to an option that is not in the Frame")
-    evidence = [*(item for option in frame.options for item in _quote_items(option)), *map(_fact_item, frame.facts), *map(_document_item, documents)]
+    evidence = _evidence(frame, documents)
     if len(evidence) > MAX_EVIDENCE:
         raise InvalidPack(f"An evidence pack holds at most {MAX_EVIDENCE} E items")
     calculations = _calculation_items(frame, valuation_date)
@@ -470,3 +497,80 @@ def documents_from_records(frame: Frame, records: tuple[dict, ...] | list[dict],
         raise InvalidPack("documents_from_records() takes a tuple or list of records and a dict of parties")
     found = (_record_document(frame, record, parties or {}) for record in records)
     return tuple(document for document in found if document is not None)
+
+
+# --- From a council meeting's files -----------------------------------------------------------------------------------
+
+#: The most characters that a passage of a file holds, and the fewest it is cut after inside a paragraph.
+LONGEST_CUT, SHORTEST_CUT = 4000, 2000
+#: How many characters are read on each side of a cut, and how many places of each kind are tried.
+READ, TRIED = 100, 32
+BLANK_LINE, NONBLANK = re.compile(r"\n\s*\n"), re.compile(r"\S")
+#: The kinds of place where a paragraph is cut, best first: a line end after a sentence, the end of a sentence, any line
+#: end, a space, and beside a character that is no space and no ASCII letter or digit.
+PLACES = tuple(map(re.compile, (r"(?<=[.!?\u3002\uff0e\uff01\uff1f])\n", r"(?<=[.!?])\s|(?<=[\u3002\uff0e\uff01\uff1f])", r"\n", r"[^\S\n]",
+                                r"(?<=[^\sA-Za-z0-9])|(?=[^\sA-Za-z0-9])")))
+
+
+def _splits(text: str, place: int) -> bool:
+    """Whether a cut at ``place`` splits a number: whether the one reader of numbers (deliberation/quotes.py ``numerals``) reads
+    the text on its two sides otherwise apart than together."""
+    before, after = text[max(0, place - READ):place], text[place:place + READ]
+    return numerals(before) + numerals(after) != numerals(before + after)
+
+
+def _cut(text: str, start: int) -> int:
+    """Where to end the passage that starts at ``start``, in a paragraph that is longer than a passage holds: the last place of
+    the first kind of PLACES that splits no number. When each place tried splits one, the paragraph is a list of numbers to the
+    reader, and the cut is its last line end, else its last space, else its last other place, else the passage's limit."""
+    last = []
+    for kind in PLACES:
+        places = [match.end() for match in kind.finditer(text, start + SHORTEST_CUT, start + LONGEST_CUT)]
+        for place in reversed(places[-TRIED:]):
+            if not _splits(text, place):
+                return place
+        last.append(places[-1] if places else 0)
+    _, _, line, space, other = last
+    return line or space or other or start + LONGEST_CUT
+
+
+def _paragraphs(text: str) -> Iterator[tuple[int, int]]:
+    """Where each paragraph, the text between two blank lines, starts and ends, without the blank text at its ends."""
+    low = 0
+    for high, after in chain((match.span() for match in BLANK_LINE.finditer(text)), ((len(text), len(text)),)):
+        paragraph = text[low:high]
+        if paragraph.strip():
+            yield high - len(paragraph.lstrip()), low + len(paragraph.rstrip())
+        low = after
+
+
+def _spans(text: str) -> Iterator[tuple[int, int]]:
+    """Where each passage of ``text`` starts and ends."""
+    start = end = None
+    for low, high in _paragraphs(text):
+        if start is not None and high - start > LONGEST_CUT:
+            yield start, end
+            start = None
+        start = low if start is None else start
+        while high - start > LONGEST_CUT:
+            cut = _cut(text, start)
+            yield start, start + len(text[start:cut].rstrip())
+            start = NONBLANK.search(text, cut).start()
+        end = high
+    if start is not None:
+        yield start, end
+
+
+def passages(files: tuple[tuple[str, str], ...] | list[tuple[str, str]]) -> tuple[Document, ...]:
+    """The passages of ``files``, (name, text) pairs, in their order (docs/adr/0032). Each is an upload that nobody has bound to
+    a party yet, with the file's name as its title and the characters it holds, counted from 1, as its locator.
+
+    A passage holds at most LONGEST_CUT characters: as many whole paragraphs as fit or, of a longer paragraph, a part that ends
+    at least SHORTEST_CUT characters on and inside no number where that can be avoided (``_cut``); a blank line ends a number.
+    Only blank text between passages is left out. So a file of n characters gives at most n / SHORTEST_CUT + 1 passages. At most
+    MAX_EVIDENCE + 1 are cut, which no pack takes. InvalidPack when ``files`` is of another form, when a text holds a NUL
+    character or a surrogate code point, or when a name is no Document's title."""
+    if type(files) not in (tuple, list) or not all(type(item) is tuple and len(item) == 2 and storable(item[1]) for item in files):
+        raise InvalidPack("passages() takes a tuple or list of (name, text) pairs, whose texts hold no NUL character or surrogate code point")
+    found = (Document("upload", name, text[start:end], UNBOUND, f"characters {start + 1} to {end}") for name, text in files for start, end in _spans(text))
+    return tuple(islice(found, MAX_EVIDENCE + 1))

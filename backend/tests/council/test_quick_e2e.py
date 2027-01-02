@@ -328,20 +328,19 @@ def test_a_council_preflight_blocks_a_brief_the_frame_refuses_and_start_refuses_
 
 
 @pins("input-error", "input-error-spec", "input-error-inputs", "adr-no-inputs")
-def test_a_council_meeting_takes_no_attachments_reused_items_or_parent_run_yet():
+def test_a_council_meeting_takes_no_reused_items_or_parent_run_yet():
     from types import SimpleNamespace
     from round_robin.api.preflight import council_input_error
     configuration = council_run_configuration()
-    assert council_input_error(SimpleNamespace(payload=brief(), parent_run_id=None), [], configuration) is None
-    selected = ("council_input_unsupported", "A council meeting takes no attachments or reused items yet; deselect them or start a standard meeting.")
+    assert council_input_error(SimpleNamespace(payload=brief(), parent_run_id=None), [], configuration, ()) is None
+    reused = ("council_input_unsupported", "A council meeting takes no reused items yet; deselect them or start a standard meeting.")
     follows = ("council_input_unsupported", "A council meeting cannot follow up an earlier meeting yet; start it from a new meeting.")
-    for draft, reuse, expected in ((SimpleNamespace(payload=brief(selected_attachment_ids=["upload_x"]), parent_run_id=None), [], selected),
-                                   (SimpleNamespace(payload=brief(), parent_run_id=None), [{"kind": "evidence", "id": "evidence_x"}], selected),
+    for draft, reuse, expected in ((SimpleNamespace(payload=brief(), parent_run_id=None), [{"kind": "evidence", "id": "evidence_x"}], reused),
                                    (SimpleNamespace(payload=brief(), parent_run_id="run_parent"), [], follows)):
-        assert council_input_error(draft, reuse, configuration) == expected
+        assert council_input_error(draft, reuse, configuration, ()) == expected
     draft = SimpleNamespace(payload=brief(), parent_run_id=None)
-    unsupported = ("protocol_spec_unsupported", "This release cannot run the council protocol this meeting would pin.")
-    assert council_input_error(draft, [], {}) == council_input_error(draft, [], {**configuration, "spec_hash": "0" * 64}) == unsupported
+    unsupported = ("protocol_spec_unsupported", "This release cannot run the council protocol this meeting would pin; start a standard meeting.")
+    assert council_input_error(draft, [], {}, ()) == council_input_error(draft, [], {**configuration, "spec_hash": "0" * 64}, ()) == unsupported
 
 
 @pins("input-error-inputs", "adr-no-inputs")
@@ -370,13 +369,13 @@ def test_a_council_follow_up_selecting_one_item_of_its_parent_is_refused_for_tha
     started = client.post(f"/api/meetings/{meeting_id}/runs", json=command(preflight_id=quote.json()["id"], expected_draft_revision=revision))
     without = command(expected_draft_revision=revision, protocol="council-v1", depth="quick")
     plain = client.post(f"/api/meetings/{meeting_id}/preflight", json=without)
-    selected = "A council meeting takes no attachments or reused items yet; deselect them or start a standard meeting."
+    selected = "A council meeting takes no reused items yet; deselect them or start a standard meeting."
     follows = "A council meeting cannot follow up an earlier meeting yet; start it from a new meeting."
     assert (quote.status_code, quote.json()["blockers"], [entry["id"] for entry in quote.json()["reuse_manifest"]], started.status_code,
             started.json()["error"]["code"], started.json()["error"]["message"], plain.status_code, plain.json()["blockers"]) == \
            (200, [selected], ["evidence_parent"], 409, "council_input_unsupported", selected, 200, [follows])
     # Each preflight's command is bound to its body: its protocol and depth, and the selected item only when there is one
-    # (api/preflight.py:207-209), as the keyed hash of api/commands.py command_begin over this literal body.
+    # (api/preflight.py preflight), as the keyed hash of api/commands.py command_begin over this literal body.
     import hmac
     from round_robin.database.models import Command
 
@@ -399,8 +398,8 @@ def test_a_council_preflight_refuses_a_pinned_spec_its_executor_refuses(monkeypa
     document = json_module.loads(quick.document)
     paused = spec_module.ProtocolSpec(spec_module.spec_document({**document, "spec_id": "council-quick-v905", "gates": {"quorum": 2, "owner_pauses": 1}}))
     monkeypatch.setattr(spec_module, "SPECS", spec_module.registry_with(spec_module.SPECS, paused))
-    refused = council_input_error(SimpleNamespace(payload=brief(), parent_run_id=None), [], {**council_run_configuration(), **paused.pin})
-    assert refused == ("protocol_spec_unsupported", "This release cannot run the council protocol this meeting would pin.")
+    refused = council_input_error(SimpleNamespace(payload=brief(), parent_run_id=None), [], {**council_run_configuration(), **paused.pin}, ())
+    assert refused == ("protocol_spec_unsupported", "This release cannot run the council protocol this meeting would pin; start a standard meeting.")
 
 
 @pins("adr-cancelled")

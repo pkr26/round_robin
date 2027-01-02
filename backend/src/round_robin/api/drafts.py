@@ -82,6 +82,13 @@ def run_history(meeting_id: str, cursor: str | None = None, limit: int = 20, own
     return {"items": [run_view(session, run) for run in rows[:limit]], "next_cursor": rows[limit - 1].id if len(rows) > limit else None}
 
 
+def _refuse_deleted_files(session: Session, meeting_id: str, brief) -> None:
+    """Refuse a draft that selects a file of its meeting that was deleted: no list shows the file, so nobody could deselect it."""
+    if brief.selected_attachment_ids and session.scalar(select(Upload.id).where(Upload.id.in_(brief.selected_attachment_ids), Upload.meeting_id == meeting_id,
+                                                                                Upload.status == "purged").limit(1)) is not None:
+        fail("input_scope_invalid", "This draft selects a file that was deleted. Deselect it, then save the draft.")
+
+
 @router.patch("/api/meetings/{meeting_id}/draft", response_model=DraftView)
 @router.put("/api/meetings/{meeting_id}/draft", include_in_schema=False, response_model=DraftView)
 def save_draft(meeting_id: str, body: SaveDraft, request: Request, owner=Depends(require_owner), session: Session = Depends(get_db)):
@@ -94,6 +101,7 @@ def save_draft(meeting_id: str, body: SaveDraft, request: Request, owner=Depends
         draft = session.get(Draft, meeting_id)
         if draft.revision != body.expected_revision:
             fail("draft_conflict", "The draft changed; reload and reconcile edits", retry_scope="read")
+        _refuse_deleted_files(session, meeting_id, body.brief)
         payload = body.brief.model_dump(mode="json")
         payload["revision"] = draft.revision + 1
         draft.revision += 1
@@ -121,6 +129,7 @@ def follow_up(meeting_id: str, body: FollowUp, request: Request, owner=Depends(r
         draft = session.get(Draft, meeting_id)
         if draft.revision != body.expected_draft_revision:
             fail("draft_conflict", "The draft changed; reload and reconcile edits before creating a follow-up", retry_scope="read")
+        _refuse_deleted_files(session, meeting_id, body.brief)
         draft.revision += 1
         payload = body.brief.model_dump(mode="json")
         payload["revision"] = draft.revision

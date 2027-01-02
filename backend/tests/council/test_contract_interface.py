@@ -23,12 +23,13 @@ import round_robin.deliberation.diagnostics as diagnostics_module
 from round_robin.deliberation.diagnostics import (MAX_PATH, MAX_REPAIR, MAX_VALUE, PATH, Diagnostic, estimated_tokens, excerpt, quoted, repair_text,
                                                   safe)
 import round_robin.deliberation.packets as packets_module
-from round_robin.deliberation.packets import NEUTRAL, Packet, SeatCard, decision_text, opening_packet, visible_target
+from round_robin.deliberation.packets import NEUTRAL, Packet, SeatCard, decision_text, opening_packet, unfit, visible_target
 import round_robin.deliberation.salvage as salvage_module
 from round_robin.deliberation.salvage import Salvage, Scope, salvage
 import round_robin.deliberation.schemas as schemas_module
 from round_robin.deliberation.schemas import (CONTRACTS, MINUTES, MODELS, OPENING, Alternative, Cell, ClerkQuestion, ContractError, Finding, Headline,
                                               Minutes, Opening, Point, Question, Quote, Unknown, dump, schema, schema_bytes)
+from round_robin.domain.capacity import SIMULATED, Unfit
 from round_robin.domain.frame import storable
 
 from backend.tests.council.contract_support import HOSTILE_JSON, KEYS, Pairs, as_json, as_pairs, golden_packets, parsed, violations
@@ -73,11 +74,13 @@ CALLS = {
     "quoted": (quoted, lambda: {"text": "a\u2028b"}), "salvage": (salvage, lambda: {"contract": OPENING, "scope": SCOPE, "answer": as_json(OPENING_ANSWER)}),
     "decision_text": (decision_text, lambda: {"frame": FRAME}), "visible_target": (visible_target, lambda: {"frame": FRAME, "card": NEUTRAL}),
     "opening_packet": (opening_packet, lambda: {"frame": FRAME, "pack": PACK, "card": NEUTRAL}),
+    "unfit": (unfit, lambda: {"pack": PACK, "view": PACKET.view(), "capacity": SIMULATED, "cap": 16_000, "effort": "low"}),
     "Diagnostic.line": (KEPT.actions[0].line, lambda: {}), "Salvage.repair": (KEPT.repair, lambda: {}), "Packet.view": (PACKET.view, lambda: {}),
 }
 #: The values each call may return besides raising ContractError.
 RETURNS = {"excerpt": str, "estimated_tokens": int, "repair_text": str, "safe": str, "quoted": str, "salvage": Salvage, "schema": dict, "schema_bytes": bytes,
-           "dump": str, "decision_text": str, "visible_target": int, "opening_packet": Packet, "Diagnostic.line": str, "Salvage.repair": str, "Packet.view": dict}
+           "dump": str, "decision_text": str, "visible_target": int, "opening_packet": Packet, "unfit": (Unfit, type(None)), "Diagnostic.line": str,
+           "Salvage.repair": str, "Packet.view": dict}
 #: Each SIZED and TYPED value by its name.
 VALUES = {**SIZED, **TYPED}
 

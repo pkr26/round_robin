@@ -539,7 +539,7 @@ def finished(application, run_id: str):
 def test_a_supplier_file_that_fills_the_passages_fits_a_flagged_meeting_end_to_end(tmp_path, flagged, characters, refused):
     """A 40,000-character supplier file is 20 passages and about 58 KB of proposal packet: over today's 48 KB ceiling,
     admitted and run end to end under the flag. A 50 KiB file (26 passages) is still over the 24-passage limit,
-    which rd-10's CapacityModel replaces."""
+    which the CapacityModel of ADR 0032 replaces for council meetings only."""
     settings = replace(Settings(), real_model_v0=flagged, artifact_directory=tmp_path / "artifacts")
     application = create_app(f"sqlite:///{tmp_path / 'upload.db'}", settings=settings, initialize=True)
     with TestClient(application) as client:

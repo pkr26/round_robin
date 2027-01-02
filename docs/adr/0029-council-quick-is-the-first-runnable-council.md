@@ -26,7 +26,7 @@ Council-Quick runs as an executor of its own, behind protocol `council-v1`. The 
 
 ## Known limits
 
-- A council meeting takes no attachments, reused items or parent run yet: preflight blocks such a draft and Start refuses it (`api/preflight.py` `council_input_error`).
+- A council meeting takes no reused items or parent run yet: preflight blocks such a draft and Start refuses it (`api/preflight.py` `council_input_error`). (Amended 2027-01-02 by [ADR 0032](0032-a-council-call-must-fit-its-model-before-its-meeting-starts.md): it takes files.)
 - Preflight blocks, and Start refuses, a configuration that names a seat's model with more than the 120 characters the seats table holds, though an operator file takes 128 (`council_seat_unsupported`).
 - A live council meeting sends each vendor the legacy request layout (`providers/http.py` `HTTPProvider._council_payload`); rd-11 builds the gateway adapters.
 - The simulated advisers rank DEFER first and rate each option on each criterion unknown, so a simulated council meeting with no adapter given recommends no option; rd-19 makes the scripted seats the simulated default.

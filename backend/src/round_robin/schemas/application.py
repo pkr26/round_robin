@@ -74,6 +74,10 @@ class DeleteMeeting(Contract):
     command_id: UUID
 
 
+class DeleteUpload(Contract):
+    command_id: UUID
+
+
 class RecordOutcome(Contract):
     command_id: UUID
     run_id: Id

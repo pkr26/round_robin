@@ -232,6 +232,7 @@ def test_each_exact_type_check_refuses_an_instance_of_a_subclass(app):
     from round_robin.deliberation.packets import NEUTRAL
     from round_robin.deliberation.simulator import ScriptedSeat
     from round_robin.deliberation.spec import SpecError
+    from round_robin.domain.capacity import SIMULATED
     from round_robin.orchestration import council_steps, council_store
     from round_robin.orchestration.council_store import CouncilRunState, SeatPlan
     from round_robin.providers.base import PROVIDERS, ProviderResult
@@ -274,9 +275,10 @@ def test_each_exact_type_check_refuses_an_instance_of_a_subclass(app):
             "council.compile_board": lambda: council.compile_board(session, subclassed(state)),
             "council_store.checked_row": lambda: council_store.checked_row(SubRow(id="x"), Row),
             "council_store.is_council": lambda: council_store.is_council(_Dict(configuration)),
-            "SeatPlan letter": lambda: SeatPlan(_Str("A"), NEUTRAL, "openai", "m"),
-            "SeatPlan card": lambda: SeatPlan("A", subclassed(NEUTRAL), "openai", "m"),
-            "SeatPlan vendor": lambda: SeatPlan("A", NEUTRAL, _Str("openai"), "m"),
+            "SeatPlan letter": lambda: SeatPlan(_Str("A"), NEUTRAL, "openai", "m", SIMULATED),
+            "SeatPlan card": lambda: SeatPlan("A", subclassed(NEUTRAL), "openai", "m", SIMULATED),
+            "SeatPlan vendor": lambda: SeatPlan("A", NEUTRAL, _Str("openai"), "m", SIMULATED),
+            "SeatPlan capacity": lambda: SeatPlan("A", NEUTRAL, "openai", "m", subclassed(SIMULATED)),
             "council_store.frame_rows": lambda: council_store.frame_rows(_Str(run_id), state.frame),
             "seat_plans models": lambda: CouncilRunState.seat_plans(QUICK, {**configuration, "models": _Dict(configuration["models"])}),
             "CouncilRunState field": lambda: replace(state, run_id=_Str(run_id)),
@@ -327,7 +329,7 @@ def test_each_exact_type_check_refuses_an_instance_of_a_subclass(app):
     refused = "CouncilStateError"
     assert found == {"council.refusal": refused, "council.next_action": refused, "council.compile_board": refused, "council_store.checked_row": refused,
                      "council_store.is_council": "False", "SeatPlan letter": refused, "SeatPlan card": refused, "SeatPlan vendor": refused,
-                     "council_store.frame_rows": refused, "seat_plans models": refused, "CouncilRunState field": refused, "CouncilRunState steps": refused,
+                     "SeatPlan capacity": refused, "council_store.frame_rows": refused, "seat_plans models": refused, "CouncilRunState field": refused, "CouncilRunState steps": refused,
                      "CouncilRunState seat": refused, "simulated_run": refused, "seat_plans spec": refused, "seat_plans configuration": refused,
                      "CouncilRunState minutes": refused, "council_store.clerk_vendor": refused, "council_steps.minutes_request": refused, "DecisionRecord": "InvalidRecord",
                      "clerk_packet record": "ContractError", "clerk_packet repair": "ContractError", "CouncilRequest clerk_packet": "ProviderFailure",

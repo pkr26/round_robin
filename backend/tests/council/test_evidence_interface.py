@@ -13,7 +13,8 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 
 import round_robin.deliberation.agenda as agenda_module
-from round_robin.deliberation.agenda import Document, EvidenceItem, EvidencePack, InvalidPack, build_pack, documents_from_records
+from round_robin.deliberation.agenda import (Document, EvidenceItem, EvidencePack, InvalidPack, build_pack, documents_from_records, evidence_excess,
+                                             passages)
 import round_robin.deliberation.quotes as quotes_module
 from round_robin.deliberation.quotes import RESULTS, QuoteError, numerals, verify
 from round_robin.domain.frame import Fact, Frame, InvalidFrame, frame_from_brief
@@ -48,6 +49,9 @@ CALLS = {
     "numerals": (numerals, lambda: {"text": "1,600.00 and 8.25%"}),
     "build_pack": (build_pack, lambda: {"frame": FRAME, "documents": (Document(**DOCUMENT),), "valuation_date": VALUATION}),
     "documents_from_records": (documents_from_records, lambda: {"frame": FRAME, "records": [dict(RECORD)], "parties": {"evidence_upload": "O2"}}),
+    "evidence_excess": (evidence_excess, lambda: {"frame": FRAME, "documents": (Document(**DOCUMENT),)}),
+    "passages": (passages, lambda: {"files": (("terms.txt", "Installation is included in the price.\n\nDelivery takes two weeks."),)}),
+    "EvidencePack.excess": (PACK.excess, lambda: {}),
     "EvidenceItem.binds": (PACK.items[0].binds, lambda: {"option": "O1"}),
     "EvidencePack.item": (PACK.item, lambda: {"handle": "E1"}),
     "EvidencePack.cell_handles": (PACK.cell_handles, lambda: {"frame": FRAME, "handles": ("E1", "C1")}),

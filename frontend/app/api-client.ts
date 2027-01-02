@@ -148,6 +148,7 @@ function safeReplayBody(path: string, body: Record<string, unknown>): Record<str
   let allowed: string[] | undefined;
   if (/^\/api\/meetings\/[^/]+\/runs$/.test(path)) allowed = ["preflight_id", "expected_draft_revision", "replace_parent_run_version"];
   else if (/^\/api\/meetings\/[^/]+\/preflight$/.test(path)) allowed = ["expected_draft_revision", "mode"];
+  else if (/^\/api\/meetings\/[^/]+\/uploads\/[^/]+$/.test(path)) allowed = [];
   else if (/^\/api\/runs\/[^/]+\/exports$/.test(path)) allowed = ["report_id", "format"];
   else if (/^\/api\/runs\/[^/]+\/cancel$/.test(path)) allowed = ["expected_run_version"];
   else if (/^\/api\/runs\/[^/]+\/retries$/.test(path)) allowed = ["expected_run_version", "stage"];

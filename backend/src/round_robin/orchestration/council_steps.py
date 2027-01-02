@@ -7,12 +7,14 @@ receipt of its answer, and the simulated advisers of a simulated council run.
   the request's contract's schema does not hash to the stage's pin (invalid_frozen_inputs); when the run's openings have
   made the stage's calls already (step_call_limit); when the timeout would be under ``floor`` (deadline_infeasible); or
   when the run's active clock started more than a second after now (clock_regression, orchestration/budget.py
-  active_elapsed).
+  active_elapsed). ProviderFailure, not sent, when the call does not fit what the seat's model can take
+  (deliberation/packets.py ``unfit``, which preflight and the adapter ask too): reasoning_effort_unsupported for the
+  effort, and context_limit for any other limit.
 - ``minutes_request`` builds a clerk's step's CouncilRequest in the same way, its calls counted over both rounds against
   the stage's calls and repairs, from the stored decision record (orchestration/council.py stored_record). It computes the
   decision again from the Board and refuses, with the log naming what differs, a decision whose outcome or wording is not
   the record's, a vendor that is not the step's and a packet that is not the one the step was spawned with
-  (invalid_frozen_inputs).
+  (invalid_frozen_inputs). Its call must fit the model of its vendor's seat.
 - ``kept_opening`` salvages the answer's text in the request's scope (deliberation/salvage.py), whatever adapter wrote it,
   and gives the contribution's record, or None when salvage keeps no opening, and the salvage's record. ``kept_minutes``
   does the same with the minutes, which deliberation/minutes.py ``judged`` must also let stand; their record holds what
@@ -32,14 +34,15 @@ import logging
 from round_robin.database.models import Run, Step
 from round_robin.deliberation.decide import decide
 from round_robin.deliberation.minutes import choice, clerk_packet, judged
-from round_robin.deliberation.packets import opening_packet
+from round_robin.deliberation.packets import opening_packet, unfit
 from round_robin.deliberation.salvage import Salvage, salvage
 from round_robin.deliberation.schemas import dump, schema_bytes
 from round_robin.deliberation.scripts import SEATS, _number
 from round_robin.deliberation.simulator import Script, ScriptedSeat, Truth
 from round_robin.deliberation.spec import MAX_ACTIVE_SECONDS, Stage
+from round_robin.domain.capacity import CapacityModel
 from round_robin.domain.frame import DEFER
-from round_robin.providers.base import ProviderResult
+from round_robin.providers.base import ProviderFailure, ProviderResult
 from round_robin.providers.scripted_council import CLERK, CouncilRequest, ScriptedCouncilProvider
 
 from .budget import BudgetDenied, active_elapsed
@@ -68,9 +71,12 @@ def _timeout(state: CouncilRunState, run, stage: Stage, steps: tuple, *, margin:
     return min(stage.ceiling_seconds, left)
 
 
-def _pinned(request: CouncilRequest, stage: Stage) -> CouncilRequest:
+def _sendable(request: CouncilRequest, stage: Stage, capacity: CapacityModel) -> CouncilRequest:
     if hashlib.sha256(schema_bytes(request.contract)).hexdigest() != stage.contract_sha256:
         raise BudgetDenied("invalid_frozen_inputs")
+    broken = unfit(request.pack, request.packet(), capacity, cap=request.max_output_tokens, effort=request.reasoning_effort)
+    if broken is not None:
+        raise ProviderFailure("reasoning_effort_unsupported" if broken.limit == "effort" else "context_limit", may_have_sent=False)
     return request
 
 
@@ -85,8 +91,8 @@ def opening_request(state: CouncilRunState, run, step, *, margin: float, floor: 
     if opening_packet(state.frame, state.pack, seat.card).packet_sha256 != step.packet_sha256:
         raise BudgetDenied("invalid_frozen_inputs")
     timeout = _timeout(state, run, stage, state.steps, margin=margin, floor=floor)
-    return _pinned(CouncilRequest(run.id, step.id, OPENING, seat.letter, state.frame, state.pack, stage.max_output_tokens, timeout, card=seat.card,
-                                  reasoning_effort=stage.effort), stage)
+    return _sendable(CouncilRequest(run.id, step.id, OPENING, seat.letter, state.frame, state.pack, stage.max_output_tokens, timeout, card=seat.card,
+                                    reasoning_effort=stage.effort), stage, seat.capacity)
 
 
 def minutes_request(session, state: CouncilRunState, run, step, *, margin: float, floor: float) -> CouncilRequest:
@@ -103,8 +109,9 @@ def minutes_request(session, state: CouncilRunState, run, step, *, margin: float
         logger.warning("Council run %s: the clerk's call is refused, because %s is not the stored one", run.id, differs)
         raise BudgetDenied("invalid_frozen_inputs")
     timeout = _timeout(state, run, stage, state.minutes, margin=margin, floor=floor)
-    return _pinned(CouncilRequest(run.id, step.id, MINUTES, CLERK, state.frame, state.pack, stage.max_output_tokens, timeout, decision=decision,
-                                  reasoning_effort=stage.effort, clerk_packet=packet), stage)
+    capacity = next(seat.capacity for seat in state.seats if seat.vendor == step.provider)
+    return _sendable(CouncilRequest(run.id, step.id, MINUTES, CLERK, state.frame, state.pack, stage.max_output_tokens, timeout, decision=decision,
+                                    reasoning_effort=stage.effort, clerk_packet=packet), stage, capacity)
 
 
 def _salvaged(request: CouncilRequest, result: ProviderResult) -> Salvage:

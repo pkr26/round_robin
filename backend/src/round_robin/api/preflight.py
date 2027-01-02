@@ -86,16 +86,42 @@ def pinned_depth(configuration) -> str:
         fail("preflight_stale", "Configuration changed after preflight")
 
 
-def council_input_error(draft, reuse, configuration) -> tuple[str, str] | None:
-    """The first reason a draft does not start a council meeting under ``configuration``, as a (code, message) pair, or
-    None: the configuration pins no released spec, or one the Council's executor refuses (orchestration/council.py
-    refusal), both protocol_spec_unsupported; orchestration/council_store.py CouncilRunState.seat_plans refuses that spec
-    under the configuration, as it does a model name longer than a seat holds (council_seat_unsupported); the draft
-    selects attachments or reuses a parent's items, or follows up an earlier meeting (council_input_unsupported); or its
-    brief has no Frame (domain/frame.py frame_from_brief), or its Frame's evidence pack fails to build
-    (council_brief_unsupported)."""
+# What a council's preflight and Start say, each with a control that exists (docs/adr/0032).
+SPEC_UNSUPPORTED = "This release cannot run the council protocol this meeting would pin; start a standard meeting."
+SHORTEN = "Deselect a file, upload a shorter one or shorten the brief, then save the draft"
+EVIDENCE_LIMITS = {"characters": "hold more than {:,} characters of evidence", "passages": "make more than {:,} passages of evidence"}
+FILES_UNBOUND = ("The advisers will read the selected files, but no file is tied to an option yet, so a verdict that rests only on a file does not count. "
+                 "Copy what an option must be judged on into “Selected supporting text” too, then save the draft.")
+
+
+def council_seat_error(spec, seats, frame, pack) -> tuple[str, str] | None:
+    """The first of ``seats`` whose model cannot take its opening on ``frame`` and ``pack`` at the cap and effort that ``spec``
+    pins (deliberation/packets.py unfit, which the worker's request builder and the vendor's adapter ask again), as a (code,
+    message) pair, or None: council_seat_unsupported for the effort, and council_context_limit for the context window."""
+    from round_robin.deliberation.packets import opening_packet, unfit
+    stage = spec.stage("opening")
+    for seat in seats:
+        broken = unfit(pack, opening_packet(frame, pack, seat.card).view(), seat.capacity, cap=stage.max_output_tokens, effort=stage.effort)
+        if broken is not None and broken.limit == "effort":
+            return "council_seat_unsupported", (f"{seat.model} does not take the reasoning effort of a council's opening; configure another model for "
+                                                f"{seat.vendor} or start a standard meeting.")
+        if broken is not None:
+            return "council_context_limit", (f"The brief and its files are too long for {seat.model}: one call needs about {broken.found:,} tokens, and it may "
+                                             f"use {broken.most:,}. {SHORTEN}, or configure a model with a larger context window.")
+    return None
+
+
+def council_input_error(draft, reuse, configuration, documents) -> tuple[str, str] | None:
+    """The first reason a draft does not start a council meeting under ``configuration`` with ``documents``, the passages of its
+    files, as a (code, message) pair, or None: the configuration pins no released spec, or one the Council's executor refuses
+    (orchestration/council.py refusal), both protocol_spec_unsupported; orchestration/council_store.py
+    CouncilRunState.seat_plans refuses that spec under the configuration, as it does a model name longer than a seat holds
+    (council_seat_unsupported); the draft reuses a parent's items, or follows up an earlier meeting
+    (council_input_unsupported); its brief has no Frame (domain/frame.py frame_from_brief), or its Frame's evidence pack fails
+    to build (council_brief_unsupported); its evidence passes a limit (deliberation/agenda.py evidence_excess,
+    council_evidence_limit); or ``council_seat_error`` gives one."""
     from zoneinfo import ZoneInfo
-    from round_robin.deliberation.agenda import build_pack
+    from round_robin.deliberation.agenda import build_pack, evidence_excess
     from round_robin.deliberation.spec import SpecError, pinned_spec
     from round_robin.domain.frame import frame_from_brief
     from round_robin.orchestration.council import refusal
@@ -104,23 +130,39 @@ def council_input_error(draft, reuse, configuration) -> tuple[str, str] | None:
     try:
         spec = pinned_spec(configuration)
     except SpecError:
-        return "protocol_spec_unsupported", "This release cannot run the council protocol this meeting would pin."
+        return "protocol_spec_unsupported", SPEC_UNSUPPORTED
     if refusal(spec) is not None:
-        return "protocol_spec_unsupported", "This release cannot run the council protocol this meeting would pin."
+        return "protocol_spec_unsupported", SPEC_UNSUPPORTED
     try:
-        CouncilRunState.seat_plans(spec, configuration)
+        seats = CouncilRunState.seat_plans(spec, configuration)
     except CouncilStateError:
         return "council_seat_unsupported", "A council seat takes a model name of 1 to 120 characters; configure one for each provider or start a standard meeting."
-    if draft.payload.get("selected_attachment_ids") or reuse:
-        return "council_input_unsupported", "A council meeting takes no attachments or reused items yet; deselect them or start a standard meeting."
+    if reuse:
+        return "council_input_unsupported", "A council meeting takes no reused items yet; deselect them or start a standard meeting."
     if draft.parent_run_id:
         return "council_input_unsupported", "A council meeting cannot follow up an earlier meeting yet; start it from a new meeting."
     try:
         frame = frame_from_brief(DraftBrief.model_validate(draft.payload))
-        build_pack(frame, (), valuation_date=utcnow().astimezone(ZoneInfo(frame.timezone)).date())
+        broken = evidence_excess(frame, documents)
+        if broken is not None:
+            return "council_evidence_limit", f"The brief and its files {EVIDENCE_LIMITS[broken.limit].format(broken.most)}, the most a council meeting reads. {SHORTEN}."
+        pack = build_pack(frame, documents, valuation_date=utcnow().astimezone(ZoneInfo(frame.timezone)).date())
     except ValueError as error:
-        return "council_brief_unsupported", f"The brief cannot be framed for a council meeting: {str(error)[:300]}"
-    return None
+        return "council_brief_unsupported", (f"The brief cannot be framed for a council meeting: {str(error)[:300]}. Change the brief and save the draft, or start a "
+                                             "standard meeting.")
+    return council_seat_error(spec, seats, frame, pack)
+
+
+def council_preflight_error(session: Session, draft, owner: str, reuse, configuration, manifest) -> tuple[str, str] | None:
+    """What ``council_input_error`` gives for the draft with the files that ``manifest`` names, read as its run will read them
+    (orchestration/council_store.py run_documents), or input_hash_invalid when one no longer holds the text it was saved
+    with."""
+    from round_robin.orchestration.council_store import CouncilStateError, run_documents
+    try:
+        documents = run_documents(session, manifest, draft.payload.get("selected_attachment_ids", []), meeting_id=draft.meeting_id, owner_id=owner)
+    except CouncilStateError:
+        return "input_hash_invalid", "A selected file no longer holds the text it was saved with. Deselect it and upload it again, then save the draft."
+    return council_input_error(draft, reuse, configuration, documents)
 
 
 def selected_manifest(session: Session, meeting_id: str, owner: str, brief: dict) -> list[dict]:
@@ -128,7 +170,7 @@ def selected_manifest(session: Session, meeting_id: str, owner: str, brief: dict
     for input_id in brief.get("selected_attachment_ids", []):
         item = session.get(Upload, input_id)
         if not item or item.meeting_id != meeting_id or item.owner_id != owner or item.status != "ready" or not item.sha256 or set(item.recipients) != set(PROVIDERS):
-            fail("input_scope_invalid", "Only ready, immutable same-meeting inputs shared with all three providers may be selected")
+            fail("input_scope_invalid", "A selected file is missing or not ready. Deselect it or upload it again, then save the draft.")
         manifest.append({"id": item.id, "sha256": item.sha256, "recipients": PROVIDERS, "byte_size": item.byte_size})
     return manifest
 
@@ -226,11 +268,13 @@ def preflight(meeting_id: str, body: PreflightRequest, request: Request, owner=D
         configuration = configuration_for(request.app.state.settings, body.mode, body.protocol, body.depth)
         blockers, warnings = [], []
         if body.protocol is not None:
-            packet_error = council_input_error(draft, reuse, configuration)
+            packet_error = council_preflight_error(session, draft, owner, reuse, configuration, manifest)
         else:
             packet_error = input_packet_error(session, meeting_id, owner, draft.payload, manifest, reuse, real_model_v0=run_uses_real_model_v0(configuration))
         if packet_error:
             blockers.append(packet_error[1])
+        if body.protocol is not None and manifest:
+            warnings.append(FILES_UNBOUND)
         if body.mode == "live" and not configuration.get("funded"):
             blockers.append("Live provider access requires frozen validated pricing, capabilities and an explicitly funded operator policy; this configuration is not funded.")
         if policies and any(policy.spending_locked for policy in policies):
@@ -278,7 +322,7 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
                                                                       pinned_depth(row.payload["configuration"]) if council else None)):
             fail("preflight_stale", "Configuration changed after preflight")
         if row.payload["input_manifest"] != selected_manifest(session, meeting_id, owner, draft.payload):
-            fail("input_scope_invalid", "Selected inputs changed after preflight")
+            fail("input_scope_invalid", "Selected inputs changed after preflight; review a fresh preflight.")
         try:
             accepted_reuse = row.payload.get("reuse_manifest", [])
             selections = [{key: item[key] for key in ("id", "kind", "version", "sha256")} for item in accepted_reuse]
@@ -287,7 +331,7 @@ def start_run(meeting_id: str, body: StartRun, request: Request, owner=Depends(r
         except ValueError:
             fail("reuse_scope_invalid", "Selected parent content changed after preflight; review it again")
         if council:
-            packet_error = council_input_error(draft, accepted_reuse, row.payload["configuration"])
+            packet_error = council_preflight_error(session, draft, owner, accepted_reuse, row.payload["configuration"], row.payload["input_manifest"])
         else:
             packet_error = input_packet_error(session, meeting_id, owner, draft.payload, row.payload["input_manifest"], accepted_reuse,
                                               real_model_v0=run_uses_real_model_v0(row.payload["configuration"]))

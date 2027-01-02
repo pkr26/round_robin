@@ -27,8 +27,8 @@ WHOLE = ("orchestration/council.py", "orchestration/council_store.py", "orchestr
 FUNCTIONS = {"worker/tasks.py": ("council_claim", "_council_adapter", "_opening_claim", "_clerk_claim", "council_receipt", "_fail_council_opening"),
              "api/events.py": ("council_validity", "_certified", "_report_readiness", "council_run", "current_report_row"),
              "reports/read_adapters.py": ("read_council_report",),
-             "api/preflight.py": ("council_configuration", "configuration_for", "pinned_depth", "council_input_error"),
-             "providers/http.py": ("HTTPProvider._council_payload", "HTTPProvider._body"),
+             "api/preflight.py": ("council_configuration", "configuration_for", "pinned_depth", "council_seat_error", "council_input_error", "council_preflight_error"),
+             "providers/http.py": ("HTTPProvider._council_payload", "HTTPProvider._body", "HTTPProvider._check_council_fit"),
              "schemas/application.py": ("PreflightRequest.council_pair",)}
 #: The loop this item adds inside a legacy function, by module and function; that function's other loops are legacy
 #: code.
@@ -171,7 +171,12 @@ LOOPS = {
     "council_store._values: _FRAME_COLUMNS[type(item)]": "test_load_refuses_each_frame_column_changed_by_hand",
     "council_store.CouncilRunState.__post_init__: kinds": "test_the_run_state_holds_typed_fields_and_reads_the_configuration_through_its_own_methods",
     "council_store.CouncilRunState.__post_init__: self.seats": "test_the_run_state_holds_typed_fields_and_reads_the_configuration_through_its_own_methods",
-    "council_store.CouncilRunState.seat_plans: enumerate(spec.seats)":
+    "council_store._file: sorted(row.recipients)": "test_a_run_reads_exactly_the_files_its_frozen_brief_selects_or_is_stopped_with_nothing_sent",
+    "council_store._file: sorted(PROVIDERS)": "test_a_run_reads_exactly_the_files_its_frozen_brief_selects_or_is_stopped_with_nothing_sent",
+    "council_store.run_documents: entries": "test_a_run_reads_exactly_the_files_its_frozen_brief_selects_or_is_stopped_with_nothing_sent",
+    "council_store.run_documents: entries #2": "test_a_run_reads_exactly_the_files_its_frozen_brief_selects_or_is_stopped_with_nothing_sent",
+    "council_store.run_documents: entries #3": "test_a_run_reads_exactly_the_files_its_frozen_brief_selects_or_is_stopped_with_nothing_sent",
+    "council_store.CouncilRunState.seat_plans: zip(spec.seats, cycle(PROVIDERS))":
         "test_seat_plans_seat_each_seat_on_its_provider_and_refuse_another_type_a_model_no_seat_takes_or_another_card",
     "council_store.CouncilRunState.seat_plans: zip(seats, spec.seats)": E7,
     "council_store._stored_frame: list(session.scalars(select(CouncilFrameOption).where(CouncilFrameOption.run_id == run_id)"
@@ -204,6 +209,7 @@ LOOPS = {
     "council_store.standing: set(cells)": "test_an_owners_fail_eliminates_the_recommended_option_though_every_seat_said_pass",
     "council_store.standing: cells": "test_an_owners_fail_eliminates_the_recommended_option_though_every_seat_said_pass",
     "council_steps.minutes_request: checks": "test_the_clerks_request_takes_its_pinned_stage_and_each_mismatch_refuses_it_unsent",
+    "council_steps.minutes_request: state.seats": "test_a_call_that_does_not_fit_its_model_fails_its_own_step_unsent_and_unpaid",
     "council_steps._timeout: steps": "test_an_openings_request_follows_its_pinned_stage_and_is_refused_as_its_docstring_says",
     "council_steps._salvage_record: dict(sorted(Counter((item.rule for item in kept.actions)).items()))":
         "test_each_item_of_each_collection_an_opening_holds_is_recorded_stored_and_shown",
@@ -221,6 +227,7 @@ LOOPS = {
         "test_the_decision_reader_refuses_a_report_whose_named_contributions_do_not_verify",
     "read_adapters.read_council_report: sorted(named)": "test_the_decision_reader_refuses_a_report_whose_named_contributions_do_not_verify",
     "preflight.preflight: ('selected_parent_items', 'protocol', 'depth')": "test_legacy_command_hash_replays_after_new_optional_fields_are_added",
+    "preflight.council_seat_error: seats": "test_preflight_the_request_builder_and_the_adapter_give_one_answer_for_each_seat",
 }
 
 

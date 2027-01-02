@@ -20,6 +20,8 @@ as one space. The Frame's facts are items of the evidence pack, not lines of the
 A Packet's ``scope`` holds the handles of its Frame and pack and its target, for salvage. ``view()`` holds what a seat is
 to be sent: the stage, the contract's name and the three texts. ``packet_sha256`` is the SHA-256 of the view's canonical JSON
 (keys sorted, no spaces, UTF-8). The view holds no text but the Frame's, the pack's, the card's and this module's own.
+
+``unfit(pack, view, capacity, cap=..., effort=...)`` says whether a council call fits the evidence limits and its model.
 """
 
 from __future__ import annotations
@@ -31,10 +33,11 @@ import re
 
 from round_robin.deliberation.agenda import EvidencePack, InvalidPack
 from round_robin.deliberation.salvage import Scope
-from round_robin.deliberation.schemas import OPENING, ContractError
+from round_robin.deliberation.schemas import OPENING, ContractError, schema_bytes
+from round_robin.domain.capacity import CapacityModel, Unfit
 from round_robin.domain.frame import DEFER, NEUTRAL as NEUTRAL_PARTY, OWNER, UNBOUND, Budget, Criterion, Deadline, Frame, LeadTime, storable
 
-__all__ = ["INSTRUCTIONS", "NEUTRAL", "TASK", "Packet", "SeatCard", "decision_text", "opening_packet", "visible_target"]
+__all__ = ["INSTRUCTIONS", "NEUTRAL", "TASK", "Packet", "SeatCard", "decision_text", "opening_packet", "unfit", "visible_target"]
 
 MAX_CARD, MAX_FINDINGS = 4000, 12
 LENS = re.compile(r"[a-z][a-z0-9_-]{0,39}")
@@ -204,3 +207,18 @@ def opening_packet(frame: Frame, pack: EvidencePack, card: SeatCard = NEUTRAL) -
     task = (f"YOUR SEAT ({card.lens})\n{card.text}\n\nYOUR OPENING\n"
             + TASK.format(findings=card.findings, cells=len(frame.options) * len(frame.criteria), target=f"{target:,}"))
     return Packet("opening", OPENING, card, INSTRUCTIONS.format(example=frame.options[0].id), context, task, scope)
+
+
+def unfit(pack: EvidencePack, view: dict[str, str], capacity: CapacityModel, *, cap: int, effort: str | None) -> Unfit | None:
+    """The first limit that a council call breaks, or None when it fits (docs/adr/0032): the evidence's (agenda.py
+    ``EvidencePack.excess``), else the model's (domain/capacity.py ``CapacityModel.unfit``) for the UTF-8 bytes of what a model
+    reads of it, the instructions, context and task of ``view``, a packet's view, and the schema of its contract. Council
+    preflight, Start, the worker's request builder and the vendor's adapter all ask this function, so none of them admits a call
+    that another refuses. ContractError when an argument is of another type, or ``view`` lacks one of those texts or names no
+    contract."""
+    texts = [view.get(name) for name in ("instructions", "context", "task")] if type(view) is dict else [None]
+    if not (isinstance(pack, EvidencePack) and isinstance(capacity, CapacityModel) and all(map(storable, texts))
+            and type(cap) is int and cap > 0 and (effort is None or storable(effort))):
+        raise ContractError("unfit() takes an EvidencePack, a packet's view, a CapacityModel, an output cap and a reasoning effort or None")
+    size = sum(len(text.encode("utf-8")) for text in texts) + len(schema_bytes(view.get("contract")))
+    return pack.excess() or capacity.unfit(size, cap, effort)

@@ -2,11 +2,11 @@
 rows they write.
 
 CouncilRunState is the one reader of a council run's configuration in domain/, deliberation/, decision/ and
-orchestration/council*.py: ``load`` reads the run's pin (deliberation/spec.py pinned_spec) and, through ``seat_plans``,
-its seats' models there, ``simulated_run`` its mode and ``pinned`` its pin. The Frame is built from the run's frozen
-brief (domain/frame.py frame_from_brief), the evidence pack from the Frame on the run's valuation date
-(``valuation_date``), and the rest from the council tables and the run's opening and clerk's steps. A ``session`` argument
-is a SQLAlchemy session.
+orchestration/council*.py: ``load`` reads the run's pin (deliberation/spec.py pinned_spec), the manifest of its files and,
+through ``seat_plans``, its seats' models and what each can take (domain/capacity.py configured) there, ``simulated_run``
+its mode and ``pinned`` its pin. The Frame is built from the run's frozen brief (domain/frame.py frame_from_brief), the
+evidence pack from the Frame and the run's files (``run_documents``) on the run's valuation date (``valuation_date``), and
+the rest from the council tables and the run's opening and clerk's steps. A ``session`` argument is a SQLAlchemy session.
 """
 
 from __future__ import annotations
@@ -15,17 +15,19 @@ from dataclasses import dataclass
 from datetime import date
 from functools import wraps
 import hashlib
+from itertools import cycle
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import inspect, select
 
 from round_robin.database.council_models import (CouncilCell, CouncilDecision, CouncilFrame, CouncilFrameCriterion, CouncilFrameOption,
                                                  CouncilPosition, CouncilQuote, CouncilSeat)
-from round_robin.database.models import Event, Run, Step
-from round_robin.deliberation.agenda import EvidencePack, build_pack
+from round_robin.database.models import Event, Run, Step, Upload
+from round_robin.deliberation.agenda import Document, EvidencePack, build_pack, passages
 from round_robin.deliberation.packets import SeatCard
 from round_robin.deliberation.scripts import SEATS
 from round_robin.deliberation.spec import CARDS, ProtocolSpec, card_sha256, pinned_spec, verify_spec
+from round_robin.domain.capacity import CapacityModel, configured
 from round_robin.domain.frame import Budget, Deadline, Frame, LeadTime, frame_from_brief, storable
 from round_robin.providers.base import PROVIDERS
 from round_robin.schemas.briefs import DraftBrief
@@ -35,7 +37,7 @@ from .budget import aware
 from .saved_state import read_saved_steps
 
 __all__ = ["ATTESTED", "MINUTES", "OPENING", "CouncilRunState", "CouncilStateError", "SeatPlan", "checked_row", "clerk_vendor", "decision_rows", "frame_rows",
-           "is_council", "owner_attestations", "record_frame", "refusing", "standing", "stored_rows", "valuation_date"]
+           "is_council", "owner_attestations", "record_frame", "refusing", "run_documents", "standing", "stored_rows", "valuation_date"]
 
 #: The stages of the openings and of the clerk's minutes, as their steps name them.
 OPENING, MINUTES = "opening", "minutes"
@@ -84,21 +86,22 @@ def is_council(configuration: object) -> bool:
 
 @dataclass(frozen=True)
 class SeatPlan:
-    """A seat of the run: its letter and lens card, from the spec, and the vendor and model it sits on. CouncilStateError
-    unless the letter is a seat's (A to E), the card a SeatCard, the vendor one of providers/base.py PROVIDERS and the
-    model text of 1 to 120 characters with no NUL character or surrogate code point (the seats table's limit), each of
-    exactly its type."""
+    """A seat of the run: its letter and lens card, from the spec, the vendor and model it sits on, and what a call of that
+    model can take. CouncilStateError unless the letter is a seat's (A to E), the card a SeatCard, the vendor one of
+    providers/base.py PROVIDERS, the model text of 1 to 120 characters with no NUL character or surrogate code point (the
+    seats table's limit) and the capacity a CapacityModel, each of exactly its type."""
 
     letter: str
     card: SeatCard
     vendor: str
     model: str
+    capacity: CapacityModel
 
     @refusing
     def __post_init__(self) -> None:
         if not (type(self.letter) is str and self.letter in SEATS and type(self.card) is SeatCard and type(self.vendor) is str
-                and self.vendor in PROVIDERS and storable(self.model) and 1 <= len(self.model) <= MAX_MODEL):
-            raise CouncilStateError("A seat plan holds a seat's letter, a SeatCard, a provider and a model name")
+                and self.vendor in PROVIDERS and storable(self.model) and 1 <= len(self.model) <= MAX_MODEL and type(self.capacity) is CapacityModel):
+            raise CouncilStateError("A seat plan holds a seat's letter, a SeatCard, a provider, a model name and a CapacityModel")
 
 
 @refusing
@@ -170,6 +173,32 @@ def _stored_frame(session, run_id: str) -> list | None:
     return [head, *options, *criteria]
 
 
+def _file(session, entry: dict, meeting_id: str, owner_id: str) -> tuple[str, str] | None:
+    """The name and text of the file that ``entry`` of a manifest names, or None unless its row is one the run may read."""
+    row = session.get(Upload, entry["id"])
+    if row is None or row.status != "ready" or (row.meeting_id, row.owner_id) != (meeting_id, owner_id) or sorted(row.recipients) != sorted(PROVIDERS):
+        return None
+    text = row.canonical_text or ""
+    return (row.filename, text) if row.sha256 == entry["sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest() else None
+
+
+def run_documents(session, manifest: object, selected: list[str], *, meeting_id: str, owner_id: str) -> tuple[Document, ...]:
+    """The passages (deliberation/agenda.py ``passages``) of the files a run is given: those that ``selected``, the selection of
+    its brief, names. ``manifest`` is what the run's preflight froze of them, and None stands for an empty one. CouncilStateError
+    unless the manifest names exactly the selected files, in their order, and each is a ready upload of this meeting and owner,
+    shared with each of PROVIDERS, whose text and row both hold the SHA-256 that the manifest gives. A database error is
+    raised as it is."""
+    entries = [] if manifest is None else manifest
+    if type(entries) is not list or type(selected) is not list or not all(type(item) is dict and {"id", "sha256"} <= item.keys() for item in entries):
+        raise CouncilStateError("run_documents() takes a manifest, a list of objects that each give a file's id and sha256, and a list of files")
+    if [item["id"] for item in entries] != selected:
+        raise CouncilStateError("The manifest of a council run does not name the files its brief selects")
+    files = _decoded(lambda: [_file(session, item, meeting_id, owner_id) for item in entries])
+    if None in files:
+        raise CouncilStateError("A file that a council run was given is no longer the one its manifest names")
+    return passages(files)
+
+
 def _model(models: object, vendor: str) -> object:
     return models.get(vendor) if type(models) is dict else None
 
@@ -218,13 +247,14 @@ class CouncilRunState:
     @refusing
     def seat_plans(spec: ProtocolSpec, configuration: dict) -> tuple[SeatPlan, ...]:
         """The seats of ``spec`` under ``configuration``: seat i of the spec (from 0) sits on PROVIDERS[i % 3] with the
-        model the configuration names for it. CouncilStateError unless ``spec`` is a ProtocolSpec and ``configuration`` a
-        dict, each of exactly its type; when the configuration names no model a SeatPlan takes for a seat; or when a
-        seat's card does not hash to the spec's pin."""
+        model the configuration names for it, and the capacity it states for that model (domain/capacity.py configured).
+        CouncilStateError unless ``spec`` is a ProtocolSpec and ``configuration`` a dict, each of exactly its type; when the
+        configuration names no model or no capacity a SeatPlan takes for a seat; or when a seat's card does not hash to the
+        spec's pin."""
         if type(spec) is not ProtocolSpec or type(configuration) is not dict:
             raise CouncilStateError("seat_plans() takes a ProtocolSpec and a dict")
-        seats = tuple(SeatPlan(seat.seat, CARDS[(seat.lens, seat.lens_version)], PROVIDERS[index % len(PROVIDERS)],
-                               _model(configuration.get("models"), PROVIDERS[index % len(PROVIDERS)])) for index, seat in enumerate(spec.seats))
+        seats = tuple(SeatPlan(seat.seat, CARDS[(seat.lens, seat.lens_version)], vendor, _model(configuration.get("models"), vendor),
+                               configured(configuration, vendor)) for seat, vendor in zip(spec.seats, cycle(PROVIDERS)))
         if any(card_sha256(plan.card) != seat.card_sha256 for plan, seat in zip(seats, spec.seats)):
             raise CouncilStateError("A seat's lens card is not the one its spec pins")
         return seats
@@ -233,13 +263,15 @@ class CouncilRunState:
     def load(cls, session, run) -> CouncilRunState:
         """The state of ``run``, its seats those ``seat_plans`` gives for its spec under its configuration. A ValueError when
         the run's pin names no released spec (SpecError), its brief has no Frame or evidence pack, or (CouncilStateError)
-        ``run`` is not a Run row (``checked_row``), ``seat_plans`` refuses its spec and configuration, its stored frame
-        rows are not the Frame's, or one of its stored frame, option, criterion and decision rows does not decode
-        (UNDECODABLE)."""
+        ``run`` is not a Run row (``checked_row``), ``run_documents`` refuses its files, ``seat_plans`` refuses its spec and
+        configuration, its stored frame rows are not the Frame's, or one of its stored frame, option, criterion and decision
+        rows does not decode (UNDECODABLE)."""
         configuration = checked_row(run, Run).configuration
         spec = pinned_spec(configuration)
-        frame = frame_from_brief(DraftBrief.model_validate(run.input_snapshot))
+        brief = DraftBrief.model_validate(run.input_snapshot)
+        frame = frame_from_brief(brief)
         day = valuation_date(run, frame)
+        documents = run_documents(session, configuration.get("input_manifest"), brief.selected_attachment_ids, meeting_id=run.meeting_id, owner_id=run.owner_id)
         seats = cls.seat_plans(spec, configuration)
         stored = _stored_frame(session, run.id)
         if stored is not None and [_values(item) for item in stored] != [_values(item) for item in frame_rows(run.id, frame)]:
@@ -248,8 +280,8 @@ class CouncilRunState:
                                  .order_by(Step.role_slot_id, Step.round))
         openings, minutes = (tuple(step for step in steps if step.stage == stage) for stage in (OPENING, MINUTES))
         decided = _decoded(lambda: session.get(CouncilDecision, (run.id, 1))) is not None
-        return cls(run.id, spec, frame, build_pack(frame, (), valuation_date=day), day, cls.simulated_run(run), seats, openings, stored is not None,
-                   decided, minutes)
+        return cls(run.id, spec, frame, build_pack(frame, documents, valuation_date=day), day, cls.simulated_run(run), seats, openings,
+                   stored is not None, decided, minutes)
 
     def seat(self, letter: str) -> SeatPlan:
         """The seat with this letter; CouncilStateError when the run has none."""

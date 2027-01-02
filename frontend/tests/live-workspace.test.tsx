@@ -639,12 +639,15 @@ test('access revocation erases visible saved private state and editor selections
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
 
-test.each([false, true])('uncertain command uses retained UUID for reconciliation/retry: %s', async retry => {
+test.each([false, true])('uncertain command uses retained UUID for reconciliation/retry, and the review that stays open is read again: %s', async retry => {
   receipt = { intent: retry ? 'cancel:run_saved' : 'start:saved', path: '/api/meetings/saved/runs' };
   await mount(); await click(retry ? 'Retry the same action' : 'Reconcile pending action');
   await screen.findByText('The original action has been reconciled with saved server state.');
   expect(retry ? api.retryPendingCommand : api.reconcileCommand).toHaveBeenCalledOnce();
   expect(api.sendCommand).not.toHaveBeenCalled();
+  expect(await screen.findByRole('button', { name: 'Export JSON' })).toBeInTheDocument();
+  await click(new RegExp(`^${model.meeting.title}`)); // The open comparison, chosen again in the sidebar.
+  expect(await screen.findByRole('button', { name: 'Export JSON' })).toBeInTheDocument();
 });
 
 test('unconfirmed reconciliation retains the action and refuses invented success', async () => {
@@ -764,6 +767,53 @@ test.each(['ready', 'temporary'])('upload %s attaches only ready private files a
   expect(screen.getByRole('checkbox', { name: /new.txt/ })).toHaveProperty('checked', status === 'ready');
 });
 
+// prior-audit-recheck-a-2 (docs/adr/0032): a file that no review was given can be deleted, so old files need not block a new one.
+const storedFile = (index: number, status = 'ready') => ({ id: `upload_${index}`, filename: `file-${index}.txt`, status, byte_size: 12, sha256: 'b'.repeat(64), recipients: [] });
+
+test('an unticked and an unfinished file can be deleted once the draft is saved, a ticked one cannot, and five ticked files allow no sixth', async () => {
+  uploads = [1, 2, 3, 4, 5, 6].map(index => storedFile(index)).concat(storedFile(7, 'temporary'));
+  model.meeting.draft.selected_attachment_ids = uploads.slice(0, 5).map(item => item.id);
+  await mount(false);
+  const sixth = await screen.findByRole('checkbox', { name: /file-6.txt/ });
+  const deletion = (index: number) => screen.getByRole('button', { name: `Delete file-${index}.txt` });
+  expect(sixth).toBeDisabled();
+  expect(deletion(5)).toBeDisabled(); expect(deletion(7)).toBeEnabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: /file-5.txt/ }));
+  expect(sixth).toBeEnabled();
+  // The saved draft still selects file 5, and the server deletes no file that the saved draft selects.
+  expect(deletion(5)).toBeDisabled(); expect(deletion(7)).toBeDisabled();
+  await click('Save draft');
+  for (const index of [5, 7]) {
+    await waitFor(() => expect(deletion(index)).toBeEnabled());
+    await click(`Delete file-${index}.txt`);
+    await screen.findByText(`file-${index}.txt was deleted.`);
+    expect(api.sendCommand).toHaveBeenCalledWith(`delete-upload:upload_${index}`, `/api/meetings/${model.meeting.id}/uploads/upload_${index}`, {}, 'DELETE');
+    expect(screen.queryByRole('checkbox', { name: new RegExp(`file-${index}.txt`) })).not.toBeInTheDocument();
+  }
+  expect(sixth).toBeInTheDocument();
+});
+
+test('a file is deleted only from a saved draft, so a delete that was not confirmed costs no typed words, and the files are read anew once it is sent again', async () => {
+  uploads = [storedFile(1)];
+  await mount(); await click('Create a linked follow-up'); edit('Comparison title', 'Typed facts');
+  const box = await screen.findByRole('checkbox', { name: /file-1.txt/ });
+  // Recovering a command puts the saved draft back into the editor, so while edits are unsaved no command but the save is offered.
+  const offered = within(box.closest('form')!).getAllByRole('button').filter(button => !button.hasAttribute('disabled'));
+  expect(offered.map(button => button.textContent)).toEqual(['＋ Add candidate option', 'Save linked follow-up draft']);
+  expect(screen.getByLabelText('Upload selected text or Markdown')).toBeDisabled();
+  await click('Save linked follow-up draft');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Delete file-1.txt' })).toBeEnabled());
+  vi.mocked(api.sendCommand).mockImplementationOnce(async (intent, path) => { receipt = { intent, path }; throw new Error('The service is unavailable.'); });
+  await click('Delete file-1.txt');
+  expect(screen.getByRole('button', { name: 'Delete file-1.txt' })).toBeDisabled();
+  vi.mocked(api.retryPendingCommand).mockImplementation(async () => { receipt = null; uploads = []; return { id: 'upload_1', status: 'purged' }; });
+  await click('Retry the same action');
+  await screen.findByText('The original action has been reconciled with saved server state.');
+  await click('Edit draft');
+  expect(screen.getByLabelText('Comparison title')).toHaveValue('Typed facts');
+  await waitFor(() => expect(screen.queryByRole('checkbox', { name: /file-1.txt/ })).not.toBeInTheDocument());
+});
+
 test('autosave snapshots valid edits and preserves edits typed while the save is in flight', async () => {
   await mount(false); vi.useFakeTimers();
   const saving = deferred<any>(); vi.mocked(api.sendCommand).mockReturnValueOnce(saving.promise);
@@ -812,9 +862,11 @@ test('running review cancellation acknowledges saved state without erasing the r
 });
 
 test('clarification handles partial question formats and resumes the same run', async () => {
+  uploads = [storedFile(1)];
   model.snapshot.run.status = 'awaiting_input'; model.snapshot.questions = ['Confirm the price', { question: 'Confirm installation' }, { text: 'Confirm timing' }, {}, null];
   await mount(); await click('Answer and confirm brief');
   expect(screen.getByLabelText(/Approved public research terms/)).toBeDisabled();
+  expect(await screen.findByRole('button', { name: 'Delete file-1.txt' })).toBeDisabled();
   edit('Comparison title', 'Clarified facts'); await click('Confirm updated brief');
   await screen.findByText(/brief is confirmed/);
   expect(api.sendCommand).toHaveBeenCalledWith(expect.stringContaining('clarification:'), expect.stringContaining('/clarifications'), expect.objectContaining({ expected_run_version: 6 }));

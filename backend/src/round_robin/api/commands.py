@@ -70,7 +70,7 @@ def command_begin(session: Session, request: Request, owner_id: str, command_id,
         if not hmac.compare_digest(prior.body_hash, body_hash) or prior.command_type != kind:
             fail("command_conflict", "This command UUID was already used for a different operation")
         if prior.gone:
-            fail("command_resource_gone", "The original command's meeting was deleted", 410)
+            fail("command_resource_gone", "The original command's meeting or file was deleted", 410)
         if not meeting_receipt_scope_valid(session, prior):
             raise HTTPException(409, detail={"code": "committed_receipt_unavailable", "message": "The command committed, but its saved meeting result cannot be safely displayed.", "retry_scope": "none", "command_outcome": "committed"})
         return prior

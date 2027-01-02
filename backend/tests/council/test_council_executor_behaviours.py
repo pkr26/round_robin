@@ -38,8 +38,8 @@ import pytest
 from sqlalchemy import func, select
 
 from backend.tests.council.documented import Behaviour, markdown_texts, pins, problems, quoted_texts, texts
-from backend.tests.council.meeting_support import (advanced, application, brief, council_run_configuration, drain, frame_and_pack, on_v1, registry,  # noqa: F401
-                                                   scripts, seed, start, steps, to_clerk)
+from backend.tests.council.meeting_support import (advanced, application, brief, council_run_configuration, drain, frame_and_pack, live_configuration,  # noqa: F401
+                                                   on_v1, registry, scripts, seed, start, steps, to_clerk)
 from backend.tests.council.record_support import clerk_request, scripted
 from backend.tests.council.simulator_support import hostile_values
 from round_robin.api import council_views, events as events_module, preflight as preflight_module
@@ -49,6 +49,7 @@ from round_robin.database.models import BudgetOperation, Event, Meeting, Outbox,
 from round_robin.deliberation.agenda import EvidencePack
 from round_robin.deliberation.packets import NEUTRAL, SeatCard
 from round_robin.deliberation.spec import SPECS, ProtocolSpec, SpecError, spec_document
+from round_robin.domain.capacity import SIMULATED, CapacityModel
 from round_robin.domain.frame import DEFER
 from round_robin.orchestration import admission as admission_module, council, council_steps, council_store
 from round_robin.orchestration.budget import BudgetDenied
@@ -173,10 +174,12 @@ BEHAVIOURS = {
     # orchestration/council_store.py
     "one-reader": B("council_store", "CouncilRunState is the one reader of a council run's configuration in domain/, deliberation/, decision/ and "
                                      "orchestration/council*.py:", "council_store.CouncilRunState"),
-    "one-reader-reads": B("council_store", "``load`` reads the run's pin (deliberation/spec.py pinned_spec) and, through ``seat_plans``, its seats' "
-                                           "models there, ``simulated_run`` its mode and ``pinned`` its pin.", "council_store.CouncilRunState.load"),
+    "one-reader-reads": B("council_store", "``load`` reads the run's pin (deliberation/spec.py pinned_spec), the manifest of its files and, through "
+                                           "``seat_plans``, its seats' models and what each can take (domain/capacity.py configured) there, ``simulated_run`` "
+                                           "its mode and ``pinned`` its pin.", "council_store.CouncilRunState.load"),
     "state-frame": B("council_store", "The Frame is built from the run's frozen brief (domain/frame.py frame_from_brief),", "council_store.CouncilRunState.load"),
-    "state-pack": B("council_store", "the evidence pack from the Frame on the run's valuation date (``valuation_date``),", "council_store.CouncilRunState.load"),
+    "state-pack": B("council_store", "the evidence pack from the Frame and the run's files (``run_documents``) on the run's valuation date (``valuation_date``),",
+                    "council_store.CouncilRunState.load"),
     "state-rest": B("council_store", "and the rest from the council tables and the run's opening and clerk's steps.", "council_store.CouncilRunState.load"),
     "state-error": B("council_store.CouncilStateError", "A council run's stored state that does not fit its pin or its frozen brief, or an argument of a "
                                                         "council module of another type than it takes.", "council_store.CouncilStateError"),
@@ -187,13 +190,14 @@ BEHAVIOURS = {
     "checked-row-refuses": B("council_store.checked_row", "CouncilStateError otherwise.", "council_store.checked_row"),
     "is-council": B("council_store.is_council", "Whether ``configuration`` is a dict, of exactly that type, holding the key ``protocol_version``: a "
                                                 "council run's.", "council_store.is_council"),
-    "seat-plan": B("council_store.SeatPlan", "A seat of the run: its letter and lens card, from the spec, and the vendor and model it sits on.",
-                   "council_store.SeatPlan"),
+    "seat-plan": B("council_store.SeatPlan", "A seat of the run: its letter and lens card, from the spec, the vendor and model it sits on, and what a call of "
+                                             "that model can take.", "council_store.SeatPlan"),
     "seat-plan-letter": B("council_store.SeatPlan", "CouncilStateError unless the letter is a seat's (A to E),", "council_store.SeatPlan"),
     "seat-plan-card": B("council_store.SeatPlan", "the card a SeatCard,", "council_store.SeatPlan"),
-    "seat-plan-vendor": B("council_store.SeatPlan", "the vendor one of providers/base.py PROVIDERS", "council_store.SeatPlan"),
-    "seat-plan-model": B("council_store.SeatPlan", "and the model text of 1 to 120 characters with no NUL character or surrogate code point (the seats "
-                                                   "table's limit),", "council_store.SeatPlan"),
+    "seat-plan-vendor": B("council_store.SeatPlan", "the vendor one of providers/base.py PROVIDERS,", "council_store.SeatPlan"),
+    "seat-plan-model": B("council_store.SeatPlan", "the model text of 1 to 120 characters with no NUL character or surrogate code point (the seats "
+                                                   "table's limit)", "council_store.SeatPlan"),
+    "seat-plan-capacity": B("council_store.SeatPlan", "and the capacity a CapacityModel,", "council_store.SeatPlan"),
     "seat-plan-exact": B("council_store.SeatPlan", "each of exactly its type.", "council_store.SeatPlan"),
     "max-model": B("council_store.MAX_MODEL", "The longest model name a seat holds: the seats table's (database/council_models.py CouncilSeat.model).",
                    "council_store.MAX_MODEL"),
@@ -218,11 +222,13 @@ BEHAVIOURS = {
     "pinned-type": B("council_store.CouncilRunState.pinned", "CouncilStateError unless ``run`` is a Run row (``checked_row``).",
                      "council_store.CouncilRunState.pinned"),
     "seat-plans": B("council_store.CouncilRunState.seat_plans", "The seats of ``spec`` under ``configuration``: seat i of the spec (from 0) sits on "
-                                                                "PROVIDERS[i % 3] with the model the configuration names for it.",
+                                                                "PROVIDERS[i % 3] with the model the configuration names for it,",
                     "council_store.CouncilRunState.seat_plans"),
+    "seat-plans-capacity": B("council_store.CouncilRunState.seat_plans", "and the capacity it states for that model (domain/capacity.py configured).",
+                             "council_store.CouncilRunState.seat_plans"),
     "seat-plans-type": B("council_store.CouncilRunState.seat_plans", "CouncilStateError unless ``spec`` is a ProtocolSpec and ``configuration`` a dict, "
                                                                      "each of exactly its type;", "council_store.CouncilRunState.seat_plans"),
-    "seat-plans-model": B("council_store.CouncilRunState.seat_plans", "when the configuration names no model a SeatPlan takes for a seat;",
+    "seat-plans-model": B("council_store.CouncilRunState.seat_plans", "when the configuration names no model or no capacity a SeatPlan takes for a seat;",
                           "council_store.CouncilRunState.seat_plans"),
     "seat-plans-card": B("council_store.CouncilRunState.seat_plans", "or when a seat's card does not hash to the spec's pin.",
                          "council_store.CouncilRunState.seat_plans"),
@@ -233,11 +239,22 @@ BEHAVIOURS = {
     "load-refuses-brief": B("council_store.CouncilRunState.load", "its brief has no Frame or evidence pack,", "council_store.CouncilRunState.load"),
     "load-refuses-row": B("council_store.CouncilRunState.load", "or (CouncilStateError) ``run`` is not a Run row (``checked_row``),",
                           "council_store.CouncilRunState.load"),
+    "load-refuses-files": B("council_store.CouncilRunState.load", "``run_documents`` refuses its files,", "council_store.run_documents"),
     "load-refuses-seats": B("council_store.CouncilRunState.load", "``seat_plans`` refuses its spec and configuration,",
                             "council_store.CouncilRunState.load"),
     "load-refuses-frame": B("council_store.CouncilRunState.load", "its stored frame rows are not the Frame's,", "council_store.CouncilRunState.load"),
     "load-refuses-undecodable": B("council_store.CouncilRunState.load", "or one of its stored frame, option, criterion and decision rows does not decode "
                                                                         "(UNDECODABLE).", "council_store._decoded"),
+    "run-documents": B("council_store.run_documents", "The passages (deliberation/agenda.py ``passages``) of the files a run is given: those that ``selected``, "
+                                                      "the selection of its brief, names.", "council_store.run_documents"),
+    "run-documents-manifest": B("council_store.run_documents", "``manifest`` is what the run's preflight froze of them, and None stands for an empty one.",
+                                "council_store.run_documents"),
+    "run-documents-refused": B("council_store.run_documents", "CouncilStateError unless the manifest names exactly the selected files, in their order, and each is a "
+                                                              "ready upload of this meeting and owner, shared with each of PROVIDERS, whose text and row both hold "
+                                                              "the SHA-256 that the manifest gives.", "council_store._file"),
+    "run-documents-database": B("council_store.run_documents", "A database error is raised as it is.", "council_store.run_documents"),
+    "file-row": B("council_store._file", "The name and text of the file that ``entry`` of a manifest names, or None unless its row is one the run may read.",
+                  "council_store._file"),
     "seat-lookup": B("council_store.CouncilRunState.seat", "The seat with this letter; CouncilStateError when the run has none.",
                      "council_store.CouncilRunState.seat"),
     "clerk-vendor": B("council_store.clerk_vendor", "The vendor the clerk sits on, so that the vendors take turns from one run to the next: counting through "
@@ -281,6 +298,10 @@ BEHAVIOURS = {
     "request-floor": B("council_steps", "when the timeout would be under ``floor`` (deadline_infeasible);", "council_steps.opening_request"),
     "request-clock": B("council_steps", "or when the run's active clock started more than a second after now (clock_regression, orchestration/budget.py "
                                         "active_elapsed).", "council_steps.opening_request"),
+    "request-fits": B("council_steps", "ProviderFailure, not sent, when the call does not fit what the seat's model can take (deliberation/packets.py ``unfit``, "
+                                       "which preflight and the adapter ask too): reasoning_effort_unsupported for the effort, and context_limit for any other "
+                                       "limit.", "council_steps._sendable"),
+    "minutes-request-fits": B("council_steps", "Its call must fit the model of its vendor's seat.", "council_steps.minutes_request"),
     "minutes-request": B("council_steps", "- ``minutes_request`` builds a clerk's step's CouncilRequest in the same way, its calls counted over both rounds against "
                                           "the stage's calls and repairs, from the stored decision record (orchestration/council.py stored_record).",
                          "council_steps.minutes_request"),
@@ -418,18 +439,30 @@ BEHAVIOURS = {
                                    "preflight.configuration_for"),
     "pinned-depth": B("preflight.pinned_depth", "The depth of the spec a council preflight's configuration pins;", "preflight.pinned_depth"),
     "pinned-depth-stale": B("preflight.pinned_depth", "preflight_stale when it pins no released spec.", "preflight.pinned_depth"),
-    "input-error": B("preflight.council_input_error", "The first reason a draft does not start a council meeting under ``configuration``, as a (code, "
-                                                      "message) pair, or None:", "preflight.council_input_error"),
+    "input-error": B("preflight.council_input_error", "The first reason a draft does not start a council meeting under ``configuration`` with ``documents``, the "
+                                                      "passages of its files, as a (code, message) pair, or None:", "preflight.council_input_error"),
     "input-error-spec": B("preflight.council_input_error", "the configuration pins no released spec, or one the Council's executor refuses "
                                                            "(orchestration/council.py refusal), both protocol_spec_unsupported;",
                           "preflight.council_input_error"),
     "input-error-seats": B("preflight.council_input_error", "orchestration/council_store.py CouncilRunState.seat_plans refuses that spec under the "
                                                            "configuration, as it does a model name longer than a seat holds (council_seat_unsupported);",
                            "preflight.council_input_error"),
-    "input-error-inputs": B("preflight.council_input_error", "the draft selects attachments or reuses a parent's items, or follows up an earlier meeting "
-                                                             "(council_input_unsupported);", "preflight.council_input_error"),
-    "input-error-brief": B("preflight.council_input_error", "or its brief has no Frame (domain/frame.py frame_from_brief), or its Frame's evidence pack "
-                                                            "fails to build (council_brief_unsupported).", "preflight.council_input_error"),
+    "input-error-inputs": B("preflight.council_input_error", "the draft reuses a parent's items, or follows up an earlier meeting (council_input_unsupported);",
+                            "preflight.council_input_error"),
+    "input-error-brief": B("preflight.council_input_error", "its brief has no Frame (domain/frame.py frame_from_brief), or its Frame's evidence pack "
+                                                            "fails to build (council_brief_unsupported);", "preflight.council_input_error"),
+    "input-error-evidence": B("preflight.council_input_error", "its evidence passes a limit (deliberation/agenda.py evidence_excess, council_evidence_limit);",
+                              "preflight.council_input_error"),
+    "input-error-seats-fit": B("preflight.council_input_error", "or ``council_seat_error`` gives one.", "preflight.council_seat_error"),
+    "seat-error": B("preflight.council_seat_error", "The first of ``seats`` whose model cannot take its opening on ``frame`` and ``pack`` at the cap and effort that "
+                                                    "``spec`` pins (deliberation/packets.py unfit, which the worker's request builder and the vendor's adapter ask "
+                                                    "again), as a (code, message) pair, or None:", "preflight.council_seat_error"),
+    "seat-error-limits": B("preflight.council_seat_error", "council_seat_unsupported for the effort, and council_context_limit for the context window.",
+                           "preflight.council_seat_error"),
+    "preflight-error": B("preflight.council_preflight_error", "What ``council_input_error`` gives for the draft with the files that ``manifest`` names, read as its run "
+                                                              "will read them (orchestration/council_store.py run_documents),", "preflight.council_preflight_error"),
+    "preflight-error-hash": B("preflight.council_preflight_error", "or input_hash_invalid when one no longer holds the text it was saved with.",
+                              "preflight.council_preflight_error"),
     # orchestration/admission.py
     "admission-retry": B("admission.ADMISSION_RETRY", "The delay of the advance that orchestration/controller.py advance_run and orchestration/council.py "
                                                       "advance queue for a run that admission could not take yet;", "admission.ADMISSION_RETRY"),
@@ -443,6 +476,11 @@ BEHAVIOURS = {
                                                                "task as the one user message, and its contract's schema (deliberation/schemas.py) through "
                                                                "the vendor's keyword allowlist, in the request layout of this adapter's legacy calls "
                                                                "(``_body``).", "http.HTTPProvider._council_payload"),
+    "council-fit": B("http.HTTPProvider._check_council_fit", "Refuse a council request that the configured model cannot take, before it is sent:",
+                     "http.HTTPProvider._check_council_fit"),
+    "council-fit-rule": B("http.HTTPProvider._check_council_fit", "by the one rule that council preflight and the worker's request builder apply "
+                                                                  "(deliberation/packets.py unfit; docs/adr/0032), and not by the byte rule of the legacy requests.",
+                          "http.HTTPProvider._check_council_fit"),
     "body": B("http.HTTPProvider._body", "The vendor's endpoint, headers and body for ``instructions``, the user message ``packet``, the output ``schema``, "
                                          "the output cap and the reasoning effort (None sends none).", "http.HTTPProvider._body"),
 }
@@ -466,12 +504,12 @@ ONLY = {"tasks": {"tasks.SKIPPED_STAGES", "tasks.OPTIONAL_STAGES", "tasks.counci
         "events": {"events.council_run", "events.CERTIFIED", "events.council_validity", "events._certified", "events._report_readiness",
                    "events.current_report_row"},
         "preflight": {"preflight.MODES", "preflight.council_configuration", "preflight.configuration_for", "preflight.pinned_depth",
-                      "preflight.council_input_error"},
+                      "preflight.council_seat_error", "preflight.council_input_error", "preflight.council_preflight_error"},
         "admission": {"admission.ADMISSION_RETRY"}, "application": {"application.protocol"},
-        "http": {"http.HTTPProvider._council_payload", "http.HTTPProvider._body"}}
+        "http": {"http.HTTPProvider._council_payload", "http.HTTPProvider._body", "http.HTTPProvider._check_council_fit"}}
 TEST_MODULES = (Path(__file__), HERE / "test_quick_e2e.py", HERE / "test_council_spec_use.py", HERE / "test_council_state.py", HERE / "test_council_contract.py",
                 HERE / "test_council_paths.py", HERE / "test_council_records.py", HERE / "test_council_readers.py", HERE / "test_clerk_contract.py",
-                HERE / "test_decision_record.py", HERE / "test_owner_attestations.py",
+                HERE / "test_decision_record.py", HERE / "test_owner_attestations.py", HERE / "test_capacity.py",
                 HERE.parent / "integration" / "test_council_quick_postgres.py")
 
 # --- the documents: ADR 0029 and each sentence of another doc that links it -----------------------------------------------
@@ -533,6 +571,7 @@ AMENDED = "(Amended 2026-12-21 by [ADR 0029](0029-council-quick-is-the-first-run
 AMENDED_0030 = ("(Amended 2027-01-01 by [ADR 0030](0030-a-council-decision-is-a-hashed-record-and-its-clerk-chooses-what-the-owner-reads-first"
                 ".md):")
 AMENDED_0031 = "(Amended 2027-01-01 by [ADR 0031](0031-the-owners-attestation-decides-its-cell-and-the-decision-is-computed-again.md):"
+AMENDED_0032 = "(Amended 2027-01-02 by [ADR 0032](0032-a-council-call-must-fit-its-model-before-its-meeting-starts.md):"
 OPERATIONS_LINK = "([ADR 0029](adr/0029-council-quick-is-the-first-runnable-council.md))"
 #: The modules whose code, and none of whose texts, a row of DOCUMENT_BEHAVIOURS names.
 CODE = {"controller": "round_robin.orchestration.controller", "budget": "round_robin.orchestration.budget", "service": "round_robin.dispatcher.service",
@@ -593,8 +632,9 @@ DOCUMENT_BEHAVIOURS = {
                                                 "a council run's configuration (`report_publication_blocked`, `saved_state_unavailable` and "
                                                 "`active_clock_invalid`).", "controller.quarantine_run"),
     # ADR 0029, Known limits
-    "adr-no-inputs": B("adr0029:Known limits:1", "A council meeting takes no attachments, reused items or parent run yet: preflight blocks such a draft and Start "
-                                                 "refuses it (`api/preflight.py` `council_input_error`).", "preflight.council_input_error"),
+    "adr-no-inputs": B("adr0029:Known limits:1", "A council meeting takes no reused items or parent run yet: preflight blocks such a draft and Start refuses it "
+                                                 "(`api/preflight.py` `council_input_error`).", "preflight.council_input_error"),
+    "adr-takes-files": B("adr0029:Known limits:1", "it takes files.)", "council_store.run_documents"),
     "adr-model-length": B("adr0029:Known limits:2", "Preflight blocks, and Start refuses, a configuration that names a seat's model with more than the 120 "
                                                     "characters the seats table holds, though an operator file takes 128 (`council_seat_unsupported`).",
                           "preflight.council_input_error"),
@@ -669,7 +709,7 @@ DOCUMENT_TITLES = [
                                                                                    "**The contract.**", "**State.**", "**Reads.**"), 2)),
     ("adr0029:Known limits:3", "rd-11 builds the gateway adapters."), ("adr0029:Known limits:4", "rd-19 makes the scripted seats the simulated default."),
     ("adr0029:Known limits:7", "IMPROVEMENT_PLAN 4.6's one retry of such a call is rd-11's."), ("adr0029:Known limits:8", "the labelled partial memo is rd-25's."),
-    ("adr0029:Known limits:9", "rd-34 builds the council's exports."), ("adr0029:Known limits:9", AMENDED_0031),
+    ("adr0029:Known limits:9", "rd-34 builds the council's exports."), ("adr0029:Known limits:9", AMENDED_0031), ("adr0029:Known limits:1", AMENDED_0032),
     ("adr0029:Not chosen:1", "**Writing cells and quotes in the receipt (T2).**"),
     ("readme", "([ADR 0029](docs/adr/0029-council-quick-is-the-first-runnable-council.md)"), ("adr0029:Decision:6", AMENDED_0030),
     *((key, OPERATIONS_LINK) for key in ("operations:setting", "operations:tables", "operations:protocol", "operations:effort")),
@@ -1186,19 +1226,22 @@ def test_checked_row_takes_a_built_row_of_its_type_and_refuses_anything_else(app
                 council_store.checked_row(value, kind)
 
 
-@pins("seat-plan", "seat-plan-letter", "seat-plan-card", "seat-plan-vendor", "seat-plan-model", "seat-plan-exact", "state-error", "max-model")
-def test_a_seat_plan_holds_a_letter_a_card_a_provider_and_a_model():
+@pins("seat-plan", "seat-plan-letter", "seat-plan-card", "seat-plan-vendor", "seat-plan-model", "seat-plan-capacity", "seat-plan-exact", "state-error", "max-model")
+def test_a_seat_plan_holds_a_letter_a_card_a_provider_a_model_and_its_capacity():
     text = type("Text", (str,), {})
     card = type("Card", (SeatCard,), {})(NEUTRAL.lens, NEUTRAL.version, NEUTRAL.text, NEUTRAL.findings)
-    assert [SeatPlan(letter, NEUTRAL, "openai", "m").letter for letter in "ABCDE"] == list("ABCDE")
-    assert SeatPlan("E", NEUTRAL, "google", "m" * 120).model == "m" * 120 and SeatPlan("A", NEUTRAL, "anthropic", "m").vendor == "anthropic"
+    assert [SeatPlan(letter, NEUTRAL, "openai", "m", SIMULATED).letter for letter in "ABCDE"] == list("ABCDE")
+    assert SeatPlan("E", NEUTRAL, "google", "m" * 120, SIMULATED).model == "m" * 120 and SeatPlan("A", NEUTRAL, "anthropic", "m", SIMULATED).vendor == "anthropic"
     letters = [character for character in string.printable if character not in "ABCDE"] + ["AB", "", "a", "F", "\u0391"]
     for fields in ([(letter, NEUTRAL, "openai", "m") for letter in letters]
                    + [(text("A"), NEUTRAL, "openai", "m"), ("A", None, "openai", "m"), ("A", card, "openai", "m"), ("A", NEUTRAL, "mistral", "m"),
                       ("A", NEUTRAL, text("openai"), "m"), ("A", NEUTRAL, "openai", None), ("A", NEUTRAL, "openai", ""), ("A", NEUTRAL, "openai", "m" * 121),
                       ("A", NEUTRAL, "openai", "m\x00"), ("A", NEUTRAL, "openai", "m\ud800"), ("A", NEUTRAL, "openai", text("m"))]):
         with pytest.raises(CouncilStateError):
-            SeatPlan(*fields)
+            SeatPlan(*fields, SIMULATED)
+    for capacity in (None, 400_000, {"context_window": 400_000}, SimpleNamespace(**vars(SIMULATED))):
+        with pytest.raises(CouncilStateError):
+            SeatPlan("A", NEUTRAL, "openai", "m", capacity)
     assert issubclass(CouncilStateError, ValueError) and council_store.MAX_MODEL == 120
 
 
@@ -1316,7 +1359,7 @@ def test_load_seats_each_seat_on_its_provider_and_refuses_a_state_that_does_not_
         CouncilRunState.load(session, session.get(Run, run_id))
 
 
-@pins("seat-plans", "seat-plans-type", "seat-plans-model", "seat-plans-card")
+@pins("seat-plans", "seat-plans-capacity", "seat-plans-type", "seat-plans-model", "seat-plans-card")
 def test_seat_plans_seat_each_seat_on_its_provider_and_refuse_another_type_a_model_no_seat_takes_or_another_card(monkeypatch):
     from collections import OrderedDict
     configuration = council_run_configuration()
@@ -1325,10 +1368,17 @@ def test_seat_plans_seat_each_seat_on_its_provider_and_refuse_another_type_a_mod
     assert [(seat.letter, seat.card, seat.vendor, seat.model) for seat in seats] == [("A", NEUTRAL, "openai", "model-o"), ("B", NEUTRAL, "anthropic", "model-a"),
                                                                                         ("C", NEUTRAL, "google", "model-g")]
     assert CouncilRunState.seat_plans(QUICK, {**configuration, "models": {**models, "google": "g" * 120}})[2].model == "g" * 120
+    # Each seat takes the capacity of its own vendor's model: a simulated run's the largest, and a funded live run's what it states.
+    funded = live_configuration()
+    for window, vendor in enumerate(PROVIDERS, 300_001):
+        funded["capabilities"][vendor]["context_window_tokens"] = window
+    assert [seat.capacity for seat in seats] == [SIMULATED] * 3
+    assert [seat.capacity for seat in CouncilRunState.seat_plans(QUICK, funded)] == [CapacityModel(window, 16_384) for window in (300_001, 300_002, 300_003)]
     refused = {"a ProtocolSpec subclass": (type("Sub", (ProtocolSpec,), {})(QUICK.document), configuration), "a dict subclass": (QUICK, OrderedDict(configuration)),
                "a model of 121 characters": (QUICK, {**configuration, "models": {**models, "google": "g" * 121}}),
                "no models": (QUICK, {key: value for key, value in configuration.items() if key != "models"}),
-               "a model that is not text": (QUICK, {**configuration, "models": {**models, "anthropic": 7}})}
+               "a model that is not text": (QUICK, {**configuration, "models": {**models, "anthropic": 7}}),
+               "a funded live model with no context window": (QUICK, {**funded, "capabilities": {**funded["capabilities"], "google": {"structured_text": True}}})}
     for label, (spec, given) in refused.items():
         with pytest.raises(CouncilStateError):
             CouncilRunState.seat_plans(spec, given)
@@ -1533,7 +1583,7 @@ def calls(session, saved: Run, asked: tuple = (None, None, None)) -> dict:
     clerks = clerk_request(frame, pack, *scripted(frame, pack, scripts("BBA")))
     request = CouncilRequest("run_x", "step_x", "opening", "A", frame, pack, 16_000, 60)
     result = ProviderResult(None, Decimal("0"), {}, True, "openai", "model", None, "{}")
-    seats = tuple(SeatPlan(letter, NEUTRAL, vendor, "m") for letter, vendor in zip("ABC", PROVIDERS))
+    seats = tuple(SeatPlan(letter, NEUTRAL, vendor, "m", SIMULATED) for letter, vendor in zip("ABC", PROVIDERS))
     state = CouncilRunState("run_x", QUICK, frame, pack, date(2026, 12, 20), True, seats, (), False, False)
     run = Run(id="run_x", active_seconds=0, active_started_at=None, configuration={}, first_admitted_at=None, created_at=datetime(2026, 12, 20, tzinfo=timezone.utc))
     from round_robin.deliberation.packets import opening_packet
@@ -1550,13 +1600,16 @@ def calls(session, saved: Run, asked: tuple = (None, None, None)) -> dict:
     return {
         "is_council": (council_store.is_council, {"configuration": {"protocol_version": "council-v1"}}, ("configuration",), ()),
         "checked_row": (council_store.checked_row, {"value": run, "kind": Run}, ("value", "kind"), (CouncilStateError,)),
-        "SeatPlan": (SeatPlan, {"letter": "A", "card": NEUTRAL, "vendor": "openai", "model": "m"}, ("letter", "card", "vendor", "model"), (CouncilStateError,)),
+        "SeatPlan": (SeatPlan, {"letter": "A", "card": NEUTRAL, "vendor": "openai", "model": "m", "capacity": SIMULATED}, ("letter", "card", "vendor", "model", "capacity"),
+                     (CouncilStateError,)),
         "CouncilRunState": (CouncilRunState, state_fields, tuple(state_fields), (CouncilStateError,)),
         "simulated_run": (CouncilRunState.simulated_run, {"run": run}, ("run",), (CouncilStateError,)),
         "pinned": (CouncilRunState.pinned, {"run": run}, ("run",), (CouncilStateError,)),
         "seat_plans": (CouncilRunState.seat_plans, {"spec": QUICK, "configuration": council_run_configuration()}, ("spec", "configuration"),
                        (CouncilStateError,)),
         "load": (lambda run: CouncilRunState.load(session, run), {"run": saved}, ("run",), (CouncilStateError,)),
+        "run_documents": (lambda manifest, selected: council_store.run_documents(session, manifest, selected, meeting_id="meeting_x", owner_id="owner_x"),
+                          {"manifest": [], "selected": []}, ("manifest", "selected"), (CouncilStateError,)),
         "valuation_date": (council_store.valuation_date, {"run": run, "frame": frame}, ("run", "frame"), (CouncilStateError,)),
         "frame_rows": (council_store.frame_rows, {"run_id": "run_x", "frame": frame}, ("run_id", "frame"), (CouncilStateError,)),
         "refusal": (council.refusal, {"spec": QUICK}, ("spec",), (CouncilStateError,)),
@@ -1575,7 +1628,7 @@ def calls(session, saved: Run, asked: tuple = (None, None, None)) -> dict:
         "configuration_for": (lambda mode, protocol, depth: preflight_module.configuration_for(settings, mode, protocol, depth),
                               {"mode": "simulated", "protocol": "council-v1", "depth": "quick"}, ("mode", "protocol", "depth"), (SpecError,)),
         "pinned_depth": (preflight_module.pinned_depth, {"configuration": council_run_configuration()}, ("configuration",), (HTTPException,)),
-        "council_input_error": (lambda configuration: preflight_module.council_input_error(draft, [], configuration), {"configuration": council_run_configuration()},
+        "council_input_error": (lambda configuration: preflight_module.council_input_error(draft, [], configuration, ()), {"configuration": council_run_configuration()},
                                 ("configuration",), ()),
         "council_validity": (events_module.council_validity, {"content": content}, ("content",), ()),
     }

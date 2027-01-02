@@ -150,6 +150,17 @@ test.each(['/api/meetings/m/runs', '/api/meetings/m/preflight', '/api/runs/r/exp
   else expect(await api.retryPendingCommand()).toEqual({ accepted: true });
 });
 
+test('a file is deleted with DELETE, and a delete that was not confirmed is sent again after a reload', async () => {
+  fetcher.mockImplementation(async (url: string) => url.endsWith('/auth/session') ? json(identity) : json({}, 503));
+  await expect(api.sendCommand('delete-upload:u', '/api/meetings/m/uploads/u', {}, 'DELETE')).rejects.toMatchObject({ uncertain: true });
+  const { id } = api.pendingCommand()!;
+  vi.resetModules(); api = await import('../app/api-client');
+  fetcher.mockImplementation(async (url: string) => url.endsWith('/auth/session') ? json(identity) : json({ id: 'u', status: 'purged' }));
+  expect(await api.retryPendingCommand()).toEqual({ id: 'u', status: 'purged' });
+  expect(fetcher.mock.calls.at(-1)).toEqual([`${api.API_URL}/api/meetings/m/uploads/u`, expect.objectContaining({ method: 'DELETE', body: JSON.stringify({ command_id: id }) })]);
+  expect(api.pendingCommand()).toBeNull();
+});
+
 test('legacy content receipts are scrubbed; unreadable receipts fail closed', async () => {
   sessionStorage.setItem(key, JSON.stringify({ id: 'legacy', intent: 'draft', path: '/api/meetings', method: 'POST', body: { text: 'PRIVATE' } }));
   expect(api.pendingCommand()?.bodyHash).toBe('legacy_unverified'); expect(sessionStorage.getItem(key)).not.toContain('PRIVATE');

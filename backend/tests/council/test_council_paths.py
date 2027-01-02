@@ -790,26 +790,22 @@ def test_only_an_explicit_one_turns_the_council_setting_on(monkeypatch):
 
 
 @pins("input-error-brief", "input-error")
-def test_a_brief_whose_evidence_pack_cannot_be_built_is_blocked_and_its_error_is_cut_at_300_characters(app, monkeypatch):
+def test_a_brief_whose_evidence_pack_cannot_be_built_is_blocked_and_its_error_is_cut_at_300_characters(monkeypatch):
     from types import SimpleNamespace
     from round_robin.api.preflight import council_input_error
     configuration = council_run_configuration()
-    payload = brief()
-    template = payload["options"][0]
-    # Five options of 30 quote lines from 30 sources each: 150 quote-lines items and the owner's facts, past the pack's 150.
-    extra = [{**template, "id": f"option_extra_{index}", "label": f"Option extra {index}"} for index in range(2)]
-    payload["options"] = [{**option, "cost_components": [{**template["cost_components"][0], "id": f"cost_{index}_{line}", "source_ref": f"source_{index}_{line}"}
-                                                         for line in range(30)]}
-                          for index, option in enumerate([*payload["options"], *extra])]
-    blocked = council_input_error(SimpleNamespace(payload=payload, parent_run_id=None), [], configuration)
-    assert blocked == ("council_brief_unsupported", "The brief cannot be framed for a council meeting: An evidence pack holds at most 150 E items")
+    control = ". Change the brief and save the draft, or start a standard meeting."
 
-    def failing(brief_value):
-        raise ValueError("x" * 400)
+    def failing(error):
+        def fail(*arguments, **keywords):
+            raise ValueError(error)
+        return fail
 
-    monkeypatch.setattr("round_robin.domain.frame.frame_from_brief", failing)
-    long = council_input_error(SimpleNamespace(payload=brief(), parent_run_id=None), [], configuration)
-    assert long == ("council_brief_unsupported", "The brief cannot be framed for a council meeting: " + "x" * 300)
+    for name, error in (("deliberation.agenda.build_pack", "An item's text is too long"), ("domain.frame.frame_from_brief", "x" * 400)):
+        with monkeypatch.context() as patch:
+            patch.setattr(f"round_robin.{name}", failing(error))
+            blocked = council_input_error(SimpleNamespace(payload=brief(), parent_run_id=None), [], configuration, ())
+        assert blocked == ("council_brief_unsupported", "The brief cannot be framed for a council meeting: " + error[:300] + control)
 
 
 @pins("input-error-seats", "seat-plans-model", "adr-model-length")
@@ -840,9 +836,9 @@ def test_a_council_preflight_and_start_block_a_model_name_longer_than_a_seat_hol
     from types import SimpleNamespace
     from round_robin.api.preflight import council_input_error
     long = {**council_run_configuration(), "models": {**council_run_configuration()["models"], "openai": "o" * 121}}
-    assert council_input_error(SimpleNamespace(payload={**brief(), "selected_attachment_ids": ["upload_x"]}, parent_run_id="run_parent"), [], long) == \
+    assert council_input_error(SimpleNamespace(payload=brief(), parent_run_id="run_parent"), [{"kind": "evidence", "id": "evidence_x"}], long, ()) == \
         ("council_seat_unsupported", message)
-    assert council_input_error(SimpleNamespace(payload=brief(), parent_run_id=None), [], {**long, "spec_hash": "0" * 64})[0] == "protocol_spec_unsupported"
+    assert council_input_error(SimpleNamespace(payload=brief(), parent_run_id=None), [], {**long, "spec_hash": "0" * 64}, ())[0] == "protocol_spec_unsupported"
 
 
 @pins("advance-denial", "finalize-unpinned", "finalize-decides", "doc-operations-protocol-refused", "doc-operations-protocol-ends", "doc-adr0013")

@@ -12,20 +12,23 @@ from fastapi.responses import StreamingResponse
 from starlette.requests import ClientDisconnect
 from pydantic import Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from round_robin.database.models import Command, Draft, Event, EvidenceRecord, ExportRecord, Meeting, PolicyBucket, ReportVersion, Run, Upload, utcnow
 from round_robin.database.services import lock_policies, new_id, owner_lock
 from round_robin.reports.exports import ExportFailure, UnsupportedPdfText, render_saved_report
 from round_robin.reports.read_adapters import UnreadableReport, read_stored_evidence
 from round_robin.reports.storage import ArtifactStore, StorageFailure
+from round_robin.schemas.application import DeleteUpload
+from round_robin.schemas.briefs import DraftBrief
 from round_robin.schemas.common import Contract, Id
 from .auth import get_db, require_owner
 from .commands import aware, command_begin, command_commit, fail, owned_meeting
 
 router = APIRouter()
 MAX_FILE = 1024 * 1024
-MAX_MEETING = 5 * MAX_FILE
+# A draft selects at most five files (schemas/briefs.py DraftBrief), so five of MAX_FILE bound what a meeting reads.
+MAX_FILES = 5
 MAX_OWNER = 100 * MAX_FILE
 
 
@@ -130,7 +133,22 @@ def upload_view(row: Upload) -> dict:
 @router.get("/api/meetings/{meeting_id}/uploads")
 def uploads(meeting_id: str, owner=Depends(require_owner), session: Session = Depends(get_db)):
     owned_meeting(session, meeting_id, owner)
-    return {"items": [upload_view(row) for row in session.scalars(select(Upload).where(Upload.meeting_id == meeting_id, Upload.owner_id == owner, Upload.status != "purged").order_by(Upload.created_at))]}
+    rows = session.scalars(select(Upload).where(Upload.meeting_id == meeting_id, Upload.owner_id == owner, Upload.status != "purged").order_by(Upload.created_at)
+                           .options(defer(Upload.canonical_text, raiseload=True)))
+    return {"items": [upload_view(row) for row in rows]}
+
+
+def _check_upload_quota(session: Session, draft: Draft, owner: str, size: int) -> None:
+    """Refuse a file that would be the sixth of its meeting or pass the owner's storage. The five are the ready files that the
+    saved draft selects and the uploads not finished yet, so a deselected file leaves its place to another (docs/adr/0032)."""
+    kept = session.execute(select(Upload.id, Upload.meeting_id, Upload.status, Upload.byte_size)
+                           .where(Upload.owner_id == owner, Upload.status.in_(["temporary", "ready"]))).all()
+    selected = draft.payload.get("selected_attachment_ids", [])
+    if sum(row.meeting_id == draft.meeting_id and (row.status == "temporary" or row.id in selected) for row in kept) >= MAX_FILES:
+        fail("quota_exceeded", "This meeting already has five files selected or still uploading. Deselect one and save the draft, or delete an unfinished one, "
+             "then upload again.", 429)
+    if sum(row.byte_size for row in kept) + size > MAX_OWNER:
+        fail("quota_exceeded", "Your files take up the 100 MiB kept for you. Delete a file that no review was given, then upload again.", 429)
 
 
 @router.post("/api/meetings/{meeting_id}/uploads", status_code=201)
@@ -155,10 +173,7 @@ async def upload_text(meeting_id: str, request: Request, x_command_id: UUID = He
         draft = session.get(Draft, meeting_id)
         if draft.revision != x_expected_revision:
             fail("draft_conflict", "Draft changed before upload reservation")
-        rows = list(session.scalars(select(Upload).where(Upload.owner_id == owner, Upload.status.in_(["temporary", "ready"]))))
-        meeting_rows = [row for row in rows if row.meeting_id == meeting_id]
-        if len(meeting_rows) >= 5 or sum(row.byte_size for row in meeting_rows) + declared_size > MAX_MEETING or sum(row.byte_size for row in rows) + declared_size > MAX_OWNER:
-            fail("quota_exceeded", "Text attachment storage limit reached", 429)
+        _check_upload_quota(session, draft, owner, declared_size)
         row = Upload(id=new_id("upload"), meeting_id=meeting_id, owner_id=owner, filename=x_filename, media_type=request.headers["content-type"].split(";")[0], byte_size=declared_size, status="temporary")
         session.add(row)
         session.flush()
@@ -204,8 +219,43 @@ async def upload_text(meeting_id: str, request: Request, x_command_id: UUID = He
         if not command.gone:
             command.result = result
     if failure:
-        fail(failure, "Upload is unusable; validation failed or the meeting was deleted", 422 if failure != "command_resource_gone" else 410, "new_upload")
+        fail(failure, "Upload is unusable; validation failed, or the file or its meeting was deleted", 422 if failure != "command_resource_gone" else 410, "new_upload")
     return result
+
+
+def _given_to_a_run(session: Session, meeting_id: str, upload_id: str) -> bool:
+    """Whether a run of the meeting was given the file: its frozen brief selects it, or does not say which files it selects. Each
+    run reads its files from their rows until its meeting is deleted."""
+    try:
+        briefs = list(session.scalars(select(Run.input_snapshot).where(Run.meeting_id == meeting_id)))
+        return any(upload_id in DraftBrief.model_validate(brief).selected_attachment_ids for brief in briefs)
+    except (ValueError, TypeError, RecursionError):
+        return True
+
+
+@router.delete("/api/meetings/{meeting_id}/uploads/{upload_id}")
+def delete_upload(meeting_id: str, upload_id: str, body: DeleteUpload, request: Request, owner=Depends(require_owner), session: Session = Depends(get_db)):
+    """Erase a file that no review was given and that the saved draft does not select."""
+    with session.begin():
+        kind = "delete_upload"
+        prior = command_begin(session, request, owner, body.command_id, kind, {"meeting_id": meeting_id, "upload_id": upload_id})
+        if prior:
+            return prior.result
+        owned_meeting(session, meeting_id, owner, lock=True)
+        row = session.get(Upload, upload_id, options=[defer(Upload.canonical_text)])
+        if row is None or row.meeting_id != meeting_id or row.owner_id != owner or row.status == "purged":
+            fail("not_found", "File not found", 404)
+        if _given_to_a_run(session, meeting_id, upload_id):
+            fail("upload_frozen", "A review that has started was given this file, so it stays with that review. Deselect it to leave it out of the next one.")
+        if upload_id in session.get(Draft, meeting_id).payload.get("selected_attachment_ids", []):
+            fail("upload_selected", "Deselect this file and save the draft, then delete it.")
+        # As the clean-up of an abandoned upload erases it (operations/maintenance.py), and the receipt that named the file too.
+        row.status, row.canonical_text, row.filename, row.sha256, row.byte_size = "purged", None, "", None, 0
+        for command in session.scalars(select(Command).where(Command.owner_id == owner, Command.resource_id == upload_id)):
+            command.gone, command.result = True, {}
+        result = upload_view(row)
+        command_commit(session, request, owner, body.command_id, kind, result, resource_id=upload_id, meeting_id=meeting_id)
+        return result
 
 
 @router.post("/api/runs/{run_id}/exports", response_model=ExportResult)

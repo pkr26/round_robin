@@ -3858,9 +3858,9 @@
       "severity": "high",
       "class": "b",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_owner.py::test_an_ordinary_supplier_file_fits_the_advertised_upload_limit",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_capacity.py::test_ordinary_supplier_files_and_long_names_reach_a_decision_and_a_deselected_file_leaves_its_place",
+      "legacy_check": "backend/tests/register/test_register_owner.py::test_an_ordinary_supplier_file_fits_the_advertised_upload_limit",
       "probes": [
         "probes/audit/lenses/prior-audit-recheck-a/probe_f7_intake_limits.out",
         "probes/audit/lenses/prior-audit-recheck-a/probe_f7_intake_limits.py",
@@ -3879,11 +3879,11 @@
       "location": "backend/src/round_robin/orchestration/controller.py:151",
       "audit_status": "confirmed",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base c0a8b81: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: 'A 50 KiB supplier file, far under the advertised 1 MiB, is blocked at preflight: [... exceed the 24-passage evidence limit ...]'; and the linked check, run on that code, fails with 'A council meeting with a 50 KiB terms file and a 500-character name is blocked at preflight: ['A council meeting takes no attachments or reused items yet; deselect them or start a standard meeting.']'. Superseded by the council path of rd-10-capacity-model (docs/adr/0032-a-council-call-must-fit-its-model-before-its-meeting-starts.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. The linked check takes the finding's inputs through the real routes: a 50 KiB terms file with an offer name of 500 characters and five cost lines, five files that fill the limit of 200,000 characters, and a Japanese file of 9,500 characters are each admitted at preflight and at Start, each word reaches the three advisers, and each meeting reaches a decision; five deselected files leave room for a sixth, and a file that no review was given can be deleted. That each refusal names a control which clears it is held by test_capacity.py's table of refusals, and what counts toward the five by backend/tests/test_upload_quota_and_deletion.py. The quota and the deletion are shared with the standard meeting; its passage and packet limits are not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-10-capacity-model",
-      "closed_by": null,
-      "notes": "The check covers the preflight passage limit for a 50 KiB upload and the five-upload quota, but not the 2,000-character quote record that offer names over 40 to 79 characters fail. The item that closes this finding strengthens the check to cover that part before flipping the entry (round-3 review of x-audit-history-trajectory-4)."
+      "closed_by": "rd-10-capacity-model",
+      "notes": "The legacy check covers the standard meeting's passage limit for a 50 KiB upload and, until this item, its upload quota, which now lets the sixth file in; it never covered the 2,000-character quote record that offer names over 40 to 79 characters fail. The linked check covers that part with a name of 500 characters in each of five cost lines."
     },
     {
       "id": "prior-audit-recheck-a-4",
@@ -11972,9 +11972,9 @@
       "severity": "medium",
       "class": "b (class assigned by the register; confirm): closes with the CapacityModel 'preflight <=> adapter' property, like prior-audit-recheck-a-2",
       "fix_order": null,
-      "status": "expected-failure",
-      "test": "backend/tests/register/test_register_providers.py::test_preflight_refuses_input_the_configured_adapter_must_reject",
-      "legacy_check": null,
+      "status": "superseded-by-redesign",
+      "test": "backend/tests/council/test_capacity.py::test_a_live_council_preflight_admits_a_brief_exactly_when_each_configured_adapter_would_send_it",
+      "legacy_check": "backend/tests/register/test_register_providers.py::test_preflight_refuses_input_the_configured_adapter_must_reject",
       "probes": [
         "docs/evidence/session-audit-2026-11-17/runtime/probes.py",
         "docs/evidence/session-audit-2026-11-17/runtime/probe-results.json"
@@ -11982,10 +11982,10 @@
       "location": "backend/src/round_robin/api/preflight.py:56-102",
       "audit_status": "Re-confirmed open on 7c50d9b by the audit (audit-history-trajectory-4 verifier note: 10 of 12 Nov-17 findings still reproduce) and again by programme item x-audit-history-trajectory-4",
       "theme": null,
-      "evidence": null,
+      "evidence": "Reproduced at the item's base c0a8b81: python -m pytest --runxfail on the legacy check fails with DefectStillPresent: 'Preflight accepts a brief whose intake the configured 32,768-token context must reject before any model work'; and the linked check, run on that code, fails with 'With windows of {'openai': 32768, 'anthropic': 32768, 'google': 32768} preflight says [] and these adapters refuse the call: ['openai', 'anthropic', 'google']'. Superseded by the council path of rd-10-capacity-model (docs/adr/0032-a-council-call-must-fit-its-model-before-its-meeting-starts.md), which is off by default (ROUND_ROBIN_COUNCIL) until rd-19 makes it the default. The linked check sends the November-17 probe's preflight_context brief (docs/evidence/session-audit-2026-11-17/runtime/probes.py) through the live council preflight route: at windows of 32,768 and 8,192 tokens, and for one vendor at a time at the exact edge and a token under it, preflight gives no blocker exactly when each vendor's adapter would send its seat's call, and names the first model that does not fit. test_capacity.py also holds the equivalence over generated briefs, files and models, with the worker's request builder in it. The standard meeting's preflight is not patched, and its check stays as legacy_check.",
       "live_check": null,
       "item_key": "rd-10-capacity-model",
-      "closed_by": null,
+      "closed_by": "rd-10-capacity-model",
       "notes": null
     },
     {

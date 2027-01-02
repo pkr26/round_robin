@@ -3,7 +3,7 @@
 Each case that scripts a wrong pick runs three times: its wrong seat (council_scripts.py) sits in each of the three places,
 its oracle in the other two, and a scripted clerk copies the minutes. Every meeting goes through the real controller, worker
 and publication (evals/driver.py) on its own SQLite database, and its published decision is scored against the case's answer
-key (evals/score.py). A meeting holds no documents yet, so its seats state the facts of a case's passages with no evidence.
+key (evals/score.py). This arm uploads no files, so its seats state the facts of a case's passages with no evidence.
 Then a diligent, truthful owner attests through the real route, as the legacy arm's does (legacy_arm.py attest_all), and the
 decision computed again is scored too: complete costs for each option whose budget the calculation passes, and the owner's truth
 (``owner_attests`` or the case's ``truth``) on each requirement and deadline the owner knows. The results are recorded for

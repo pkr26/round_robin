@@ -1,7 +1,8 @@
 """Council-Quick on PostgreSQL 17 (rd-7-quick-executor), in a disposable schema of the explicit loopback test profile: a
 council-v1 meeting started through the real preflight and Start routes, run by the real worker, T3 advance and publication
-with scripted seats and a scripted clerk beside a legacy meeting, its rows and its sealed decision read back; a clerk refused
-once and asked again; a seat failing; an exception in decide() stopping only its own run; and two attestations sent at once."""
+with scripted seats and a scripted clerk beside a legacy meeting, its file, its rows and its sealed decision read back; a
+clerk refused once and asked again; a seat failing; an exception in decide() stopping only its own run; and two attestations
+sent at once."""
 
 from __future__ import annotations
 
@@ -54,11 +55,12 @@ def app(tmp_path):
 
 
 @pins("decide-store", "publish-store", "record-frame", "stored-rows")
-def test_a_council_meeting_beside_a_legacy_one_publishes_a_sealed_decision_on_postgresql(app):
+def test_a_council_meeting_given_a_file_beside_a_legacy_one_publishes_a_sealed_decision_on_postgresql(app):
     factory = app.state.session_factory
+    terms = "The supplier bills the labels each month.\n\nReturned rolls are credited within ten working days."
     with TestClient(app) as client:
         legacy = start(client, council=False)
-        run = start(client)
+        run = start(client, files=[("supplier-terms.txt", terms)])
         drain(factory, registry(scripts("BBA")))
         content = client.get(f"/api/runs/{run['id']}/decision").json()
         assert client.get(f"/api/runs/{legacy['id']}/report").json()["execution_status"] == "completed"
@@ -72,13 +74,15 @@ def test_a_council_meeting_beside_a_legacy_one_publishes_a_sealed_decision_on_po
         integrity.verify_report_version(session, row)
         integrity.verify_committed(session, row.run_id, row.event_cutoff)
         decision = session.get(CouncilDecision, (run["id"], 1))
-        stored = council.stored_record(session, CouncilRunState.load(session, saved))
+        state = CouncilRunState.load(session, saved)
+        stored = council.stored_record(session, state)
     assert counts == {"seats": 3, "cells": 45, "positions": 12, "quotes": counts["quotes"], "decisions": 1} and counts["quotes"] > 0
     clerk = steps(factory, run["id"])[CLERK]
     assert (content["minutes"]["template"], content["minutes"]["clerk"]["step_id"], content["minutes"]["record_sha256"]) == (False, clerk.id, decision.record_sha256)
     assert content["kind"] == council.KIND and content["decision"]["status"] == "majority" and content["decision"]["recommended"] == "O2"
     assert board["board_sha256"] == board["decision_board_sha256"] == decision.board_sha256
     assert stored.record_sha256 == decision.record_sha256 == content["record_sha256"]
+    assert [item.text for item in state.pack.items if item.origin == "upload"] == [terms]
 
 
 @pins("minutes-action")
